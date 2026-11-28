@@ -251,13 +251,14 @@ first one that carried preview assets, and earlier releases have none. Without a
 ### Opening it from `lf` (step 4a)
 
 Step 4a added the opt-in below; step 4b makes the preview the default of
-`lf hub`, bare `lf phrases` and `lf-rs hub` on Linux and macOS **when it is
-installed and LocalFlow is already set up**. If you haven't installed the
+`lf hub`, bare `lf phrases` and `lf-rs hub` on Linux, macOS and Windows **when
+it is installed and LocalFlow is already set up**. If you haven't installed the
 preview package (and haven't set `LOCALFLOW_DESKTOP_BIN`), nothing changes:
-these commands open the legacy windows quietly, as before. On Windows and other
-platforms the default is always the legacy window, quietly. No installer ships
-the preview; you get the new default only after running
-`scripts/install_gpui_preview.sh` yourself.
+these commands open the legacy windows quietly, as before. On other platforms
+the default is always the legacy window, quietly. No installer ships the
+preview; you get the new default only after running
+`scripts/install_gpui_preview.sh` yourself (Linux, macOS) or unzipping the
+`LocalFlow Preview` folder into `%LOCALAPPDATA%\Programs\` (Windows).
 
 Setup stays on the legacy wizard by default, even with the preview installed:
 `lf setup`, the Setup page, and any Hub / phrases window while LocalFlow isn't
