@@ -1,8 +1,10 @@
 //! Port of `localflow/desktop_launch.py` (the `lf --gpui` launcher) for
-//! `lf-rs hub`. Selection: `--gpui`/`--legacy`, then `LOCALFLOW_UI`, then
+//! `lf-rs hub`. Selection: `--gpui`/`--legacy`, then `LOCALFLOW_RUNTIME=python`
+//! (legacy; any other value is ignored), then `LOCALFLOW_UI`, then
 //! [`DEFAULT_UI`] (GPUI). A GPUI selection opens only an absolute
 //! `LOCALFLOW_DESKTOP_BIN` or the package `scripts/install_gpui_preview.sh`
-//! owns, after a bounded `--help` probe, and only once LocalFlow is set up
+//! owns (Linux, macOS) or the `LocalFlow Preview` folder unzipped into
+//! `%LOCALAPPDATA%\Programs\` (Windows), after a bounded `--help` probe, and only once LocalFlow is set up
 //! (the active config has `lf_core::config::configuration_marker`), so the
 //! preview never opens its own first-run wizard from `hub`; anything wrong
 //! prints one notice and
@@ -28,11 +30,16 @@ use anyhow::Result;
 use crate::{fail, outln, usage, Io};
 
 pub const UI_ENV: &str = "LOCALFLOW_UI";
+/// The launcher only honours `python`.
+pub const RUNTIME_ENV: &str = "LOCALFLOW_RUNTIME";
 pub const BIN_ENV: &str = "LOCALFLOW_DESKTOP_BIN";
 pub const SANDBOX_ENV: &str = "LOCALFLOW_SANDBOX";
 
 pub const LINUX_ROOT: [&str; 3] = [".local", "share", "localflow-preview"];
+/// Also the `MANIFEST.json` name in the Windows folder.
 pub const LINUX_MANIFEST_NAME: &str = "localflow-preview";
+/// Under `%LOCALAPPDATA%`.
+pub const WINDOWS_ROOT: [&str; 2] = ["Programs", "LocalFlow Preview"];
 pub const MAC_APP: [&str; 2] = ["Applications", "LocalFlow Preview.app"];
 pub const MAC_BUNDLE_ID: &str = "com.cortexrnd.localflow.desktop-preview";
 pub const LAUNCH_STATUS_MARKER: &str = "EXIT STATUS (launch-status: 1):";
@@ -48,6 +55,9 @@ pub const NOTICE_PLATFORM: &str =
     "lf: LocalFlow Preview has no package for this platform; opening the legacy window.";
 pub const NOTICE_NOT_INSTALLED: &str = "lf: LocalFlow Preview isn't installed \
      (see scripts/install_gpui_preview.sh); opening the legacy window.";
+pub const NOTICE_NOT_INSTALLED_WINDOWS: &str = "lf: LocalFlow Preview isn't installed \
+     (unzip the LocalFlow Preview folder into %LOCALAPPDATA%\\Programs); \
+     opening the legacy window.";
 pub const NOTICE_NOT_OWNED: &str = "lf: the LocalFlow Preview install location holds \
      something the preview installer didn't install; opening the legacy window.";
 pub const NOTICE_BAD_OVERRIDE: &str = "lf: LOCALFLOW_DESKTOP_BIN must be an absolute path \
@@ -79,16 +89,28 @@ pub const DEFAULT_UI: Ui = Ui::Gpui;
 pub enum Platform {
     Linux,
     Macos,
+    Windows,
 }
 
-/// Python `platform_key()`: no preview package outside Linux and macOS.
+/// Python `platform_key()`: no preview package outside Linux, macOS and Windows.
 pub fn platform_key() -> Option<Platform> {
     if cfg!(target_os = "linux") {
         Some(Platform::Linux)
     } else if cfg!(target_os = "macos") {
         Some(Platform::Macos)
+    } else if cfg!(windows) {
+        Some(Platform::Windows)
     } else {
         None
+    }
+}
+
+/// Python `not_installed_notice()`: Windows has no installer script, only the folder.
+pub fn not_installed_notice(key: Platform) -> &'static str {
+    if key == Platform::Windows {
+        NOTICE_NOT_INSTALLED_WINDOWS
+    } else {
+        NOTICE_NOT_INSTALLED
     }
 }
 
@@ -161,10 +183,39 @@ impl Launcher<'_> {
             .unwrap_or_default()
     }
 
-    /// (choice, notice): flag, then `LOCALFLOW_UI`, then [`DEFAULT_UI`].
+    /// Python `_runtime_python`: `LOCALFLOW_RUNTIME` is `python` (any other
+    /// value is ignored here).
+    fn runtime_python(&self) -> bool {
+        crate::pyfmt::py_strip(&self.var(RUNTIME_ENV)).to_lowercase() == "python"
+    }
+
+    /// `LOCALAPPDATA` when it's an absolute path, else `<home>/AppData/Local`.
+    pub fn local_appdata(&self, home: &Path) -> PathBuf {
+        match (self.env)("LOCALAPPDATA").map(PathBuf::from) {
+            Some(path) if path.is_absolute() => path,
+            _ => home.join("AppData").join("Local"),
+        }
+    }
+
+    /// Python `_package_root`.
+    fn package_root(&self, key: Platform, home: &Path) -> PathBuf {
+        match key {
+            Platform::Linux => LINUX_ROOT.iter().fold(home.to_path_buf(), |p, s| p.join(s)),
+            Platform::Macos => MAC_APP.iter().fold(home.to_path_buf(), |p, s| p.join(s)),
+            Platform::Windows => WINDOWS_ROOT
+                .iter()
+                .fold(self.local_appdata(home), |p, s| p.join(s)),
+        }
+    }
+
+    /// (choice, notice): flag, `LOCALFLOW_RUNTIME=python`, `LOCALFLOW_UI`,
+    /// then [`DEFAULT_UI`].
     pub fn choose_ui(&self, flag: Option<Ui>) -> (Ui, Option<&'static str>) {
         if let Some(flag) = flag {
             return (flag, None);
+        }
+        if self.runtime_python() {
+            return (Ui::Legacy, None);
         }
         match crate::pyfmt::py_strip(&self.var(UI_ENV))
             .to_lowercase()
@@ -177,9 +228,12 @@ impl Launcher<'_> {
         }
     }
 
-    /// Python `implicit_choice`: no flag and a blank `LOCALFLOW_UI`.
+    /// Python `implicit_choice`: no flag, no `LOCALFLOW_RUNTIME=python` and a
+    /// blank `LOCALFLOW_UI`.
     pub fn implicit_choice(&self, flag: Option<Ui>) -> bool {
-        flag.is_none() && crate::pyfmt::py_strip(&self.var(UI_ENV)).is_empty()
+        flag.is_none()
+            && !self.runtime_python()
+            && crate::pyfmt::py_strip(&self.var(UI_ENV)).is_empty()
     }
 
     /// Python `candidate_absent`, for the implicit default only: an
@@ -196,12 +250,7 @@ impl Launcher<'_> {
         let Some(home) = self.home.as_deref().filter(|home| home.is_absolute()) else {
             return true;
         };
-        let parts: &[&str] = match key {
-            Platform::Linux => &LINUX_ROOT,
-            Platform::Macos => &MAC_APP,
-        };
-        let root = parts.iter().fold(home.to_path_buf(), |p, s| p.join(s));
-        std::fs::symlink_metadata(root).is_err()
+        std::fs::symlink_metadata(self.package_root(key, home)).is_err()
     }
 
     /// `lf-desktop`'s own rule: `LOCALFLOW_SANDBOX` is exactly `1` or `true`.
@@ -223,8 +272,8 @@ impl Launcher<'_> {
             };
         }
         match self.home.as_deref().filter(|home| home.is_absolute()) {
-            Some(home) => owned_install(key, home),
-            None => Err(NOTICE_NOT_INSTALLED),
+            Some(home) => owned_install(key, &self.package_root(key, home)),
+            None => Err(not_installed_notice(key)),
         }
     }
 
@@ -319,7 +368,7 @@ fn small_regular_file(path: &Path) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-fn linux_owned(root: &Path) -> bool {
+fn manifest_owned(root: &Path) -> bool {
     small_regular_file(&root.join("MANIFEST.json"))
         .and_then(|raw| String::from_utf8(raw).ok())
         .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
@@ -350,33 +399,25 @@ fn mac_owned(app: &Path) -> bool {
         })
 }
 
-/// The preview installer's `lf-desktop`, only if its metadata says it's ours.
-pub fn owned_install(key: Platform, home: &Path) -> Result<PathBuf, &'static str> {
+/// The preview package's `lf-desktop` under its `root` (see
+/// [`Launcher::package_root`]), only if its metadata says it's ours.
+pub fn owned_install(key: Platform, root: &Path) -> Result<PathBuf, &'static str> {
     let join =
         |base: &Path, parts: &[&str]| parts.iter().fold(base.to_path_buf(), |p, s| p.join(s));
-    let (root, exe, owned): (PathBuf, PathBuf, fn(&Path) -> bool) = match key {
-        Platform::Linux => {
-            let root = join(home, &LINUX_ROOT);
-            (
-                root.clone(),
-                join(&root, &["bin", "lf-desktop"]),
-                linux_owned,
-            )
-        }
-        Platform::Macos => {
-            let root = join(home, &MAC_APP);
-            let exe = join(&root, &["Contents", "MacOS", "lf-desktop"]);
-            (root, exe, mac_owned)
-        }
+    let (exe, owned): (PathBuf, fn(&Path) -> bool) = match key {
+        Platform::Linux => (join(root, &["bin", "lf-desktop"]), manifest_owned),
+        Platform::Macos => (join(root, &["Contents", "MacOS", "lf-desktop"]), mac_owned),
+        Platform::Windows => (root.join("lf-desktop.exe"), manifest_owned),
     };
-    let Ok(meta) = std::fs::symlink_metadata(&root) else {
-        return Err(NOTICE_NOT_INSTALLED);
+    let not_installed = not_installed_notice(key);
+    let Ok(meta) = std::fs::symlink_metadata(root) else {
+        return Err(not_installed);
     };
-    if !meta.is_dir() || !owned(&root) {
+    if !meta.is_dir() || !owned(root) {
         return Err(NOTICE_NOT_OWNED);
     }
     if !executable_file(&exe, false) {
-        return Err(NOTICE_NOT_INSTALLED);
+        return Err(not_installed);
     }
     Ok(exe)
 }
@@ -484,6 +525,14 @@ pub fn spawn(argv: &[OsString], wait: Duration) -> Result<(), String> {
         .args(&argv[1..])
         .stdin(Stdio::null())
         .stdout(Stdio::null());
+    // Windows: its own process group, so a Ctrl+C typed in the console that
+    // ran `lf` doesn't reach the window.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        command.creation_flags(CREATE_NEW_PROCESS_GROUP);
+    }
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt as _;
@@ -794,6 +843,196 @@ mod tests {
                 Err(NOTICE_NOT_OWNED)
             );
         }
+    }
+
+    fn windows_install(local: &Path, manifest: Option<&[u8]>) -> PathBuf {
+        let root = WINDOWS_ROOT
+            .iter()
+            .fold(local.to_path_buf(), |p, s| p.join(s));
+        std::fs::create_dir_all(&root).unwrap();
+        if let Some(manifest) = manifest {
+            std::fs::write(root.join("MANIFEST.json"), manifest).unwrap();
+        }
+        let exe = root.join("lf-desktop.exe");
+        std::fs::write(&exe, "MZ").unwrap();
+        make_executable(&exe);
+        exe
+    }
+
+    #[test]
+    fn runtime_python_is_between_the_flag_and_the_ui_env() {
+        let choose = |pairs: &[(&str, &str)], flag| {
+            let env = env_of(pairs);
+            let l = launcher(&env, None, None);
+            (l.choose_ui(flag), l.implicit_choice(flag))
+        };
+        let legacy = ((Ui::Legacy, None), false);
+        for value in ["python", " Python\n", "PYTHON"] {
+            assert_eq!(choose(&[(RUNTIME_ENV, value)], None), legacy, "{value:?}");
+            let both = [(RUNTIME_ENV, value), (UI_ENV, "gpui")];
+            assert_eq!(choose(&both, None), legacy, "{value:?}");
+            // The flag still wins, and an explicit choice is never implicit.
+            assert_eq!(
+                choose(&both, Some(Ui::Gpui)),
+                ((Ui::Gpui, None), false),
+                "{value:?}"
+            );
+        }
+        // Any other value is ignored: the default (implicit) or LOCALFLOW_UI decides.
+        for value in ["", " ", "rust", "native", "pythons", "py"] {
+            assert_eq!(
+                choose(&[(RUNTIME_ENV, value)], None),
+                ((Ui::Gpui, None), true),
+                "{value:?}"
+            );
+            assert_eq!(
+                choose(&[(RUNTIME_ENV, value), (UI_ENV, "legacy")], None),
+                ((Ui::Legacy, None), false),
+                "{value:?}"
+            );
+        }
+        // An invalid LOCALFLOW_UI is not reported when the runtime decides.
+        assert_eq!(
+            choose(&[(RUNTIME_ENV, "python"), (UI_ENV, "bogus")], None),
+            legacy
+        );
+    }
+
+    #[test]
+    fn runtime_python_never_looks_for_a_binary() {
+        fn unused() -> bool {
+            panic!("config read for a LOCALFLOW_RUNTIME=python launch")
+        }
+        let home = tempfile::tempdir().unwrap();
+        linux_install(home.path(), Some(b"{\"name\": \"localflow-preview\"}"));
+        let env = env_of(&[(RUNTIME_ENV, "Python"), (SANDBOX_ENV, "1")]);
+        let mut l = launcher(&env, Some(Platform::Linux), Some(home.path()));
+        l.set_up = &unused;
+        l.configured = &unused;
+        quiet_legacy(run_launch(&l, None, Some("Ask")));
+    }
+
+    #[test]
+    fn windows_root_follows_an_absolute_localappdata() {
+        let home = tempfile::tempdir().unwrap();
+        let local = tempfile::tempdir().unwrap();
+        let none = env_of(&[]);
+        let windows = Some(Platform::Windows);
+        let find = |env: &Env| launcher(env, windows, Some(home.path())).find_desktop();
+        assert_eq!(find(&none), Err(NOTICE_NOT_INSTALLED_WINDOWS));
+        let fallback = windows_install(
+            &home.path().join("AppData").join("Local"),
+            Some(b"{\"name\": \"localflow-preview\"}"),
+        );
+        assert_eq!(find(&none), Ok(fallback.clone()));
+        // A relative or empty LOCALAPPDATA is ignored.
+        for value in ["", "relative\\Local", "Local"] {
+            assert_eq!(
+                find(&env_of(&[("LOCALAPPDATA", value)])),
+                Ok(fallback.clone())
+            );
+        }
+        // An absolute one moves the root; nothing there means not installed.
+        let env = env_path("LOCALAPPDATA", local.path());
+        assert_eq!(find(&env), Err(NOTICE_NOT_INSTALLED_WINDOWS));
+        let exe = windows_install(local.path(), Some(b"{\"name\": \"localflow-preview\"}"));
+        assert_eq!(find(&env), Ok(exe));
+        assert!(!launcher(&env, windows, Some(home.path())).candidate_absent());
+        let empty = tempfile::tempdir().unwrap();
+        let env = env_path("LOCALAPPDATA", empty.path());
+        assert!(launcher(&env, windows, Some(home.path())).candidate_absent());
+        assert!(!launcher(&none, windows, Some(home.path())).candidate_absent());
+    }
+
+    #[test]
+    fn windows_package_needs_its_manifest_and_executable() {
+        let find = |local: &Path| {
+            let env = env_path("LOCALAPPDATA", local);
+            let home = tempfile::tempdir().unwrap();
+            launcher(&env, Some(Platform::Windows), Some(home.path())).find_desktop()
+        };
+        for manifest in [
+            &b"{\"name\": \"localflow\"}"[..],
+            b"[\"localflow-preview\"]",
+            b"not json",
+        ] {
+            let local = tempfile::tempdir().unwrap();
+            windows_install(local.path(), Some(manifest));
+            assert_eq!(find(local.path()), Err(NOTICE_NOT_OWNED));
+        }
+        let bare = tempfile::tempdir().unwrap();
+        windows_install(bare.path(), None);
+        assert_eq!(find(bare.path()), Err(NOTICE_NOT_OWNED));
+        let no_exe = tempfile::tempdir().unwrap();
+        let exe = windows_install(no_exe.path(), Some(b"{\"name\": \"localflow-preview\"}"));
+        std::fs::remove_file(exe).unwrap();
+        assert_eq!(find(no_exe.path()), Err(NOTICE_NOT_INSTALLED_WINDOWS));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn windows_symlinked_root_is_not_ours() {
+        let local = tempfile::tempdir().unwrap();
+        let target = tempfile::tempdir().unwrap();
+        windows_install(target.path(), Some(b"{\"name\": \"localflow-preview\"}"));
+        let real = WINDOWS_ROOT
+            .iter()
+            .fold(target.path().to_path_buf(), |p, s| p.join(s));
+        let programs = local.path().join(WINDOWS_ROOT[0]);
+        std::fs::create_dir_all(&programs).unwrap();
+        std::os::unix::fs::symlink(real, programs.join(WINDOWS_ROOT[1])).unwrap();
+        let env = env_path("LOCALAPPDATA", local.path());
+        let home = tempfile::tempdir().unwrap();
+        let l = launcher(&env, Some(Platform::Windows), Some(home.path()));
+        assert!(!l.candidate_absent());
+        assert_eq!(l.find_desktop(), Err(NOTICE_NOT_OWNED));
+    }
+
+    #[test]
+    fn windows_override_and_notices() {
+        let home = tempfile::tempdir().unwrap();
+        let windows = Some(Platform::Windows);
+        // An explicit GPUI choice with nothing installed names the Windows folder.
+        let none = env_of(&[]);
+        let run = run_launch(
+            &launcher(&none, windows, Some(home.path())),
+            Some(Ui::Gpui),
+            None,
+        );
+        assert_eq!(
+            (run.err, run.legacy),
+            (format!("{NOTICE_NOT_INSTALLED_WINDOWS}\n"), 1)
+        );
+        // The implicit default is quiet legacy.
+        quiet_legacy(run_launch(
+            &launcher(&none, windows, Some(home.path())),
+            None,
+            None,
+        ));
+        // An absolute override works on Windows too (any executable file here).
+        let exe = home.path().join("lf-desktop.exe");
+        std::fs::write(&exe, "MZ").unwrap();
+        make_executable(&exe);
+        let env = env_path(BIN_ENV, &exe);
+        assert_eq!(
+            launcher(&env, windows, Some(home.path())).find_desktop(),
+            Ok(exe)
+        );
+        assert!(!launcher(&env, windows, None).candidate_absent());
+    }
+
+    #[test]
+    fn platform_key_matches_the_build_target() {
+        let expected = if cfg!(target_os = "linux") {
+            Some(Platform::Linux)
+        } else if cfg!(target_os = "macos") {
+            Some(Platform::Macos)
+        } else if cfg!(windows) {
+            Some(Platform::Windows)
+        } else {
+            None
+        };
+        assert_eq!(platform_key(), expected);
     }
 
     struct Run {

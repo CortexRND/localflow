@@ -3283,6 +3283,16 @@ def test_cli_hub_legacy_launches(hub, sandbox):
         (("hub", "--legacy", "--page", "SETTINGS"), {"LOCALFLOW_UI": "gpui"}, "Settings", ""),
         (("hub",), {"LOCALFLOW_UI": " Bogus "}, "Home", dl.NOTICE_INVALID_ENV + "\n"),
         (("hub", "--page", "Ask"), {"LOCALFLOW_SANDBOX": "1", "LOCALFLOW_UI": "legacy"}, "Ask", ""),
+        # LOCALFLOW_RUNTIME=python beats LOCALFLOW_UI and the sandbox check, silently;
+        # any other value is ignored.
+        (("hub",), {"LOCALFLOW_RUNTIME": "python"}, "Home", ""),
+        (("hub", "--page", "models"), {"LOCALFLOW_RUNTIME": " Python ", "LOCALFLOW_UI": "gpui"},
+         "Models", ""),
+        (("hub",), {"LOCALFLOW_RUNTIME": "PYTHON", "LOCALFLOW_UI": "bogus"}, "Home", ""),
+        (("hub", "--page", "Ask"), {"LOCALFLOW_RUNTIME": "python", "LOCALFLOW_SANDBOX": "1"}, "Ask", ""),
+        (("hub",), {"LOCALFLOW_RUNTIME": "rust"}, "Home", ""),
+        (("hub",), {"LOCALFLOW_RUNTIME": "rust", "LOCALFLOW_UI": "bogus"}, "Home",
+         dl.NOTICE_INVALID_ENV + "\n"),
     ]
     if dl.platform_key() is None:  # no preview package: one notice, then the legacy window
         cases.append((("hub", "--gpui", "--page", "models"), {}, "Models", dl.NOTICE_PLATFORM + "\n"))
@@ -3376,6 +3386,14 @@ def test_cli_hub_gpui_notices_and_launches(hub, sandbox, tmp_path):
         (("hub", "--page", "hot phrases"), {**early, **set_up},
          "native-stderr\n" + dl.NOTICE_EARLY_EXIT.format(code=2), "Hot Phrases", [probe, launch]),
         (("hub",), {**staying, **set_up}, "native-stderr", None, [probe, []]),
+        # --gpui beats LOCALFLOW_RUNTIME=python; the runtime beats LOCALFLOW_UI and
+        # never probes; any other value is ignored.
+        (("hub", "--gpui", "--page", "hot phrases"), {**good, **set_up, "LOCALFLOW_RUNTIME": "python"},
+         "native-stderr", None, [probe, launch]),
+        (("hub", "--page", "hot phrases"),
+         {**good, **set_up, "LOCALFLOW_RUNTIME": "Python", "LOCALFLOW_UI": "gpui"}, "", "Hot Phrases", []),
+        (("hub",), {**good, **set_up, "LOCALFLOW_RUNTIME": " python\t"}, "", "Home", []),
+        (("hub",), {**good, **set_up, "LOCALFLOW_RUNTIME": "rust"}, "native-stderr", None, [probe, []]),
         # First run under the default: quietly legacy, nothing probed, for any
         # page and even with a candidate or a sandbox request.
         (("hub",), good, "", "Home", []),

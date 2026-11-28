@@ -251,13 +251,14 @@ first one that carried preview assets, and earlier releases have none. Without a
 ### Opening it from `lf` (step 4a)
 
 Step 4a added the opt-in below; step 4b makes the preview the default of
-`lf hub`, bare `lf phrases` and `lf-rs hub` on Linux and macOS **when it is
-installed and LocalFlow is already set up**. If you haven't installed the
+`lf hub`, bare `lf phrases` and `lf-rs hub` on Linux, macOS and Windows **when
+it is installed and LocalFlow is already set up**. If you haven't installed the
 preview package (and haven't set `LOCALFLOW_DESKTOP_BIN`), nothing changes:
-these commands open the legacy windows quietly, as before. On Windows and other
-platforms the default is always the legacy window, quietly. No installer ships
-the preview; you get the new default only after running
-`scripts/install_gpui_preview.sh` yourself.
+these commands open the legacy windows quietly, as before. On other platforms
+the default is always the legacy window, quietly. No installer ships the
+preview; you get the new default only after running
+`scripts/install_gpui_preview.sh` yourself (Linux, macOS) or unzipping the
+`LocalFlow Preview` folder into `%LOCALAPPDATA%\Programs\` (Windows).
 
 Setup stays on the legacy wizard by default, even with the preview installed:
 `lf setup`, the Setup page, and any Hub / phrases window while LocalFlow isn't
@@ -279,10 +280,12 @@ lf hub --legacy               # always the legacy window; nothing is probed
 export LOCALFLOW_UI=legacy    # the same for every one of these commands (rollback)
 ```
 
-- **Selection:** `--gpui` / `--legacy` (not both), then `LOCALFLOW_UI=gpui|legacy`,
+- **Selection:** `--gpui` / `--legacy` (not both), then `LOCALFLOW_RUNTIME=python`
+  (case-insensitive; opens the legacy window with no notice and never looks for
+  the preview; any other value is ignored), then `LOCALFLOW_UI=gpui|legacy`,
   then the default, GPUI. Any other `LOCALFLOW_UI` value prints a notice and uses
   legacy. There is no config key. When GPUI comes only from the default (no
-  flag, `LOCALFLOW_UI` unset or blank), each of these opens the legacy window
+  flag, no `LOCALFLOW_RUNTIME=python`, `LOCALFLOW_UI` unset or blank), each of these opens the legacy window
   with no notice and no probe, checked in this order: a setup request (`lf
   setup` or the Setup page; nothing else is read); an unsupported platform, or
   no `LOCALFLOW_DESKTOP_BIN` and nothing at all at the package location below
@@ -309,20 +312,26 @@ export LOCALFLOW_UI=legacy    # the same for every one of these commands (rollba
   them and behave as before. The direct dispatchers (`python -m
   localflow.hub_window`, `phrases_window`, `setup_window`), `LocalFlow.app`, the
   menu bar, the login agent and the `install-app` aliases always stay legacy.
-- **Discovery** (only after a GPUI selection, Linux and macOS only):
+- **Discovery** (only after a GPUI selection; Linux, macOS and Windows):
   `LOCALFLOW_DESKTOP_BIN` if set (an absolute path to an executable; an invalid
   one falls back to legacy and never to another install), otherwise only the
   preview installer's own package: `~/.local/share/localflow-preview/bin/lf-desktop`
   with `MANIFEST.json` `name` = `localflow-preview` (Linux), or
   `~/Applications/LocalFlow Preview.app/Contents/MacOS/lf-desktop` with bundle id
-  `com.cortexrnd.localflow.desktop-preview` (macOS). `PATH`, build trees and the
+  `com.cortexrnd.localflow.desktop-preview` (macOS), or
+  `%LOCALAPPDATA%\Programs\LocalFlow Preview\lf-desktop.exe` (Windows: unzip the
+  `LocalFlow Preview` folder there; its `MANIFEST.json` `name` must be
+  `localflow-preview`; `LOCALAPPDATA` is used only when absolute, else
+  `<home>\AppData\Local`; with nothing installed an explicit `--gpui` says so and
+  opens legacy). `PATH`, build trees and the
   `~/.local/bin/localflow-preview` link are never searched, and nothing is
   downloaded or built. Since 4b, setting `LOCALFLOW_DESKTOP_BIN` alone is used
-  by default on Linux and macOS for a set-up Hub / phrases window (an invalid
-  one prints a notice, then legacy); setup ignores it unless `--gpui` is
-  given; on first run the default ignores it.
-  Prebuilt packages exist for Linux x86_64 and macOS arm64/x86_64 only (no ARM
-  Linux); Windows and other platforms always use legacy.
+  by default on Linux, macOS and Windows for a set-up Hub / phrases window (an
+  invalid one prints a notice, then legacy); setup ignores it unless `--gpui` is
+  given; on first run the default ignores it. On Windows `lf` starts the window
+  in its own process group, so a Ctrl+C typed in the console that ran `lf`
+  doesn't reach it.
+  Other platforms always use legacy.
 - **Probe:** the candidate must answer `--help` within 5 s as `lf-desktop` with
   `--page <PAGE>`, `--setup` and the line `EXIT STATUS (launch-status: 1):`.
   That line promises the exit status the launchers rely on: 0 only when a window

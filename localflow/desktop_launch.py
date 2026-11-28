@@ -5,10 +5,12 @@ their own validation. The direct window dispatchers (`python -m
 localflow.hub_window`, `phrases_window`, `setup_window`) never come here, so
 they stay the stable legacy escape paths and can't recurse.
 
-Selection, highest first: `--gpui` / `--legacy`, then `LOCALFLOW_UI`, then
-`DEFAULT_UI` (gpui). There is no config key. Only a GPUI selection looks for
-a native binary: an absolute `LOCALFLOW_DESKTOP_BIN`, else the package that
-`scripts/install_gpui_preview.sh` owns. PATH and build trees are never
+Selection, highest first: `--gpui` / `--legacy`, then `LOCALFLOW_RUNTIME=python`
+(legacy; any other value is ignored), then `LOCALFLOW_UI`, then `DEFAULT_UI`
+(gpui). There is no config key. Only a GPUI selection looks for a native
+binary: an absolute `LOCALFLOW_DESKTOP_BIN`, else the package that
+`scripts/install_gpui_preview.sh` owns (Linux, macOS) or the `LocalFlow Preview`
+folder unzipped into `%LOCALAPPDATA%\\Programs\\` (Windows). PATH and build trees are never
 searched. Anything wrong prints one short notice and opens exactly today's
 legacy window once. A sandbox request (`LOCALFLOW_SANDBOX`) is refused rather
 than turned into a real-data launch. The Hub routes (`lf hub`, `lf phrases`)
@@ -17,8 +19,8 @@ setup marker), so they never land in the preview's own first-run wizard; only
 `lf setup --gpui` opens that.
 
 The default is conditional and covers only configured Hub / phrases windows.
-When GPUI comes only from `DEFAULT_UI` (no flag, blank or absent
-`LOCALFLOW_UI`), these open the legacy window quietly, as before: a setup
+When GPUI comes only from `DEFAULT_UI` (no flag, no
+`LOCALFLOW_RUNTIME=python`, blank or absent `LOCALFLOW_UI`), these open the legacy window quietly, as before: a setup
 request (`lf setup`, or the Setup page); an unsupported platform, or no
 override and nothing at the package root; and a config without the setup
 marker in the active config file (`main_app.is_configured`, without its
@@ -51,6 +53,7 @@ import click
 DEFAULT_UI = "gpui"  # Scope 4b. Rollback: "legacy" here and in lf-rs restores 4a.
 UI_CHOICES = ("gpui", "legacy")
 UI_ENV = "LOCALFLOW_UI"
+RUNTIME_ENV = "LOCALFLOW_RUNTIME"  # the launcher only honours `python`
 BIN_ENV = "LOCALFLOW_DESKTOP_BIN"
 SANDBOX_ENV = "LOCALFLOW_SANDBOX"
 # The interpreter running this `lf`, for History Retry's fallback to this
@@ -59,7 +62,8 @@ PYTHON_ENV = "LOCALFLOW_PYTHON"
 
 # Ownership metadata written by scripts/install_gpui_preview.sh.
 LINUX_ROOT = (".local", "share", "localflow-preview")
-LINUX_MANIFEST_NAME = "localflow-preview"
+LINUX_MANIFEST_NAME = "localflow-preview"  # also the Windows MANIFEST.json name
+WINDOWS_ROOT = ("Programs", "LocalFlow Preview")  # under %LOCALAPPDATA%
 MAC_APP = ("Applications", "LocalFlow Preview.app")
 MAC_BUNDLE_ID = "com.cortexrnd.localflow.desktop-preview"
 
@@ -81,6 +85,10 @@ NOTICE_INVALID_ENV = f"{_PREFIX}{UI_ENV} must be gpui or legacy{_LEGACY}"
 NOTICE_PLATFORM = f"{_PREFIX}LocalFlow Preview has no package for this platform{_LEGACY}"
 NOTICE_NOT_INSTALLED = (
     f"{_PREFIX}LocalFlow Preview isn't installed (see scripts/install_gpui_preview.sh){_LEGACY}"
+)
+NOTICE_NOT_INSTALLED_WINDOWS = (
+    f"{_PREFIX}LocalFlow Preview isn't installed (unzip the LocalFlow Preview folder "
+    f"into %LOCALAPPDATA%\\Programs){_LEGACY}"
 )
 NOTICE_NOT_OWNED = (
     f"{_PREFIX}the LocalFlow Preview install location holds something the preview "
@@ -105,7 +113,7 @@ SANDBOX_REFUSAL = (
 
 GPUI_HELP = (
     "Open LocalFlow Preview (native GPUI app) instead of the legacy window. "
-    "Without this flag, only lf hub and lf phrases use it, on Linux and macOS, "
+    "Without this flag, only lf hub and lf phrases use it, on Linux, macOS and Windows, "
     "once LocalFlow is set up and the preview is installed; setup and first run "
     "stay legacy. No screen-reader support yet: use --legacy (or lf-hub on macOS)."
 )
@@ -127,9 +135,11 @@ def flag_choice(gpui: bool, legacy: bool) -> str | None:
 
 
 def choose_ui(flag: str | None, env: Mapping[str, str]) -> tuple[str, str | None]:
-    """(choice, notice): flag, then `LOCALFLOW_UI`, then `DEFAULT_UI`."""
+    """(choice, notice): flag, `LOCALFLOW_RUNTIME=python`, `LOCALFLOW_UI`, `DEFAULT_UI`."""
     if flag is not None:
         return flag, None
+    if _runtime_python(env):
+        return "legacy", None
     value = env.get(UI_ENV, "").strip().lower()
     if not value:
         return DEFAULT_UI, None
@@ -138,9 +148,14 @@ def choose_ui(flag: str | None, env: Mapping[str, str]) -> tuple[str, str | None
     return "legacy", NOTICE_INVALID_ENV
 
 
+def _runtime_python(env: Mapping[str, str]) -> bool:
+    """Any other `LOCALFLOW_RUNTIME` value is ignored here (the installers validate it)."""
+    return env.get(RUNTIME_ENV, "").strip().lower() == "python"
+
+
 def implicit_choice(flag: str | None, env: Mapping[str, str]) -> bool:
-    """True when the choice comes only from `DEFAULT_UI` (no flag, blank env)."""
-    return flag is None and not env.get(UI_ENV, "").strip()
+    """True when the choice comes only from `DEFAULT_UI` (no flag, no runtime, blank env)."""
+    return flag is None and not _runtime_python(env) and not env.get(UI_ENV, "").strip()
 
 
 def sandbox_requested(env: Mapping[str, str]) -> bool:
@@ -154,6 +169,8 @@ def platform_key(platform: str | None = None) -> str | None:
         return "linux"
     if platform == "darwin":
         return "macos"
+    if platform == "win32":
+        return "windows"
     return None
 
 
@@ -183,7 +200,7 @@ def _executable_file(path: Path, *, follow_symlinks: bool) -> bool:
     return stat.S_ISREG(info.st_mode) and os.access(path, os.X_OK)
 
 
-def _linux_owned(root: Path) -> bool:
+def _manifest_owned(root: Path) -> bool:
     import json
 
     raw = _small_regular_file(root / "MANIFEST.json")
@@ -207,22 +224,47 @@ def _mac_owned(app: Path) -> bool:
     return isinstance(info, dict) and info.get("CFBundleIdentifier") == MAC_BUNDLE_ID
 
 
-def owned_install(key: str, home: Path) -> tuple[Path | None, str | None]:
-    """The preview installer's `lf-desktop`, only if its metadata says it's ours."""
+def local_appdata(env: Mapping[str, str], home: Path) -> Path:
+    """`LOCALAPPDATA` when it's an absolute path, else `<home>/AppData/Local`."""
+    value = env.get("LOCALAPPDATA", "")
+    if value and Path(value).is_absolute():
+        return Path(value)
+    return home.joinpath("AppData", "Local")
+
+
+def _package_root(key: str, env: Mapping[str, str], home: Path) -> Path:
     if key == "linux":
-        root = home.joinpath(*LINUX_ROOT)
+        return home.joinpath(*LINUX_ROOT)
+    if key == "windows":
+        return local_appdata(env, home).joinpath(*WINDOWS_ROOT)
+    return home.joinpath(*MAC_APP)
+
+
+def not_installed_notice(key: str | None) -> str:
+    """Windows has no installer script, only the unzipped folder."""
+    return NOTICE_NOT_INSTALLED_WINDOWS if key == "windows" else NOTICE_NOT_INSTALLED
+
+
+def owned_install(
+    key: str, home: Path, env: Mapping[str, str] | None = None
+) -> tuple[Path | None, str | None]:
+    """The preview package's `lf-desktop`, only if its metadata says it's ours."""
+    root = _package_root(key, {} if env is None else env, home)
+    if key == "linux":
         exe = root / "bin" / "lf-desktop"
-        owned = _linux_owned
+        owned = _manifest_owned
+    elif key == "windows":
+        exe = root / "lf-desktop.exe"
+        owned = _manifest_owned
     else:
-        root = home.joinpath(*MAC_APP)
         exe = root / "Contents" / "MacOS" / "lf-desktop"
         owned = _mac_owned
     if not os.path.lexists(root):
-        return None, NOTICE_NOT_INSTALLED
+        return None, not_installed_notice(key)
     if not _real_dir(root) or not owned(root):
         return None, NOTICE_NOT_OWNED
     if not _executable_file(exe, follow_symlinks=False):
-        return None, NOTICE_NOT_INSTALLED
+        return None, not_installed_notice(key)
     return exe, None
 
 
@@ -241,8 +283,8 @@ def find_desktop(
         return path, None
     home = home if home is not None else Path.home()
     if not home.is_absolute():  # same as the Rust helper: absolute paths only
-        return None, NOTICE_NOT_INSTALLED
-    return owned_install(key, home)
+        return None, not_installed_notice(key)
+    return owned_install(key, home, env)
 
 
 def candidate_absent(
@@ -266,7 +308,7 @@ def candidate_absent(
             return True
     if not home.is_absolute():
         return True
-    return not os.path.lexists(home.joinpath(*(LINUX_ROOT if key == "linux" else MAC_APP)))
+    return not os.path.lexists(_package_root(key, env, home))
 
 
 def setup_route(page: str | None, setup: bool) -> bool:
@@ -381,7 +423,13 @@ def spawn(argv: list[str], wait: float | None = None) -> tuple[bool, str | None]
     Exit 0 within `wait` is a hand-off to an already open window. A crash after
     `wait` isn't seen here. stderr is inherited (nothing captured or logged).
     """
-    popen_kwargs = {"start_new_session": True} if os.name == "posix" else {}
+    # posix: its own session, so a hang-up of the terminal that ran `lf` doesn't
+    # reach the window. Windows: its own process group, so a Ctrl+C typed in the
+    # console that ran `lf` doesn't reach it.
+    if os.name == "posix":
+        popen_kwargs = {"start_new_session": True}
+    else:
+        popen_kwargs = {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}
     env = dict(os.environ)
     if sys.executable:
         env[PYTHON_ENV] = sys.executable
