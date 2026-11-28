@@ -37,10 +37,10 @@ Each PR leaves every existing entry point working.
 | PR | Scope | Status |
 |---|---|---|
 | **1. Parallel GPUI front end** | Standalone crate `rust/lf-desktop` (pinned `gpui = 0.2.2`, own `Cargo.lock`, outside the `rust/` workspace). One token and component layer. Library and config workflows connected to the real stores. Ask, Meetings and Prompts over the existing local HTTP service. Isolated persistent `--sandbox`. Controller, store and editing tests. Additive `gpui.yml` CI (Linux full, macOS type-check). `scripts/run_gpui.sh` | Done |
-| **2. Runtime and global-input parity** | Native setup wizard over `lf_ui::setup_flow` / `setup_backend`. Speech-model storage. Settings assistant through `settings_worker`. Key import. Test LLM. A runtime status signal (listening, input device, warnings) to replace HTTP reachability. Linux global hotkeys in the Rust engine. Single instance and `page-request.json` routing. Optional engine mode behind `lf-ui --features runtime` | Implemented; verified by unit, sandbox and CLI subprocess tests and simulated CI. Interactive and macOS runtime QA not done (UI probing on the VM was waived by the owner) |
-| **3. Packaging** (PR 65, merged) | Additive preview packaging: `scripts/build_gpui_package.sh` builds a release `lf-desktop` with `--features runtime` and its bundled Sherpa-ONNX/ONNX Runtime libraries for Linux x86_64 (`ubuntu-22.04`) and macOS arm64 (`macos-latest`) and x86_64 (`macos-15-intel`), natively in `gpui-package.yml`. `scripts/verify_gpui_package.sh` checks the extracted archive (library closure, relative search paths, glibc/libstdc++ floor, ad-hoc signatures). Separate `LocalFlow Preview.app` (`com.cortexrnd.localflow.desktop-preview`, no `LocalFlowRuntime` key, no login agent). Dedicated `scripts/install_gpui_preview.sh` (checksum-verified, transactional, owns only preview paths). Tag-only publishing with its own `SHA256SUMS-gpui-preview`. `lf-desktop --speech-helper` for the macOS same-executable speech helper. Per-distribution libraries in the README | Done. Linux package built and smoke-installed on the VM; fixture tests for builder/installer/publisher. All three `gpui-package.yml` legs (Linux x86_64, macOS arm64, macOS x86_64) build the release package, verify it, re-verify it outside the checkout and smoke-install/uninstall it in a temporary HOME, running `lf-desktop --version`; macOS relocation and signing are verified only by those CI legs. The Linux x86_64 package was installed, launched, reinstalled and uninstalled by hand (gate 5), and the Windows zip was unzipped and run by hand (gate 5); macOS has no interactive, permission or Gatekeeper QA. `install.sh` and every launcher default unchanged |
+| **2. Runtime and global-input parity** | Native setup wizard over `lf_ui::setup_flow` / `setup_backend`. Speech-model storage. Settings assistant through `settings_worker`. Key import. Test LLM. A runtime status signal (listening, input device, warnings) to replace HTTP reachability. Linux global hotkeys in the Rust engine. Single instance and `page-request.json` routing. Optional engine mode behind `lf-ui --features runtime` | Implemented; verified by unit, sandbox and CLI subprocess tests and simulated CI. Reviewed interactively on Linux and Windows (2026-11-24) and macOS arm64 (2026-11-28) for gate 1. Real-microphone and dictation runtime QA not done, nor the other items listed as not reviewed under gate 1 (UI probing on the VM was waived by the owner) |
+| **3. Packaging** (PR 65, merged) | Additive preview packaging: `scripts/build_gpui_package.sh` builds a release `lf-desktop` with `--features runtime` and its bundled Sherpa-ONNX/ONNX Runtime libraries for Linux x86_64 (`ubuntu-22.04`) and macOS arm64 (`macos-latest`) and x86_64 (`macos-15-intel`), natively in `gpui-package.yml`. `scripts/verify_gpui_package.sh` checks the extracted archive (library closure, relative search paths, glibc/libstdc++ floor, ad-hoc signatures). Separate `LocalFlow Preview.app` (`com.cortexrnd.localflow.desktop-preview`, no `LocalFlowRuntime` key, no login agent). Dedicated `scripts/install_gpui_preview.sh` (checksum-verified, transactional, owns only preview paths). Tag-only publishing with its own `SHA256SUMS-gpui-preview`. `lf-desktop --speech-helper` for the macOS same-executable speech helper. Per-distribution libraries in the README | Done. Linux package built and smoke-installed on the VM; fixture tests for builder/installer/publisher. All three `gpui-package.yml` legs (Linux x86_64, macOS arm64, macOS x86_64) build the release package, verify it, re-verify it outside the checkout and smoke-install/uninstall it in a temporary HOME, running `lf-desktop --version`; macOS relocation and signing are verified only by those CI legs. The Linux x86_64 package was installed, launched, reinstalled and uninstalled by hand (gate 5), and the Windows zip was unzipped and run by hand (gate 5). The macOS arm64 `v0.2.3` package was installed with the default download, launched, reinstalled and uninstalled by hand, with permission and Gatekeeper checks (gate 5); macOS x86_64 has CI only, the app is ad-hoc signed and not notarized, and no macOS version-to-version upgrade was possible. `install.sh` and every launcher default unchanged |
 | **4a. Opt-in launch** (PR 66, merged) | `localflow/desktop_launch.py`, called only by `lf hub`, bare `lf phrases` and the `lf setup` window: `--gpui` / `--legacy`, then `LOCALFLOW_UI=gpui\|legacy`, then `DEFAULT_UI = "legacy"` (no config key). Discovery only after a GPUI selection: absolute `LOCALFLOW_DESKTOP_BIN`, else only the preview installer's package (manifest name / bundle id checked). Bounded `--help` probe for the `--page`/`--setup` interface and the `EXIT STATUS (launch-status: 1):` line; `lf-desktop` now exits 1 when no window can open (it used to exit 0), so Scope 3 packages, which lack the line, must be updated before `lf` or `lf-hub` will open them. Closed argv, detached, 1.5 s startup watch; exit 0 is a hand-off. `lf hub` / `lf phrases` open the preview only once LocalFlow is set up (the active config has the setup marker), so they never show its first-run wizard; only `lf setup --gpui` does. Any failure (including not set up yet): one notice, then the legacy window once. `LOCALFLOW_SANDBOX` with a GPUI selection is refused (no fallback). `lf-hub` on Linux `exec`s the preview through the same rules (`lf_ui::desktop_launch`). Details: [`rust/lf-desktop/README.md`](../rust/lf-desktop/README.md#opening-it-from-lf-step-4a) | Implemented; unit and fake-executable subprocess tests (Python and Rust, temporary HOME, no GUI). Not exercised against a real window or on macOS hardware (GUI probing waived by the owner) |
-| **4b. Default-launch promotion** (this PR, conditional default only) | `DEFAULT_UI = "gpui"` in `localflow/desktop_launch.py` and `rust/lf/src/desktop_launch.rs`; selection order unchanged (`--gpui`/`--legacy`, then `LOCALFLOW_UI`, then the default). When GPUI comes only from the default (no flag, blank or unset `LOCALFLOW_UI`), the legacy window opens quietly with no discovery, probe or sandbox check, in this order: for a setup request (`lf setup`, the Setup page; nothing is read); on an unsupported platform, or with no `LOCALFLOW_DESKTOP_BIN` and nothing at the preview package root (or no usable HOME); and on first run, i.e. no active config file with the setup marker of `main_app.is_configured` / `lf_ui::hub_route::configuration_marker` (`[setup] version > 0` or an explicit `stt.provider`/`stt.model`; only the active config file, which is all `lf-desktop` checks, not the legacy flat fallback, so a `~/.localflow.toml` the Python CLI's own config load already migrated is an active config like any other, while one whose migration was deferred or failed leaves no active file and stays on the legacy window, which handles that migration as before; missing, unreadable or malformed counts as not set up; read-only, the launcher never migrates or writes; `LOCALFLOW_CONFIG` honoured; the launcher's checks are quiet, but the Python CLI still loads config when it starts, as before, so its existing load errors and warnings come before route selection: a malformed config can error before any launch and an unversioned one can already warn), because `lf-desktop` opens its own first-run wizard even for a page. The native wizard offers and writes models the native engines can run, not necessarily the Python runtime (for example Parakeet on a source macOS install without `parakeet-mlx`), and its downloads and trial prepare whisper.cpp files rather than Python's faster-whisper model, so a passing native trial says nothing about Python dictation. Only a configured Hub / phrases window remains: anything else is a candidate and takes exactly the 4a path: a not-owned or malformed root, a missing executable, a bad override, an old (Scope 3) package, a failed probe, spawn or early exit each print the existing notice once, then open the legacy window once; exit 0 is a hand-off. `LOCALFLOW_DESKTOP_BIN` alone now takes effect on Linux and macOS. `LOCALFLOW_SANDBOX` with a candidate on a configured Hub / phrases window is refused before any probe; for setup, first run or with nothing installed it keeps its legacy behaviour. Explicit `--gpui` / `LOCALFLOW_UI=gpui` keep the exact 4a path, including its set-up check: an explicit Hub / phrases window before setup is probed, prints the not-set-up notice and opens the legacy window; only `lf setup --gpui` opens the native wizard, with the model compatibility limits above. Explicit `--gpui`, `--legacy`, `LOCALFLOW_UI` and every notice are unchanged. Not changed: `lf-hub` (macOS AppKit, Linux), the direct dispatchers, package and bundle identities, trust files, stores, engine ownership and every installer's bytes (source installs run this CLI; their bare `lf setup` is a setup request and stays legacy). Rollback: `--legacy` or `LOCALFLOW_UI=legacy` per user; setting both `DEFAULT_UI` constants back to legacy restores 4a exactly | Implemented; unit and fake-executable subprocess tests in Python and Rust, with Python/Rust parity for implicit and explicit cases, temporary HOME, no GUI. The owner's acceptance for this PR is Devin's review plus a simulated GitHub CI run; native interactive QA is waived. Gates 1, 5 and 8 are not verified (see below). Not exercised against a real window or on macOS hardware. Default installers still don't ship the preview, so this changes nothing for users who haven't installed it |
+| **4b. Default-launch promotion** (this PR, conditional default only) | `DEFAULT_UI = "gpui"` in `localflow/desktop_launch.py` and `rust/lf/src/desktop_launch.rs`; selection order unchanged (`--gpui`/`--legacy`, then `LOCALFLOW_UI`, then the default). When GPUI comes only from the default (no flag, blank or unset `LOCALFLOW_UI`), the legacy window opens quietly with no discovery, probe or sandbox check, in this order: for a setup request (`lf setup`, the Setup page; nothing is read); on an unsupported platform, or with no `LOCALFLOW_DESKTOP_BIN` and nothing at the preview package root (or no usable HOME); and on first run, i.e. no active config file with the setup marker of `main_app.is_configured` / `lf_ui::hub_route::configuration_marker` (`[setup] version > 0` or an explicit `stt.provider`/`stt.model`; only the active config file, which is all `lf-desktop` checks, not the legacy flat fallback, so a `~/.localflow.toml` the Python CLI's own config load already migrated is an active config like any other, while one whose migration was deferred or failed leaves no active file and stays on the legacy window, which handles that migration as before; missing, unreadable or malformed counts as not set up; read-only, the launcher never migrates or writes; `LOCALFLOW_CONFIG` honoured; the launcher's checks are quiet, but the Python CLI still loads config when it starts, as before, so its existing load errors and warnings come before route selection: a malformed config can error before any launch and an unversioned one can already warn), because `lf-desktop` opens its own first-run wizard even for a page. The native wizard offers and writes models the native engines can run, not necessarily the Python runtime (for example Parakeet on a source macOS install without `parakeet-mlx`), and its downloads and trial prepare whisper.cpp files rather than Python's faster-whisper model, so a passing native trial says nothing about Python dictation. Only a configured Hub / phrases window remains: anything else is a candidate and takes exactly the 4a path: a not-owned or malformed root, a missing executable, a bad override, an old (Scope 3) package, a failed probe, spawn or early exit each print the existing notice once, then open the legacy window once; exit 0 is a hand-off. `LOCALFLOW_DESKTOP_BIN` alone now takes effect on Linux and macOS. `LOCALFLOW_SANDBOX` with a candidate on a configured Hub / phrases window is refused before any probe; for setup, first run or with nothing installed it keeps its legacy behaviour. Explicit `--gpui` / `LOCALFLOW_UI=gpui` keep the exact 4a path, including its set-up check: an explicit Hub / phrases window before setup is probed, prints the not-set-up notice and opens the legacy window; only `lf setup --gpui` opens the native wizard, with the model compatibility limits above. Explicit `--gpui`, `--legacy`, `LOCALFLOW_UI` and every notice are unchanged. Not changed: `lf-hub` (macOS AppKit, Linux), the direct dispatchers, package and bundle identities, trust files, stores, engine ownership and every installer's bytes (source installs run this CLI; their bare `lf setup` is a setup request and stays legacy). Rollback: `--legacy` or `LOCALFLOW_UI=legacy` per user; setting both `DEFAULT_UI` constants back to legacy restores 4a exactly | Implemented; unit and fake-executable subprocess tests in Python and Rust, with Python/Rust parity for implicit and explicit cases, temporary HOME, no GUI. The owner's acceptance for this PR is Devin's review plus a simulated GitHub CI run; native interactive QA is waived. Gate 8 is met; gates 1 and 5 were validated by hand on macOS arm64 on 2026-11-28 and their macOS portions are met, with the known limits and waivers recorded below. The launcher behaviour itself is verified only by fake-executable tests, not against a real window. Default installers still don't ship the preview, so this changes nothing for users who haven't installed it |
 | Default-installer integration | The default installers ship and install `lf-desktop`, so the default reaches users who haven't run the preview installer | Not started. Needs gate 5 and the owner's decision on installer identities. Until then, `install.sh` (Linux) ends with `exec … lf setup`; the pinned one-liner installs the v0.2.4 release, whose `lf` has the 4b selector (first shipped in v0.2.3), as source installs (`install.sh` from a checkout or with `LOCALFLOW_REF`, macOS `setup.sh`) do, and the installer's bytes are pinned by the README checksum. None ships the preview, so without a separately installed preview `lf hub` and bare `lf phrases` open the legacy window; the bare `lf setup` and the Linux "LocalFlow Setup" menu entry `install.sh` writes (`Exec=… setup`) are setup requests, so 4b keeps them on the legacy wizard for preview owners too; no installer pin or guard is needed for that. Shipping native setup by default needs the native wizard to respect the runtime that owns dictation (its models, model files and login registration) |
 | 5. Legacy retirement | Remove the launch paths that are no longer used and the controller code duplicated from `lf_ui::mac` (done on macOS). Bundle Figtree. Screen-reader support once GPUI has an accessibility tree | Not started |
 
@@ -63,7 +63,7 @@ Legend:
 | History | Search (debounced, background), paging, details | Works | `HistoryStore::recent(limit, query, offset)` | `lf history`, Hub |
 | History | Copy final or original text | Works | clipboard | Hub |
 | History | Delete one, clear all (with confirmation) | Works | `HistoryStore::delete/clear` | Hub |
-| History | Retry transcription | Works in `--features runtime` builds for dictations with a saved 16 kHz clip: the shared `process_clip` pipeline (current config, this data root's dictionary/snippets/commands, the row's app context, fail-soft cleanup) with only the installed configured model (cache-only; never downloads; macOS keeps the speech helper via a cache-only load request old helpers reject). When that native model isn't downloaded (a Python-only install, e.g. faster-whisper in the Hugging Face cache) or whisper.cpp has no such size (e.g. `distil-large-v3`), a real window (never the sandbox) instead runs the Python `lf history retry <id> --json` of this install (`LOCALFLOW_PYTHON` from the `lf` launcher, else an `lf` on `PATH`, else `~/.local/bin/lf` on Unix; never `lf-rs`) offline (`HF_HUB_OFFLINE=1`) with this window's config and data directory; it prints the result without changing anything and the window commits it the same way. It times out, is killed and reaped on close, and with neither model the error names both ways out (Models & keys, or `lf models download`). Updates only that row with an atomic conditional update (refuses a deleted, cleared-and-reused or edited row); no paste, clipboard, `last.txt`, pruning or config write. One job per process; a close waits briefly for it and can't interrupt it. Default build explains the rebuild; the sandbox runs a labelled simulation (no model, provider or key). Reviewed interactively on Linux and Windows (gate 1); macOS is unverified | `lf_runtime::pipeline::process_clip`, `HistoryStore::update_if_unchanged`, `lf_stt::runtime::hub_speech_cached` | Python Hub |
+| History | Retry transcription | Works in `--features runtime` builds for dictations with a saved 16 kHz clip: the shared `process_clip` pipeline (current config, this data root's dictionary/snippets/commands, the row's app context, fail-soft cleanup) with only the installed configured model (cache-only; never downloads; macOS keeps the speech helper via a cache-only load request old helpers reject). When that native model isn't downloaded (a Python-only install, e.g. faster-whisper in the Hugging Face cache) or whisper.cpp has no such size (e.g. `distil-large-v3`), a real window (never the sandbox) instead runs the Python `lf history retry <id> --json` of this install (`LOCALFLOW_PYTHON` from the `lf` launcher, else an `lf` on `PATH`, else `~/.local/bin/lf` on Unix; never `lf-rs`) offline (`HF_HUB_OFFLINE=1`) with this window's config and data directory; it prints the result without changing anything and the window commits it the same way. It times out, is killed and reaped on close, and with neither model the error names both ways out (Models & keys, or `lf models download`). Updates only that row with an atomic conditional update (refuses a deleted, cleared-and-reused or edited row); no paste, clipboard, `last.txt`, pruning or config write. One job per process; a close waits briefly for it and can't interrupt it. Default build explains the rebuild; the sandbox runs a labelled simulation (no model, provider or key). Reviewed interactively on Linux, Windows and macOS arm64 (gate 1), with a generated WAV rather than a real recording | `lf_runtime::pipeline::process_clip`, `HistoryStore::update_if_unchanged`, `lf_stt::runtime::hub_speech_cached` | Python Hub |
 | Dictionary | Add, edit, remove (with Undo) words and replacements | Works | `hub_model::submit_*` → `dictionary.json` | `lf dict`, Hub |
 | Dictionary | Import CSV/JSON | Works (file picker, or a typed path when no portal is available) | `DictionaryStore::import_file` | `lf dict import` |
 | Snippets | Create, edit, enable, delete with Undo, autosave, external-change reconcile, try-it preview | Works | `HotPhrasesEditor<PhrasesModel>` → `hot_phrases.json` | `lf phrases`, Hub |
@@ -94,7 +94,7 @@ Legend:
 | Shell | Screen-reader tree | Not possible with GPUI 0.2.2 (no accessibility API) | — | `lf-hub` on macOS |
 | Dictation | Linux global hotkeys in the Rust engine | Works on X11 (listen-only XInput2 raw events via `x11rb`, no grab or extra permission; hold, toggle, chords, sides, repeat suppression, clean stop). Wayland: explicit "unsupported" with the reason. Listener readiness is published only after the platform accepted it. If the listener dies, held keys count as released: a hold recording ends and is transcribed; a toggle or command recording is discarded | `lf_input::linux` | Python runtime |
 | Dictation | Windows global hotkeys in the Rust engine | Listen-only Win32 keyboard hook on the current desktop; supports hold-to-talk, chords, sided modifiers, repeat suppression, and clean stop. Printable shortcuts use virtual keys with US punctuation mappings | `lf_input::listener` | Python runtime |
-| Dictation | Tray item | Works on Linux (StatusNotifierItem), Windows and macOS (menu bar item, not shown in `--sandbox`): status, Open, dictation switch, Paste last transcript (this window's engine only; on macOS refused unless, when the window handles the request, the app frontmost when it was chosen is still frontmost and isn't LocalFlow; as with the paste shortcut, focus can change after that check and before the keystroke), Quit. macOS: type-checked in CI and an earlier native probe exercised the status item and menu callbacks; this integration is not interactively verified (UI QA waived) | `lf_runtime::menubar::MenuModel`, `tray-icon` / `ksni` | Python runtime |
+| Dictation | Tray item | Works on Linux (StatusNotifierItem), Windows and macOS (menu bar item, not shown in `--sandbox`): status, Open, dictation switch, Paste last transcript (this window's engine only; on macOS refused unless, when the window handles the request, the app frontmost when it was chosen is still frontmost and isn't LocalFlow; as with the paste shortcut, focus can change after that check and before the keystroke), Quit. macOS: type-checked in CI and an earlier native probe exercised the status item and menu callbacks; Open, status, the dictation switch, Paste last transcript (shown disabled, with no transcript) and Quit were checked by hand on macOS arm64 (gate 1); pasting itself and the focus check weren't exercised there | `lf_runtime::menubar::MenuModel`, `tray-icon` / `ksni` | Python runtime |
 
 Wispr Flow features that LocalFlow doesn't plan (account, team sharing, sync, mobile,
 cloud storage) have no placeholders in the UI. See `docs/wispr-parity.md`.
@@ -104,11 +104,13 @@ cloud storage) have no placeholders in the UI. See `docs/wispr-parity.md`.
 **Status at 4b.** The owner chose to promote the conditional default (4b)
 after closing the tray, History retry and accessibility items, with Devin's
 review and a simulated GitHub CI run as the acceptance check and native
-interactive QA waived. That decision does not mark the gates below met: gate 1
-(interactive parity review), gate 5 (interactive install/upgrade/uninstall,
-permission and Gatekeeper checks; default installers don't ship the preview)
-remain unverified on macOS. Gate 8 is met by a reviewed capture of `main` (see
-gate 8). Gate 7 is met by the owner's acceptance of keyboard-only support.
+interactive QA waived. That decision did not mark the gates below met. Gate 1
+(interactive parity review) and gate 5 (install, reinstall, uninstall,
+permission and Gatekeeper checks) have since been validated by hand on macOS
+arm64 on 2026-11-28 ([evidence](gpui-evidence/macos-v0.2.3/README.md)), and
+their macOS portions are met; the known limits, found items and waivers below
+still stand. Gate 8 is met by a reviewed capture of `main` (see gate 8).
+Gate 7 is met by the owner's acceptance of keyboard-only support.
 Default-installer integration and legacy retirement still require these gates.
 
 1. **Parity.** Every row marked Missing above that the Python Hub or `lf-hub` offers
@@ -119,8 +121,45 @@ Default-installer integration and legacy retirement still require these gates.
    Missing: the tray item (Linux, Windows and macOS) and History retry (runtime
    builds) are implemented and reviewed as below.
 
-   Reviewed interactively on 2026-11-24. Still open, so this gate isn't met:
-   macOS has had no interactive review.
+   Reviewed interactively on Linux and Windows on 2026-11-24 and on macOS on
+   2026-11-28. The macOS portion is met.
+   - macOS 26.6.2 (build 25G83, arm64): the `v0.2.3` release archive
+     `LocalFlow-Preview-0.2.3-macos-arm64.tar.gz` (matches
+     `SHA256SUMS-gpui-preview`; `lf-desktop 0.2.3`), real mode with throwaway
+     homes, local stand-ins for providers only. Screenshots and hashes:
+     [macOS `v0.2.3` evidence](gpui-evidence/macos-v0.2.3/README.md). All of
+     these worked:
+     - Setup: all seven steps and Apply. Seeded unrelated config values,
+       `features.meetings = true` among them, were unchanged (13 of 13). The
+       host had no input devices: no microphone prompt appeared, the
+       microphone test failed, and the trial stayed blocked until a speech
+       model existed, without claiming readiness.
+     - Model storage, through a loopback Hugging Face proxy (`HF_ENDPOINT`,
+       about 250 KiB/s): Whisper Tiny download with progress, Cancel (no
+       partial blob, no "0 bytes" card), a full second download (77,691,713
+       bytes), Use, a refused delete of the selected model, and a confirmed
+       delete.
+     - Settings assistant, against a local Ollama stand-in: "turn off
+       dictation" previews exactly "Dictation: On → Off", Apply changes only
+       that setting, and Undo restores it, byte for byte for the app's
+       canonical config. A sparse hand-written config is normalized on Apply,
+       so that file can't be restored byte for byte.
+     - Key import from a `.env` by typed path (2 fake keys; values never
+       shown), and Test connection: no request before the click, then one
+       local `GET /models` with an `Authorization` header.
+     - Single instance and page routing: second launches to History, Settings
+       and an unknown page exit 0 and change or notify the open window; one
+       process remains.
+     - Menu bar item: Open, status, the dictation switch, Paste last
+       transcript (disabled) and Quit.
+     - History Retry with native whisper.cpp Tiny, with only the `v0.2.3`
+       Python app's faster-whisper Tiny (through `LOCALFLOW_PYTHON`), and with
+       neither, where the row is left alone with the combined error. The
+       dictation count follows Retry and Delete.
+     - Closing from the title bar, three times: exit 0, empty stderr, no
+       process left.
+     - Follow-up: the Custom OpenAI-compatible provider row still labels
+       itself `Your endpoint`; the provider itself works.
    - Linux X11: the `v0.2.3` release package (`lf-desktop 0.2.3`) on Ubuntu
      22.04 with Mesa's software Vulkan driver, in nested X11 (Xephyr, Openbox,
      1280 × 850), real mode with throwaway homes. All of these worked:
@@ -167,9 +206,9 @@ Default-installer integration and legacy retirement still require these gates.
        known limit.
    - Found and fixed since: after a cancelled download, Models kept a
      "0 bytes" stored-file card. The stored-files list now leaves out a model
-     folder with no bytes in it (covered by unit tests; not re-run in a
-     window).
-   - Not reviewed: macOS; a real microphone (the trial, dictation); a real
+     folder with no bytes in it (covered by unit tests; confirmed in a window
+     on macOS, not re-run on Linux).
+   - Not reviewed: macOS x86_64; a real microphone (the trial, dictation); a real
      model for the settings assistant; the native file picker; mouse input
      on Wayland outside Cage; an X11 desktop with a real GPU.
 
@@ -257,7 +296,7 @@ Default-installer integration and legacy retirement still require these gates.
      SHA256SUMS-gpui-preview" and leaves the installed 0.2.3 in place. A copy
      of the installer from before `v0.2.3` stays pinned to `v0.2.2` and needs
      `--release v0.2.3`.
-   - Not checked: the default download on macOS.
+   - The default download on macOS is checked below.
 
    Checked by hand on Windows on 2026-11-24: Windows Server 2022 (build 20348),
    `LocalFlow-Preview-0.2.3-windows-x86_64.zip` from the `v0.2.3` release,
@@ -281,9 +320,41 @@ Default-installer integration and legacy retirement still require these gates.
    - Not checked: setup's Apply, model downloads, dictation, and other Windows
      versions or SmartScreen policies.
 
-   Still open, so this gate isn't met:
-   - macOS: CI smoke-install only, with no Gatekeeper or permission check, and
-     the installer's default download wasn't run there.
+   Checked by hand on macOS on 2026-11-28: macOS 26.6.2 (build 25G83, arm64),
+   throwaway homes ([evidence](gpui-evidence/macos-v0.2.3/README.md)).
+   - The `v0.2.3` tag's `scripts/install_gpui_preview.sh`, run with no
+     arguments in a fresh HOME, downloaded `v0.2.3`'s macOS arm64 archive
+     (SHA-256 `3bf4a337…02ec`, matching `SHA256SUMS-gpui-preview`), verified
+     it, installed `$HOME/Applications/LocalFlow Preview.app` and opened it on
+     setup's Quick checkup.
+   - The bundle is `com.cortexrnd.localflow.desktop-preview`, executable
+     `lf-desktop`, version 0.2.3. `codesign --verify --deep --strict` passes
+     (ad-hoc signature); `spctl -a -vv` rejects it (not notarized). `otool`
+     shows system frameworks plus the bundled `@rpath` Sherpa-ONNX and ONNX
+     Runtime libraries.
+   - The installed files are owned by the user, with no setuid, setgid or
+     world-writable files, links or special files. Only the app path is
+     created; sentinel files under `.config` and `.localflow` were unchanged.
+     Opening the app wrote only `.localflow/desktop/main-app.lock` and
+     `.localflow/history.sqlite`.
+   - Installing again over the existing copy works. A wrong checksum is
+     refused, and so is a foreign file at the app path. Nothing changes in
+     either case.
+   - Uninstall removes only the app path. `.config` and `.localflow` hashes
+     are identical before and after.
+   - Gatekeeper, with a quarantine attribute applied: opening shows
+     "LocalFlow Preview Not Opened" ("Apple could not verify …"). Privacy &
+     Security shows "LocalFlow Preview was blocked to protect your Mac";
+     Open Anyway asks for administrator authentication, then launches it.
+   - Permissions on the Quick checkup, on a host with no input devices:
+     microphone permission and Accessibility unknown, Input Monitoring not
+     granted. The app offers Open Settings and Check microphone and doesn't
+     claim dictation is ready.
+   - Not checked: a version-to-version upgrade on macOS (`v0.2.3` is the
+     first release with the package, so only a same-version reinstall), a
+     real microphone, notarization, and macOS x86_64.
+
+   The macOS portion is met.
 
    Waived by the owner for the launcher switch (Taj, 2026-11-24, "Waive for
    launcher"): the default installers (`install.sh`, `install.ps1`) still don't
