@@ -72,7 +72,7 @@ NEAR_FLAGS_HELPS = (
 OLD_HELP = GOOD_HELP.replace(
     "    --setup            Open the setup wizard (or hand it to the open window)\n", ""
 )
-UI_ENVS = ("LOCALFLOW_UI", "LOCALFLOW_DESKTOP_BIN", "LOCALFLOW_SANDBOX", "LOCALFLOW_CONFIG")
+UI_ENVS = ("LOCALFLOW_UI", "LOCALFLOW_RUNTIME", "LOCALFLOW_DESKTOP_BIN", "LOCALFLOW_SANDBOX", "LOCALFLOW_CONFIG")
 
 
 @pytest.fixture(autouse=True)
@@ -83,6 +83,8 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setenv("USERPROFILE", str(home))
     for name in UI_ENVS:
         monkeypatch.delenv(name, raising=False)
+    # Windows discovery reads LOCALAPPDATA: never the developer's real one.
+    monkeypatch.setenv("LOCALAPPDATA", str(home.joinpath("AppData", "Local")))
     return home
 
 
@@ -225,10 +227,30 @@ def test_selection_precedence_is_flag_then_env_then_gpui_default():
     assert not implicit("gpui", {}) and not implicit("legacy", {})
 
 
+def test_runtime_python_is_between_the_flag_and_the_ui_env():
+    choose, implicit = desktop_launch.choose_ui, desktop_launch.implicit_choice
+    for value in ("python", " Python\n", "PYTHON"):
+        runtime = {"LOCALFLOW_RUNTIME": value}
+        assert choose(None, runtime) == ("legacy", None)
+        assert choose(None, {**runtime, "LOCALFLOW_UI": "gpui"}) == ("legacy", None)
+        assert choose(None, {**runtime, "LOCALFLOW_UI": "bogus"}) == ("legacy", None)
+        assert choose("gpui", {**runtime, "LOCALFLOW_UI": "legacy"}) == ("gpui", None)
+        assert choose("legacy", runtime) == ("legacy", None)
+        assert not implicit(None, runtime) and not implicit("gpui", runtime)
+    # Any other value is ignored, without a notice.
+    for value in ("", " ", "rust", "native", "pythons", "py"):
+        runtime = {"LOCALFLOW_RUNTIME": value}
+        assert choose(None, runtime) == ("gpui", None)
+        assert implicit(None, runtime)
+        assert choose(None, {**runtime, "LOCALFLOW_UI": "legacy"}) == ("legacy", None)
+        assert choose(None, {**runtime, "LOCALFLOW_UI": "gpui"}) == ("gpui", None)
+        assert not implicit(None, {**runtime, "LOCALFLOW_UI": "gpui"})
+
+
 def test_candidate_absent_only_for_nothing_to_try(home, tmp_path, monkeypatch):
     absent = desktop_launch.candidate_absent
     override = {"LOCALFLOW_DESKTOP_BIN": "anything, even invalid"}
-    for platform in ("win32", "cygwin", "freebsd14"):
+    for platform in ("cygwin", "freebsd14"):
         assert absent({}, platform, home) and absent(override, platform, home)
     for platform in ("linux", "darwin"):
         assert absent({}, platform, home)
@@ -290,7 +312,7 @@ def test_argv_is_closed_and_canonical():
 # --------------------------------------------------------------- discovery ---
 
 
-@pytest.mark.parametrize("platform", ["win32", "cygwin", "freebsd14", "aix"])
+@pytest.mark.parametrize("platform", ["cygwin", "freebsd14", "aix"])
 def test_unsupported_platforms_never_discover(platform, home):
     exe = home / "lf-desktop"
     exe.write_text("x")
@@ -571,7 +593,7 @@ def test_default_on_unsupported_platforms_is_quiet_even_with_an_override(
     desktop = FakeDesktop(tmp_path / "bin/lf-desktop", tmp_path / "record.jsonl")
     _linux_install(home)
     _mac_install(home)
-    monkeypatch.setattr(desktop_launch.sys, "platform", "win32")
+    monkeypatch.setattr(desktop_launch.sys, "platform", "cygwin")
     for env in (_gpui_env(desktop), {"LOCALFLOW_DESKTOP_BIN": "relative"}):
         legacy.calls.clear()
         result = _invoke([command], env=env)
@@ -909,7 +931,7 @@ def test_invalid_env_value_uses_legacy_with_a_static_notice(legacy):
 @pytest.mark.parametrize("command", ["hub", "phrases", "setup"])
 def test_unsupported_platform_falls_back_once(command, legacy, monkeypatch, tmp_path):
     desktop = FakeDesktop(tmp_path / "bin/lf-desktop", tmp_path / "record.jsonl")
-    monkeypatch.setattr(desktop_launch.sys, "platform", "win32")
+    monkeypatch.setattr(desktop_launch.sys, "platform", "cygwin")
     result = _invoke([command, "--gpui"], env=_gpui_env(desktop))
     assert result.exit_code == 0
     assert legacy.calls == [LEGACY_FOR[command]]
@@ -1250,6 +1272,238 @@ def test_override_path_with_spaces_and_metacharacters_is_not_shell_interpreted(
     assert desktop.argvs() == [["--help"], ["--page", "Dictionary"]]
     assert legacy.calls == []
     assert not list(tmp_path.rglob("pwned*")) and not list(Path.cwd().glob("pwned*"))
+
+
+# ----------------------------------------------- LOCALFLOW_RUNTIME=python ---
+
+
+@pytest.mark.parametrize("command", ["hub", "phrases", "setup"])
+@pytest.mark.parametrize("env", [
+    {"LOCALFLOW_RUNTIME": "python"},
+    {"LOCALFLOW_RUNTIME": " Python\n", "LOCALFLOW_UI": "gpui"},
+    {"LOCALFLOW_RUNTIME": "PYTHON", "LOCALFLOW_SANDBOX": "1", "LOCALFLOW_DESKTOP_BIN": "relative"},
+])
+def test_runtime_python_opens_the_legacy_window_without_a_notice_or_discovery(
+        command, env, legacy, monkeypatch, set_up):
+    _never_discovered(monkeypatch)
+    result = _invoke([command], env=env)
+    assert result.exit_code == 0 and result.output == ""
+    assert legacy.calls == [LEGACY_FOR[command]]
+
+
+@pytest.mark.parametrize("platform", ["linux", "win32", "darwin"])
+def test_runtime_python_never_probes_an_installed_preview(platform, home, fake, legacy, monkeypatch,
+                                                         set_up):
+    desktop = _owned_package(home, fake)
+    monkeypatch.setattr(desktop_launch.sys, "platform", platform)
+    result = _invoke(["hub"], env=_gpui_env(desktop, LOCALFLOW_RUNTIME="python"))
+    assert result.exit_code == 0 and result.output == ""
+    assert legacy.calls == [LEGACY_FOR["hub"]]
+    assert desktop.runs() == []
+
+
+@posix_only
+def test_runtime_python_loses_to_the_gpui_flag(fake, legacy, configured):
+    desktop = fake()
+    result = _invoke(["hub", "--gpui"], env=_gpui_env(desktop, LOCALFLOW_RUNTIME="python"))
+    assert result.exit_code == 0 and result.output == ""
+    assert legacy.calls == []
+    assert desktop.argvs() == [["--help"], []]
+
+
+@posix_only
+@pytest.mark.parametrize("value", ["", " ", "rust", "native", "pythons"])
+def test_other_runtime_values_are_ignored_without_a_notice(value, fake, legacy, configured):
+    desktop = fake()
+    result = _invoke(["hub"], env=_gpui_env(desktop, LOCALFLOW_RUNTIME=value))
+    assert result.exit_code == 0 and result.output == ""
+    assert legacy.calls == []
+    assert desktop.argvs() == [["--help"], []]
+
+
+# ----------------------------------------------------------------- windows ---
+
+WIN_MANIFEST = b'{\n  "name": "localflow-preview",\n  "os": "windows"\n}\n'
+
+
+def _windows_install(local, manifest=WIN_MANIFEST, exe=True):
+    root = Path(local, "Programs", "LocalFlow Preview")
+    root.mkdir(parents=True)
+    if manifest is not None:
+        (root / "MANIFEST.json").write_bytes(manifest)
+    if exe:
+        (root / "lf-desktop.exe").write_text("#!/bin/sh\n")
+        (root / "lf-desktop.exe").chmod(0o755)
+    return root, root / "lf-desktop.exe"
+
+
+def test_windows_platform_key():
+    assert desktop_launch.platform_key("win32") == "windows"
+    assert desktop_launch.platform_key("cygwin") is None
+
+
+def test_owned_windows_folder_is_found_under_an_absolute_localappdata(tmp_path, home):
+    local = tmp_path / "Local"
+    _, exe = _windows_install(local)
+    env = {"LOCALAPPDATA": str(local)}
+    assert desktop_launch.find_desktop(env, "win32", home) == (exe, None)
+    assert not desktop_launch.candidate_absent(env, "win32", home)
+    # The root follows LOCALAPPDATA: elsewhere it is absent and not installed.
+    other = {"LOCALAPPDATA": str(tmp_path / "other")}
+    assert desktop_launch.candidate_absent(other, "win32", home)
+    assert desktop_launch.find_desktop(other, "win32", home) == (
+        None, desktop_launch.NOTICE_NOT_INSTALLED_WINDOWS)
+
+
+@pytest.mark.parametrize("env", [{}, {"LOCALAPPDATA": ""}, {"LOCALAPPDATA": "relative/Local"}])
+def test_windows_falls_back_to_home_appdata_local(env, home):
+    assert desktop_launch.candidate_absent(env, "win32", home)
+    _, exe = _windows_install(home / "AppData" / "Local")
+    assert not desktop_launch.candidate_absent(env, "win32", home)
+    assert desktop_launch.find_desktop(env, "win32", home) == (exe, None)
+
+
+def test_windows_not_installed_notice_names_the_folder(tmp_path, home):
+    notice = desktop_launch.NOTICE_NOT_INSTALLED_WINDOWS
+    assert notice == ("lf: LocalFlow Preview isn't installed (unzip the LocalFlow Preview folder "
+                      "into %LOCALAPPDATA%\\Programs); opening the legacy window.")
+    assert desktop_launch.find_desktop({}, "win32", home) == (None, notice)
+    assert desktop_launch.find_desktop({}, "win32", Path("relhome")) == (None, notice)
+    _windows_install(tmp_path / "noexe", exe=False)
+    env = {"LOCALAPPDATA": str(tmp_path / "noexe")}
+    assert desktop_launch.find_desktop(env, "win32", home) == (None, notice)
+    # Linux and macOS keep the installer-script notice.
+    assert desktop_launch.find_desktop({}, "linux", home) == (None, desktop_launch.NOTICE_NOT_INSTALLED)
+
+
+@pytest.mark.parametrize("manifest", [
+    None, b"", b"not json", b'["localflow-preview"]', b'{"name": "localflow"}',
+    b'\xef\xbb\xbf{"name": "localflow-preview"}',
+])
+def test_windows_folder_without_our_manifest_is_refused(manifest, tmp_path, home):
+    _windows_install(tmp_path / "Local", manifest=manifest)
+    env = {"LOCALAPPDATA": str(tmp_path / "Local")}
+    assert desktop_launch.find_desktop(env, "win32", home) == (None, desktop_launch.NOTICE_NOT_OWNED)
+
+
+@posix_only
+def test_windows_symlinked_parts_are_refused(tmp_path, home):
+    local = tmp_path / "Local"
+    root, exe = _windows_install(local)
+    env = {"LOCALAPPDATA": str(local)}
+    manifest = root / "MANIFEST.json"
+    real = tmp_path / "elsewhere.json"
+    manifest.rename(real)
+    manifest.symlink_to(real)
+    assert desktop_launch.find_desktop(env, "win32", home) == (None, desktop_launch.NOTICE_NOT_OWNED)
+    manifest.unlink()
+    real.rename(manifest)
+    exe.rename(tmp_path / "real.exe")
+    exe.symlink_to(tmp_path / "real.exe")
+    assert desktop_launch.find_desktop(env, "win32", home)[0] is None
+    exe.unlink()
+    moved = tmp_path / "moved-root"
+    root.rename(moved)
+    root.symlink_to(moved)
+    assert not desktop_launch.candidate_absent(env, "win32", home)
+    assert desktop_launch.find_desktop(env, "win32", home) == (None, desktop_launch.NOTICE_NOT_OWNED)
+
+
+@posix_only
+def test_windows_absolute_override_works_and_never_falls_through(tmp_path, home, fake):
+    _windows_install(home / "AppData" / "Local")
+    desktop = fake()
+    env = {"LOCALFLOW_DESKTOP_BIN": str(desktop.path)}
+    assert desktop_launch.find_desktop(env, "win32", home) == (desktop.path, None)
+    for bad in ("relative.exe", str(tmp_path / "missing.exe")):
+        assert desktop_launch.find_desktop({"LOCALFLOW_DESKTOP_BIN": bad}, "win32", home) == (
+            None, desktop_launch.NOTICE_BAD_OVERRIDE)
+
+
+@pytest.mark.parametrize("command", ["hub", "phrases", "setup"])
+def test_explicit_gpui_on_windows_without_an_install_prints_the_windows_notice(
+        command, legacy, monkeypatch):
+    monkeypatch.setattr(desktop_launch.sys, "platform", "win32")
+    result = _invoke([command, "--gpui"])
+    assert result.exit_code == 0
+    assert result.output.strip() == desktop_launch.NOTICE_NOT_INSTALLED_WINDOWS
+    assert legacy.calls == [LEGACY_FOR[command]]
+
+
+@pytest.mark.parametrize("command", ["hub", "phrases", "setup"])
+def test_implicit_default_on_windows_without_an_install_is_quiet_legacy(
+        command, legacy, monkeypatch, set_up):
+    monkeypatch.setattr(desktop_launch.sys, "platform", "win32")
+    monkeypatch.setattr(desktop_launch, "probe", _boom)
+    monkeypatch.setattr(desktop_launch, "spawn", _boom)
+    result = _invoke([command])
+    assert result.exit_code == 0 and result.output == ""
+    assert legacy.calls == [LEGACY_FOR[command]]
+
+
+@posix_only
+@pytest.mark.parametrize(("args", "child_args"), [
+    (["hub"], []),
+    (["phrases"], ["--page", "Hot Phrases"]),
+    (["hub", "--page", "dictionary"], ["--page", "Dictionary"]),
+])
+def test_configured_default_on_windows_opens_the_owned_folder(
+        args, child_args, tmp_path, fake, legacy, monkeypatch, set_up):
+    local = tmp_path / "Local"
+    root, _ = _windows_install(local)
+    desktop = fake(name="lf-desktop.exe", directory=root)
+    monkeypatch.setattr(desktop_launch.sys, "platform", "win32")
+    monkeypatch.setenv("LOCALAPPDATA", str(local))
+    result = _invoke(args)
+    assert result.exit_code == 0 and result.output == ""
+    assert legacy.calls == []
+    assert desktop.argvs() == [["--help"], child_args]
+
+
+@posix_only
+def test_windows_setup_default_stays_legacy_and_inspects_nothing(legacy, monkeypatch, set_up):
+    _never_discovered(monkeypatch)
+    monkeypatch.setattr(desktop_launch.sys, "platform", "win32")
+    result = _invoke(["setup"])
+    assert result.exit_code == 0 and result.output == ""
+    assert legacy.calls == [LEGACY_FOR["setup"]]
+
+
+class _PopenRecorder:
+    def __init__(self):
+        self.kwargs = None
+
+    def __call__(self, argv, **kwargs):
+        self.kwargs = kwargs
+        return types.SimpleNamespace(wait=lambda timeout=None: 0)
+
+
+@pytest.mark.parametrize(("os_name", "expected"), [
+    ("nt", {"creationflags": 0x200}),
+    ("posix", {"start_new_session": True}),
+])
+def test_spawn_detaches_per_platform(os_name, expected, monkeypatch):
+    recorder = _PopenRecorder()
+    monkeypatch.setattr(desktop_launch.subprocess, "Popen", recorder)
+    monkeypatch.setattr(desktop_launch.subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200, raising=False)
+    monkeypatch.setattr(desktop_launch, "os", types.SimpleNamespace(name=os_name, environ={"A": "b"}))
+    assert desktop_launch.spawn(["lf-desktop", "--page", "Home"]) == (True, None)
+    kwargs = recorder.kwargs
+    assert {key: kwargs[key] for key in expected} == expected
+    other = "start_new_session" if os_name == "nt" else "creationflags"
+    assert other not in kwargs
+    # The interpreter export is kept on both.
+    assert kwargs["env"]["A"] == "b" and kwargs["env"][desktop_launch.PYTHON_ENV] == sys.executable
+    assert kwargs["stdin"] == desktop_launch.subprocess.DEVNULL
+
+
+def test_spawn_on_windows_without_the_constant_uses_no_flags(monkeypatch):
+    recorder = _PopenRecorder()
+    monkeypatch.setattr(desktop_launch.subprocess, "Popen", recorder)
+    monkeypatch.delattr(desktop_launch.subprocess, "CREATE_NEW_PROCESS_GROUP", raising=False)
+    monkeypatch.setattr(desktop_launch, "os", types.SimpleNamespace(name="nt", environ={}))
+    assert desktop_launch.spawn(["lf-desktop"]) == (True, None)
+    assert recorder.kwargs["creationflags"] == 0
 
 
 # ---------------------------------------------------------------- wiring ---

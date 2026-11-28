@@ -658,13 +658,15 @@ search it read-only through the [MCP server](#mcp-server-for-agents).
 Open the native hub with `lf hub` to browse history, edit the dictionary and
 cleanup styles, or review the selected models. If you installed the separate
 LocalFlow Preview (native GPUI app, [`rust/lf-desktop`](rust/lf-desktop/README.md)),
-`lf hub` and `lf phrases` open it instead on Linux and macOS once LocalFlow is
-set up; if something is wrong with it, they say so once and open the usual
-window. `lf setup`, and any window on a machine that hasn't been set up yet,
+`lf hub` and `lf phrases` open it instead on Linux, macOS and Windows once
+LocalFlow is set up; if something is wrong with it, they say so once and open the
+usual window. On Windows, `lf` finds the preview in
+`%LOCALAPPDATA%\Programs\LocalFlow Preview` (unzip the `LocalFlow Preview` folder
+there). `lf setup`, and any window on a machine that hasn't been set up yet,
 keep the usual setup wizard and windows even with the preview installed.
-Without the preview (it isn't part of the standard install) and on Windows,
-nothing changes. `--legacy` or `LOCALFLOW_UI=legacy` always opens the usual
-window. `--gpui` asks for the preview explicitly. `lf setup --gpui` opens the
+Without the preview (it isn't part of the standard install), nothing changes.
+`--legacy`, `LOCALFLOW_RUNTIME=python` or `LOCALFLOW_UI=legacy` always opens the
+usual window. `--gpui` asks for the preview explicitly. `lf setup --gpui` opens the
 preview's own setup wizard; that wizard offers the native app's speech models, which the Python
 runtime that handles dictation may not be able to run. This needs `lf` v0.2.3 or later
 (the standard install or a source install); v0.2.2 and earlier don't have this
