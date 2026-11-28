@@ -163,6 +163,7 @@ def test_body_read_failures_are_clean_messages(tweak_env, monkeypatch, tmp_path,
 def test_hub_page_is_case_insensitive_and_canonical(monkeypatch, tmp_path, typed, page):
     # No LocalFlow Preview package here, so the GPUI default opens the legacy hub.
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "AppData" / "Local"))
     monkeypatch.delenv("LOCALFLOW_DESKTOP_BIN", raising=False)
     monkeypatch.delenv("LOCALFLOW_UI", raising=False)
     launched = []

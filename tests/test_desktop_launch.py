@@ -804,10 +804,12 @@ def test_configured_is_main_app_is_configured_quietly(monkeypatch, tmp_path, cap
 def _bare_root(home):
     (home / ".local/share/localflow-preview").mkdir(parents=True)
     (home / "Applications/LocalFlow Preview.app").mkdir(parents=True)
+    (home / "AppData/Local/Programs/LocalFlow Preview").mkdir(parents=True)
 
 
 def _root_is_a_file(home):
-    for root in (home / ".local/share/localflow-preview", home / "Applications/LocalFlow Preview.app"):
+    for root in (home / ".local/share/localflow-preview", home / "Applications/LocalFlow Preview.app",
+                 home / "AppData/Local/Programs/LocalFlow Preview"):
         root.parent.mkdir(parents=True, exist_ok=True)
         root.write_text("not a package")
 
@@ -824,6 +826,7 @@ def _symlinked_root(home):
 def _owned_without_executable(home):
     _linux_install(home, exe=False)
     _mac_install(home)[1].unlink()
+    _windows_install(home / "AppData/Local", exe=False)
 
 
 @pytest.mark.parametrize(("arrange", "notice"), [
@@ -838,6 +841,8 @@ def test_default_with_a_malformed_install_notices_once_then_legacy_once(
     if desktop_launch.platform_key() is None:
         pytest.skip("no preview package for this platform")
     arrange(home)
+    if notice == desktop_launch.NOTICE_NOT_INSTALLED:
+        notice = desktop_launch.not_installed_notice(desktop_launch.platform_key())
     result = _invoke([command])
     assert result.exit_code == 0
     assert legacy.calls == [LEGACY_FOR[command]]
@@ -945,7 +950,7 @@ def test_not_installed_falls_back_once(legacy):
     result = _invoke(["phrases", "--gpui"])
     assert result.exit_code == 0
     assert legacy.calls == [("phrases", None)]
-    assert result.output.strip() == desktop_launch.NOTICE_NOT_INSTALLED
+    assert result.output.strip() == desktop_launch.not_installed_notice(desktop_launch.platform_key())
 
 
 @posix_only
@@ -1050,7 +1055,7 @@ def test_missing_preview_before_setup_keeps_the_not_installed_notice(
         pytest.skip("no preview package for this platform")
     result = _invoke(args, env=extra)
     assert result.exit_code == 0
-    assert result.output == desktop_launch.NOTICE_NOT_INSTALLED + "\n"
+    assert result.output == desktop_launch.not_installed_notice(desktop_launch.platform_key()) + "\n"
     assert legacy.calls == [expected]
 
 

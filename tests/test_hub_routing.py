@@ -322,6 +322,7 @@ def test_menu_bar_hot_phrases_item_opens_the_hub_page():
 def _no_preview_package(monkeypatch, tmp_path):
     # Without a LocalFlow Preview package, the GPUI default opens legacy windows.
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "AppData" / "Local"))
     monkeypatch.delenv("LOCALFLOW_DESKTOP_BIN", raising=False)
     monkeypatch.delenv("LOCALFLOW_UI", raising=False)
 
