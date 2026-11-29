@@ -47,7 +47,9 @@ pub fn set_cleanup_model(file: &ConfigFile, model: &str) -> Result<Config> {
 pub struct ProviderRow {
     pub id: &'static str,
     pub label: &'static str,
-    pub base_url: &'static str,
+    /// Preset endpoint; for the custom preset, the configured endpoint while
+    /// it is active (no custom endpoint is persisted outside the active config).
+    pub base_url: String,
     pub needs_key: bool,
     pub has_key: bool,
     pub active: bool,
@@ -93,7 +95,11 @@ pub fn provider_rows(
             ProviderRow {
                 id: preset.id,
                 label: preset.label,
-                base_url: preset.base_url,
+                base_url: if preset.id == "custom" && active {
+                    config.field_str("llm_base_url").unwrap_or("").to_string()
+                } else {
+                    preset.base_url.to_string()
+                },
                 needs_key: preset.needs_key,
                 has_key,
                 active,
@@ -318,6 +324,37 @@ mod tests {
         assert!(!rows.iter().find(|r| r.id == "openai").unwrap().has_key);
         let back = activate(&secrets, &file, "ollama", None, Some("llama3.2:3b")).unwrap();
         assert!(data_leaves_text(&back).contains("stays on this device"));
+    }
+
+    #[test]
+    fn custom_row_shows_the_active_endpoint_and_keeps_preset_urls() {
+        let (_d, file, secrets) = setup();
+        let endpoint = "http://127.0.0.1:12999";
+        let rows = provider_rows(&secrets, &file, &file.load().unwrap(), &|_| false);
+        let custom = rows.iter().find(|r| r.id == "custom").unwrap();
+        assert!(!custom.active);
+        assert_eq!(custom.base_url, "");
+
+        save_key(&secrets, &file, "custom", "sk-fake-custom").unwrap();
+        activate(
+            &secrets,
+            &file,
+            "custom",
+            Some(endpoint),
+            Some("fake-model"),
+        )
+        .unwrap();
+        // Rebuilt from the saved config, as when leaving and re-entering the page.
+        let rows = provider_rows(&secrets, &file, &file.load().unwrap(), &|_| false);
+        let custom = rows.iter().find(|r| r.id == "custom").unwrap();
+        assert!(custom.active);
+        assert_eq!(custom.base_url, endpoint);
+        let openai = rows.iter().find(|r| r.id == "openai").unwrap();
+        assert!(!openai.active);
+        assert_eq!(
+            openai.base_url,
+            PRESETS.iter().find(|p| p.id == "openai").unwrap().base_url
+        );
     }
 
     #[test]

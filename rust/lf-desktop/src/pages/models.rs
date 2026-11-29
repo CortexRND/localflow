@@ -850,7 +850,7 @@ impl ModelsPage {
                                             if row.base_url.is_empty() {
                                                 "Your endpoint"
                                             } else {
-                                                row.base_url
+                                                row.base_url.as_str()
                                             }
                                         )
                                     } else {
