@@ -10,6 +10,7 @@ import os
 import re
 import threading
 from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -65,6 +66,42 @@ def _normalize_data(data: object) -> dict[str, list]:
     return {"words": words, "replacements": replacements}
 
 
+def _readable(raw: bytes) -> bool:
+    """True when `DictionaryStore._read` can parse these bytes (or they are blank)."""
+    try:
+        text = raw.decode("utf-8-sig")
+        if text.strip():
+            _normalize_data(json.loads(text))
+    except (ValueError, RecursionError):
+        return False
+    return True
+
+
+def _unreadable_backup(path: Path) -> Path:
+    name = f"{path.name}.unreadable-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
+    backup = path.with_name(name)
+    counter = 2
+    while backup.exists():
+        backup = path.with_name(f"{name}-{counter}")
+        counter += 1
+    return backup
+
+
+def _preserve_unreadable(path: Path) -> None:
+    """Before `path` is replaced, move it aside if it cannot be parsed, so a
+    corrupt or hand-broken dictionary is kept instead of overwritten. A file
+    that exists but cannot be read raises, which aborts the write."""
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        return
+    if _readable(raw):
+        return
+    backup = _unreadable_backup(path)
+    os.replace(path, backup)
+    log.warning("dictionary unreadable; moved %s to %s before writing", path, backup)
+
+
 class DictionaryStore:
     """mtime-aware, atomic JSON dictionary shared by the app and CLI."""
 
@@ -118,7 +155,7 @@ class DictionaryStore:
 
     def _read(self) -> dict[str, list]:
         try:
-            return _normalize_data(json.loads(self.path.read_text(encoding="utf-8")))
+            return _normalize_data(json.loads(self.path.read_text(encoding="utf-8-sig")))
         except FileNotFoundError:
             return {"words": [], "replacements": []}
         except Exception:
@@ -141,6 +178,7 @@ class DictionaryStore:
                 json.dump(data, handle, ensure_ascii=False, indent=2)
                 handle.flush()
                 os.fsync(handle.fileno())
+            _preserve_unreadable(self.path)
             os.replace(temporary, self.path)
         finally:
             if temporary is not None and temporary.exists():

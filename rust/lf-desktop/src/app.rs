@@ -4521,6 +4521,101 @@ pub(crate) mod focus_tests {
         assert_eq!(rows(cx).len(), 1);
         assert_eq!(count(cx), one);
     }
+
+    /// The page still lists a dictation that another client deleted, and a
+    /// newer dictation (with its clip) has since taken that row's id.
+    /// Deleting the stale row (select it, press Delete, confirm) deletes
+    /// nothing: the newer dictation and its clip survive, and the page says
+    /// so and reloads, listing the newer row in its place.
+    #[gpui::test]
+    fn deleting_a_stale_history_row_keeps_the_dictation_that_reused_its_id(
+        cx: &mut TestAppContext,
+    ) {
+        use lf_core::history::NewEntry;
+        let (shell, cx, _dir) = open_with(
+            Page::History,
+            |root| {
+                let store = crate::data::open_history(root).unwrap();
+                store.clear().unwrap();
+                for (ts, text) in [(1_800_000_000.0, "Older."), (1_800_000_060.0, "Stale.")] {
+                    let mut entry = NewEntry::new("dictate");
+                    entry.final_text = text.into();
+                    entry.ts = Some(ts);
+                    store.add(&entry).unwrap();
+                }
+            },
+            cx,
+        );
+        // Wide, so the list stays on screen beside the selected row.
+        cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(850.)));
+        let view = shell.read_with(cx, |shell, _| match shell.find(Page::History) {
+            Some(View::History(view)) => view.clone(),
+            _ => panic!("History isn't open"),
+        });
+        let rows = |cx: &mut VisualTestContext| view.read_with(cx, |page, _| page.rows());
+        let listed = rows(cx);
+        let stale = listed[0].clone();
+        assert_eq!(stale.final_text, "Stale.");
+
+        // Behind the page's back: another client deletes that newest row and
+        // a new dictation with a clip takes its id (no AUTOINCREMENT).
+        let root = shell.read_with(cx, |shell, _| shell.cx.services.root.clone());
+        let store = crate::data::open_history(&root).unwrap();
+        assert!(store.delete(stale.id).unwrap());
+        let clip = store.write_clip(&[0.1; 16_000], 16_000).unwrap();
+        let mut newer = NewEntry::new("dictate");
+        newer.final_text = "Newer.".into();
+        newer.audio_path = Some(clip.to_string_lossy().into());
+        newer.ts = Some(stale.ts + 60.0);
+        let reused = store.add(&newer).unwrap();
+        assert_eq!(reused, Some(stale.id), "SQLite reuses the id");
+        let newer = store.get(stale.id).unwrap().unwrap();
+        cx.run_until_parked();
+        assert_eq!(rows(cx), listed, "the page has not reloaded");
+
+        // What a row click does, then the Delete key and the dialog's Delete.
+        let list = view.read_with(cx, |page, _| page.list_focus());
+        let delete_with_the_key = |id: i64, cx: &mut VisualTestContext| {
+            view.update(cx, |page, cx| page.select_id(id, cx));
+            cx.update(|window, _| window.focus(&list));
+            cx.run_until_parked();
+            assert!(focused(&list, cx), "the list has focus");
+            cx.simulate_keystrokes("delete");
+            cx.run_until_parked();
+            let (title, _) = confirm_of(&shell, cx).expect("Delete asks first");
+            assert_eq!(title, "Delete this dictation?");
+            cx.update(|window, cx| {
+                shell.update(cx, |shell, cx| shell.close_dialog(true, window, cx))
+            });
+            cx.run_until_parked();
+        };
+
+        delete_with_the_key(stale.id, cx);
+        assert_eq!(
+            store.get(stale.id).unwrap().as_ref(),
+            Some(&newer),
+            "the newer dictation survives"
+        );
+        assert!(clip.exists(), "and so does its clip");
+        assert_eq!(
+            toast(&shell, cx).as_deref(),
+            Some("That dictation changed; history refreshed")
+        );
+        let shown = rows(cx);
+        assert!(
+            !shown.iter().any(|e| (e.id, e.ts) == (stale.id, stale.ts)),
+            "the stale row is gone: {shown:?}"
+        );
+        assert_eq!(shown.len(), 2, "{shown:?}");
+        assert_eq!(shown[0], newer, "the newer dictation is listed instead");
+
+        // The listed row is the newer dictation now: deleting it works.
+        delete_with_the_key(newer.id, cx);
+        assert!(store.get(newer.id).unwrap().is_none());
+        assert!(!clip.exists(), "its clip goes with it");
+        assert_eq!(toast(&shell, cx).as_deref(), Some("Dictation deleted"));
+        assert_eq!(rows(cx).len(), 1);
+    }
 }
 
 /// History's Retry failure banner, laid out in a headless window: the

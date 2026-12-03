@@ -332,6 +332,9 @@ impl HistoryPage {
     }
 
     fn ask_delete(&mut self, id: i64, cx: &mut Context<Self>) {
+        // The row as shown now: once it is deleted elsewhere, a newer
+        // dictation can reuse its id.
+        let ts = self.list.find(id).map(|e| e.ts);
         let this = cx.entity().downgrade();
         self.pcx.confirm(
             Confirm {
@@ -340,16 +343,29 @@ impl HistoryPage {
                 verb: "Delete".into(),
                 destructive: true,
                 on_confirm: std::rc::Rc::new(move |_, cx| {
-                    let _ = this.update(cx, |p, cx| p.delete(id, cx));
+                    let _ = this.update(cx, |p, cx| p.delete_loaded(id, ts, cx));
                 }),
             },
             cx,
         );
     }
 
+    /// Delete `id` as the list shows it now, for shell tests.
+    #[cfg(test)]
     pub(crate) fn delete(&mut self, id: i64, cx: &mut Context<Self>) {
-        match history::delete(&self.pcx.services.root, id) {
-            Ok(_) => {
+        let ts = self.list.find(id).map(|e| e.ts);
+        self.delete_loaded(id, ts, cx);
+    }
+
+    /// Delete the row loaded as `(id, ts)`. A row that is gone, or whose id
+    /// now names a newer dictation, deletes nothing: the list is reloaded.
+    fn delete_loaded(&mut self, id: i64, ts: Option<f64>, cx: &mut Context<Self>) {
+        let result = match ts {
+            Some(ts) => history::delete_exact(&self.pcx.services.root, id, ts),
+            None => Ok(false),
+        };
+        match result {
+            Ok(true) => {
                 let index = self.list.remove(id);
                 self.selected = index
                     .and_then(|i| {
@@ -360,6 +376,11 @@ impl HistoryPage {
                     .map(|e| e.id);
                 self.recount();
                 self.pcx.toast("Dictation deleted", cx);
+            }
+            Ok(false) => {
+                self.pcx
+                    .toast("That dictation changed; history refreshed", cx);
+                self.refresh(cx);
             }
             Err(err) => self.pcx.toast(format!("Couldn't delete: {err:#}"), cx),
         }

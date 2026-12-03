@@ -7,9 +7,9 @@ use std::sync::atomic::AtomicBool;
 use fs2::FileExt;
 use lf_providers::transfer;
 use reqwest::{RequestBuilder, Response, Url};
-use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
+use crate::downloads::Metadata;
 use crate::model_storage;
 
 #[derive(Clone, Debug)]
@@ -194,14 +194,10 @@ impl NativeModel {
         let mut artifacts = Vec::new();
         for entry in entries {
             let name = &entry.rfilename;
-            let oid = entry
-                .lfs
-                .as_ref()
-                .map(|l| l.sha256.as_str())
-                .unwrap_or(&entry.blob_id);
+            let oid = entry.oid();
             if !valid_artifact_path(name)
                 || (files.is_some() && entry.size == 0)
-                || !(hex(oid, 40) || hex(oid, 64))
+                || !crate::downloads::is_oid(oid)
             {
                 return Err(format!("Invalid model metadata: {name}"));
             }
@@ -323,6 +319,12 @@ impl NativeModel {
                 .min(total);
             progress(done, total);
         }
+        if files.is_some() {
+            // Files installed at the revision `refs/main` still names (another
+            // whisper.cpp size, say) stay resolvable once it moves here if this
+            // listing shows them unchanged; no other request is made for that.
+            carry_forward_previous_snapshot(&repo, &metadata)?;
+        }
         if files.is_none() {
             transfer::checkpoint().await;
         }
@@ -332,6 +334,19 @@ impl NativeModel {
             .create_ref(&metadata.sha)
             .map_err(|e| e.to_string())?;
         Ok(())
+    }
+}
+
+/// Before `refs/main` moves to `target.sha`, link the files of the snapshot it
+/// names that the listing `target` shows unchanged into the new snapshot (see
+/// `downloads::carry_forward_snapshot`). A missing or malformed ref is a
+/// no-op; a link that cannot be created fails the download before the ref
+/// moves.
+fn carry_forward_previous_snapshot(repo: &Path, target: &Metadata) -> Result<(), String> {
+    match crate::downloads::main_commit(repo).map_err(|e| e.to_string())? {
+        Some(previous) => crate::downloads::carry_forward_snapshot(repo, &previous, target)
+            .map_err(|e| e.to_string()),
+        None => Ok(()),
     }
 }
 
@@ -445,27 +460,6 @@ async fn tokio_sleep() {
 }
 fn hex(s: &str, length: usize) -> bool {
     s.len() == length && s.bytes().all(|c| c.is_ascii_hexdigit())
-}
-#[derive(Deserialize)]
-struct Metadata {
-    sha: String,
-    siblings: Vec<Artifact>,
-}
-#[derive(Deserialize)]
-struct Artifact {
-    rfilename: String,
-    #[serde(default, deserialize_with = "optional_size")]
-    size: u64,
-    #[serde(rename = "blobId", default)]
-    blob_id: String,
-    lfs: Option<Lfs>,
-}
-fn optional_size<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
-    Ok(Option::<u64>::deserialize(deserializer)?.unwrap_or_default())
-}
-#[derive(Deserialize)]
-struct Lfs {
-    sha256: String,
 }
 
 #[cfg(test)]

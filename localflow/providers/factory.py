@@ -1,10 +1,11 @@
+import functools
 import time
 from dataclasses import replace
 
 from localflow import llm_activation, perf_ledger
 from localflow.config import Config
 from localflow.providers import registry
-from localflow.providers.base import LLMProvider
+from localflow.providers.base import LLMProvider, ProviderError
 from localflow.providers.llm_ollama import OllamaLLM
 from localflow.providers.llm_openai_compat import OpenAICompatLLM
 from localflow.secrets import get_secret
@@ -47,13 +48,30 @@ def build_llm(
             num_ctx=actual_num_ctx,
         )
     if config.llm_provider == "openai-compatible":
-        return OpenAICompatLLM(
+        client = OpenAICompatLLM(
             config.llm_base_url,
             config.llm_model,
             api_key=llm_api_key(config) if with_api_key else None,
             timeout=actual_timeout,
             temperature=temperature,
         )
+        if with_api_key:
+            # Resolved again for every request, through this same config: a key
+            # removed or revoked since construction is no longer sent. A legacy
+            # shared key is endpoint-unbound, so a replacement is never sent to
+            # this client's original endpoint; endpoint-bound snapshots may
+            # rotate in place because their endpoint is checked on every read.
+            if config.llm_key_ref:
+                client.api_key_source = functools.partial(llm_api_key, config)
+            else:
+                initial_key = client.api_key
+
+                def legacy_key_source() -> str:
+                    current = get_secret("llm_api_key")
+                    return current if current == initial_key else ""
+
+                client.api_key_source = legacy_key_source
+        return client
     provider_class = registry.llm_provider_class(config.llm_provider)
     # Third-party providers must accept base_url= and model= keyword arguments.
     return provider_class(base_url=config.llm_base_url, model=config.llm_model)
@@ -100,13 +118,24 @@ def build_stt(config: Config) -> Transcriber:
         )
 
 
+def _fireworks_key() -> str:
+    """The work-prompts key, read for every request. Once it is removed no
+    request is sent at all; WorkPromptGenerator then leaves the section empty."""
+    key = get_secret("fireworks_api_key")
+    if not key:
+        raise ProviderError("the Fireworks API key was removed")
+    return key
+
+
 def build_workprompts_llm(config: Config) -> LLMProvider | None:
     key = get_secret("fireworks_api_key")
     if not key:
         return None
-    return OpenAICompatLLM(
+    client = OpenAICompatLLM(
         base_url="https://api.fireworks.ai/inference/v1",
         model=config.fireworks_model,
         api_key=key,
         temperature=0.3,
     )
+    client.api_key_source = _fireworks_key
+    return client

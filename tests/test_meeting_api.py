@@ -1273,7 +1273,8 @@ def test_forget_between_finalize_and_sidecar_write_wins(rec, monkeypatch):
 
     def write_then_forget(**kwargs):
         saved = real_write(**kwargs)
-        server._speaker_registry().forget()  # lands while summary/title/write run
+        if not kwargs["title"].endswith("(recovery)"):  # that one precedes finalize
+            server._speaker_registry().forget()  # lands while summary/title/write run
         return saved
 
     monkeypatch.setattr(server._writer, "write", write_then_forget)
@@ -1288,7 +1289,8 @@ def test_recognition_off_between_finalize_and_sidecar_write_stores_nothing(rec, 
     real_write = server._writer.write
 
     def write_then_disable(**kwargs):
-        monkeypatch.setattr(server._config, "speaker_recognition", False)
+        if not kwargs["title"].endswith("(recovery)"):  # that one precedes finalize
+            monkeypatch.setattr(server._config, "speaker_recognition", False)
         return real_write(**kwargs)
 
     monkeypatch.setattr(server._writer, "write", write_then_disable)
@@ -1782,7 +1784,22 @@ def test_server_main_runs_uvicorn_with_the_redacting_access_log(monkeypatch, cap
     import uvicorn
 
     captured = {}
-    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: captured.update(kw))
+
+    class Config:  # captures what main() configures; no global dictConfig here
+        def __init__(self, app, **kw):
+            captured.update(kw)
+            self.host, self.port, self.backlog = kw["host"], kw["port"], 2048
+
+    class Server:
+        def __init__(self, config):
+            self.started = False
+
+        def run(self, sockets=None):
+            self.started = True
+
+    monkeypatch.setattr(server, "_bind_listen_sockets", lambda host, port, backlog: [])
+    monkeypatch.setattr(uvicorn, "Config", Config)
+    monkeypatch.setattr(uvicorn, "Server", Server)
     monkeypatch.setattr(server, "prepare_process_logs", lambda: None)
     monkeypatch.setattr(server, "ConfigWatcher",
                         lambda *a, **k: type("W", (), {"start": lambda self: None})())

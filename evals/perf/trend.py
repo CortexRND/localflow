@@ -251,6 +251,7 @@ def _points(entries: list[dict], tier: str | None = None) -> dict[tuple, list[di
 _STT_ENGINE_ALIASES = (
     ("faster-whisper-", "whisper-"),
     ("whisper-rs-", "whisper-"),
+    ("whisper-cpp-", "whisper-"),  # the Rust engine name in suites/stt.py cases
     ("sherpa-onnx-", "parakeet-"),
     ("parakeet-onnx-", "parakeet-"),
 )

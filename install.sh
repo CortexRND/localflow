@@ -3,7 +3,7 @@ set -euo pipefail
 
 # The release a default install downloads and verifies. Keep synchronized
 # with package metadata and the other release launchers.
-LOCALFLOW_RELEASE="v0.2.4"
+LOCALFLOW_RELEASE="v0.2.5"
 LOCALFLOW_VERSION="${LOCALFLOW_RELEASE#v}"
 # Default installs trust only the release's source archive, checked against the
 # release's SHA256SUMS. There is deliberately no pinned git commit: a release is
@@ -724,8 +724,12 @@ elif [[ "$OS" == "Darwin" ]]; then
         bash scripts/macos_launchagent.sh restore-python "$REPO/.venv/bin/localflow"
     fi
     app="$HOME/Applications/LocalFlow.app"
-    if [[ -f "$app/Contents/Info.plist" ]] \
-        && [[ "$(plutil -extract LocalFlowRuntime raw -o - "$app/Contents/Info.plist" 2>/dev/null || true)" == rust ]]; then
+    # Switching back to Python replaces a native app. The probe uses only the
+    # standard library and mirrors localflow.appbundle.is_native_app, because
+    # LOCALFLOW_REF can install an older Python release without that helper; a
+    # failed probe prints nothing, so nothing is deleted.
+    native_probe='import sys, os, plistlib; p=sys.argv[1]; path=os.path.join(p, "Contents", "Info.plist"); info=plistlib.load(open(path, "rb")) if os.path.exists(path) else {}; exec_file=info.get("CFBundleExecutable") if isinstance(info, dict) else None; native=isinstance(info, dict) and info.get("LocalFlowRuntime") == "rust" or exec_file == "lf-hub" or (not isinstance(exec_file, str) and os.path.lexists(os.path.join(p, "Contents", "MacOS", "lf-hub"))); print("native" if native else "python")'
+    if [[ "$(.venv/bin/python -c "$native_probe" "$app" 2>/dev/null || true)" == native ]]; then
         rm -rf "$app"
     fi
     .venv/bin/lf setup install-app

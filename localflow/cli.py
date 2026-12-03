@@ -1589,7 +1589,10 @@ def _setup_cli(
             defaults.pause_media_while_dictating,
             defaults.max_recording_seconds,
         )
-        path = apply(choices)
+        try:
+            path = apply(choices)
+        except RuntimeError as exc:  # e.g. the native app owns the login agent
+            raise click.ClickException(str(exc)) from exc
         console.print(f"[green]setup saved[/green] {path}")
         return
 
@@ -1624,7 +1627,8 @@ def _setup_cli(
         chosen_llm = click.prompt("Cleanup model", default=default_llm)
         if chosen_llm.lower() == "none":
             chosen_llm = None
-        elif chosen_llm not in {item.id for item in LLM_MODELS}:
+        elif (chosen_llm not in {item.id for item in LLM_MODELS}
+              and chosen_llm != defaults.llm_id):  # the configured model may be off-catalog
             raise click.ClickException(f"unknown cleanup model: {chosen_llm}")
         if chosen_llm:
             client = OllamaClient(cfg.llm_base_url)
@@ -1702,7 +1706,10 @@ def _setup_cli(
         pause_media,
         defaults.max_recording_seconds,
     )
-    path = apply(choices)
+    try:
+        path = apply(choices)
+    except RuntimeError as exc:  # e.g. the native app owns the login agent
+        raise click.ClickException(str(exc)) from exc
     console.print(f"[green]setup saved[/green] {path}")
 
 

@@ -15,6 +15,24 @@ from pathlib import Path
 
 LABEL = "com.cortexrnd.localflow"
 
+# lf-rs's refusal (rust/lf/src/native.rs), naming this command.
+NATIVE_AGENT = (
+    "the LocalFlow login agent belongs to the native LocalFlow app; lf will not replace it. "
+    "To switch back to Python run: LOCALFLOW_RUNTIME=python ./install.sh"
+)
+
+
+def is_native_agent(plist: Path) -> bool:
+    """Whether the agent at ``plist`` is the native app's: its
+    ``ProgramArguments[0]`` ends with ``/Contents/MacOS/lf-hub`` (lf-rs's rule)."""
+    try:
+        agent = plistlib.loads(Path(plist).read_bytes())
+    except Exception:  # noqa: BLE001 - an unreadable plist is not native, as in lf-rs
+        return False
+    arguments = agent.get("ProgramArguments") if isinstance(agent, dict) else None
+    program = arguments[0] if isinstance(arguments, list) and arguments else None
+    return isinstance(program, str) and program.endswith("/Contents/MacOS/lf-hub")
+
 
 def _default_program() -> str:
     """Path to the `localflow` console script next to the current Python.
@@ -93,8 +111,16 @@ def install(program: str | None = None) -> Path:
     failed" prefix too, so that string tells us nothing. Instead, ANY
     bootstrap failure falls back to `launchctl load -w`; if that also fails,
     both error outputs are raised together so the real cause isn't masked.
+
+    Like lf-rs, raises RuntimeError(NATIVE_AGENT) before writing anything when
+    the agent or ~/Applications/LocalFlow.app is native: the native app owns
+    the shared label and manages start on login itself.
     """
+    from localflow.appbundle import MAIN_APP_NAME, is_native_app
+
     path = _plist_path()
+    if is_native_agent(path) or is_native_app(Path.home() / "Applications" / MAIN_APP_NAME):
+        raise RuntimeError(NATIVE_AGENT)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(plist_content(program))
     _log_dir().mkdir(parents=True, exist_ok=True)

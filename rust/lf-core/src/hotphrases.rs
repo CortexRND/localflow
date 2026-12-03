@@ -15,6 +15,7 @@ use std::sync::{Mutex, MutexGuard};
 use anyhow::{anyhow, Result};
 use serde_json::{Map, Value};
 
+use crate::dictionary::{decode_utf8_sig, preserve_unreadable};
 use crate::symbols::pycompat::re::{self, Node, Regex};
 use crate::symbols::pycompat::{
     chars, file_signature, is_alnum, is_space, json_dumps, lower, py_type_name, repr_str,
@@ -134,6 +135,14 @@ fn trigger_of(entry: &Entry) -> Result<String> {
     }
 }
 
+/// Python `_readable`: true when [`HotPhraseStore::read`] gets a list from
+/// these bytes, or they are blank.
+fn readable(raw: &[u8]) -> bool {
+    decode_utf8_sig(raw).is_ok_and(|text| {
+        strip(text).is_empty() || matches!(serde_json::from_str::<Value>(text), Ok(Value::Array(_)))
+    })
+}
+
 fn id_matches(entry: &Entry, id: Option<&str>) -> bool {
     match (entry.get("id"), id) {
         (Some(Value::String(s)), Some(id)) => s == id,
@@ -195,7 +204,7 @@ impl HotPhraseStore {
                 return Vec::new();
             }
         };
-        let parsed = std::str::from_utf8(&raw)
+        let parsed = decode_utf8_sig(&raw)
             .map_err(anyhow::Error::from)
             .and_then(|t| serde_json::from_str::<Value>(t).map_err(anyhow::Error::from));
         match parsed {
@@ -220,6 +229,10 @@ impl HotPhraseStore {
             &tmp,
             json_dumps(&Value::Array(entries.to_vec()), Some(2), true),
         )?;
+        if let Err(err) = preserve_unreadable(&self.path, readable, "hot phrases") {
+            let _ = fs::remove_file(&tmp);
+            return Err(err);
+        }
         fs::rename(&tmp, &self.path)?;
         Ok(())
     }
@@ -744,6 +757,115 @@ mod tests {
         assert!(s.add("x", "y", true).is_err());
         assert!(s.enabled().is_err());
         assert_eq!(fs::read_to_string(s.path()).unwrap(), "[3]");
+    }
+
+    const BOM: &[u8] = b"\xef\xbb\xbf";
+
+    /// The `<file name>.unreadable-*` backups beside `path`, by name.
+    fn backups(path: &Path) -> Vec<PathBuf> {
+        let prefix = format!(
+            "{}.unreadable-",
+            path.file_name().unwrap().to_string_lossy()
+        );
+        let mut found: Vec<PathBuf> = fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with(&prefix))
+            .map(|entry| entry.path())
+            .collect();
+        found.sort();
+        found
+    }
+
+    fn triggers(s: &HotPhraseStore) -> Vec<String> {
+        s.list()
+            .iter()
+            .map(|entry| entry["trigger"].as_str().unwrap_or_default().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn bom_file_keeps_entries_on_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = store(&dir);
+        let entries = br#"[{"id": "abcd1234", "trigger": "review checklist", "text": "the checklist", "enabled": true, "created_at": "2026-12-01T09:00:00", "updated_at": "2026-12-01T09:00:00"}]"#;
+        fs::write(s.path(), [BOM, entries.as_slice()].concat()).unwrap();
+        assert_eq!(
+            s.enabled().unwrap(),
+            p(&[("review checklist", "the checklist")])
+        );
+        s.add("deploy steps", "run the deploy runbook", true)
+            .unwrap();
+        assert_eq!(triggers(&store(&dir)), ["review checklist", "deploy steps"]);
+        assert!(!fs::read(s.path()).unwrap().starts_with(BOM));
+        assert!(backups(s.path()).is_empty());
+    }
+
+    #[test]
+    fn unparseable_file_is_moved_aside_before_write() {
+        // Python `_readable`: anything that is not a JSON list is moved
+        // aside; blank files are simply replaced.
+        let cases: [(&[u8], bool); 7] = [
+            (b"{not json", true),
+            (br#"{"a": 1}"#, true),
+            (b"\xff\xfe", true),
+            (b"", false),
+            (b" \n", false),
+            (BOM, false),
+            (b"[]", false),
+        ];
+        let stamp = regex::Regex::new(r"^hot_phrases\.json\.unreadable-\d{8}-\d{6}$").unwrap();
+        for (original, moved) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let s = store(&dir);
+            fs::write(s.path(), original).unwrap();
+            assert!(s.list().is_empty());
+            assert!(s.enabled().unwrap().is_empty());
+            assert!(backups(s.path()).is_empty(), "reads never move files");
+            s.add("deploy steps", "run the deploy runbook", true)
+                .unwrap();
+            assert_eq!(triggers(&store(&dir)), ["deploy steps"]);
+            let found = backups(s.path());
+            if !moved {
+                assert!(found.is_empty(), "{original:?}");
+                continue;
+            }
+            assert_eq!(found.len(), 1, "{original:?}");
+            assert_eq!(fs::read(&found[0]).unwrap(), original);
+            let name = found[0].file_name().unwrap().to_string_lossy().into_owned();
+            assert!(stamp.is_match(&name), "{name}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_aborts_when_the_existing_file_cannot_be_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let s = store(&dir);
+        s.add("deploy steps", "run the deploy runbook", true)
+            .unwrap();
+        let kept = fs::read(s.path()).unwrap();
+        fs::set_permissions(s.path(), fs::Permissions::from_mode(0o000)).unwrap();
+        let ignores_modes = fs::read(s.path()).is_ok(); // running as root
+        let result = s.add("standup", "notes", true);
+        fs::set_permissions(s.path(), fs::Permissions::from_mode(0o600)).unwrap();
+        if ignores_modes {
+            return;
+        }
+        assert!(result.is_err());
+        assert_eq!(fs::read(s.path()).unwrap(), kept);
+        let names: Vec<String> = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            names
+                .iter()
+                .all(|name| !name.ends_with(".tmp") && !name.contains(".unreadable-")),
+            "{names:?}"
+        );
     }
 
     #[test]

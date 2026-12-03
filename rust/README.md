@@ -64,7 +64,7 @@ real load/transcription/reload, nonempty stable text, and PID-gone assertions
 after unload and dictation-off. Its transcript is recorded independently rather
 than required to match Parakeet's punctuation and spelling.
 
-# Default macOS app packaging (v0.2.4)
+# Default macOS app packaging (v0.2.5)
 
 Rust is the macOS installer default; Linux and Windows retain Python. From a source checkout on macOS:
 
@@ -679,7 +679,8 @@ Outside the shipped macOS `lf-hub` app this is not a full application port:
   `history retry`, …);
 * `status` without a server cannot read the autostart state (the platform
   layer is not ported) and reports it as unknown;
-* `config set` refuses non-finite floats and integers outside the 64-bit
+* `config set` writes non-finite floats as the bare TOML tokens `inf`,
+  `-inf` and `nan`, as Python does, but refuses integers outside the 64-bit
   range (Python would write a config TOML cannot read back), and accepts
   only ASCII digits;
 * `history` tables are plain text, not Rich tables;

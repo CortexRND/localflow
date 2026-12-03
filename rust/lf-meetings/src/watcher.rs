@@ -52,6 +52,10 @@ struct State {
     paused: bool,
     stopped: bool,
     running: bool,
+    /// Set by a dismissal or a user Stop: busy input is not detected again
+    /// until the mic has been observed idle, which is the only thing that
+    /// clears it.
+    quiet: bool,
 }
 impl State {
     fn observe(&mut self, busy: bool, now: Duration, min_busy: Duration) -> bool {
@@ -60,6 +64,10 @@ impl State {
             self.busy_since = None;
             self.status.detected = false;
             self.notified = false;
+            self.quiet = false;
+            return false;
+        }
+        if self.quiet {
             return false;
         }
         let since = *self.busy_since.get_or_insert(now);
@@ -68,6 +76,18 @@ impl State {
             return true;
         }
         false
+    }
+    fn dismiss(&mut self) {
+        self.status.detected = false;
+        self.busy_since = None;
+        self.quiet = true;
+    }
+    fn resume_quiet(&mut self) {
+        self.busy_since = None;
+        self.status.detected = false;
+        self.notified = false;
+        self.quiet = true;
+        self.paused = false;
     }
 }
 #[derive(Default)]
@@ -243,13 +263,24 @@ impl MeetingWatcher {
         state.notified = false;
         state.paused = false;
     }
+    /// Unpause after the user stopped a recording. Unlike [`Self::resume`]
+    /// (a start that failed), busy input is not detected again until the mic
+    /// has been idle, so a call that still holds the mic does not start
+    /// another recording.
+    pub fn resume_quiet(&self) {
+        self.control
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .resume_quiet();
+    }
+    /// Clear the detection and stay quiet until the mic goes idle.
     pub fn dismiss(&self) {
         self.control
             .state
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .status
-            .detected = false;
+            .dismiss();
     }
 }
 impl Drop for MeetingWatcher {
@@ -274,9 +305,198 @@ mod tests {
         assert!(!observe(&mut state, true, 23));
         assert!(observe(&mut state, true, 24));
         assert!(!observe(&mut state, true, 25));
-        state.status.detected = false;
-        assert!(observe(&mut state, true, 26));
+        state.dismiss();
+        assert!(!observe(&mut state, true, 26));
+        assert!(!observe(&mut state, true, 60));
+        assert!(!observe(&mut state, false, 61));
+        assert!(!observe(&mut state, true, 62));
+        assert!(observe(&mut state, true, 74));
         assert!(!observe(&mut state, false, 27));
         assert!(!state.notified);
+    }
+
+    #[test]
+    fn dismiss_and_resume_quiet_forget_the_detection_and_stay_quiet() {
+        let detected = || {
+            let mut state = State::default();
+            state.observe(true, Duration::ZERO, Duration::ZERO);
+            state.notified = true;
+            state.paused = true;
+            state
+        };
+        let mut state = detected();
+        state.dismiss();
+        assert!(state.quiet && !state.status.detected && state.busy_since.is_none());
+        // A dismissal keeps the notification and the pause.
+        assert!(state.notified && state.paused && state.status.mic_busy);
+        let mut state = detected();
+        state.resume_quiet();
+        assert!(state.quiet && !state.status.detected && state.busy_since.is_none());
+        assert!(!state.notified && !state.paused && state.status.mic_busy);
+    }
+
+    /// A watcher whose thread never probes (an hour between polls): each
+    /// scenario feeds the observations itself, with synthetic timestamps,
+    /// while the public control methods act on the same state.
+    fn scripted() -> MeetingWatcher {
+        struct Unused;
+        impl MicUsageProbe for Unused {
+            fn mic_in_use(&self) -> Result<bool> {
+                Err(anyhow::anyhow!("scripted watchers never probe"))
+            }
+        }
+        MeetingWatcher::new(Duration::from_secs(12), Duration::from_secs(3600), None)
+            .unwrap()
+            .with_probe_factory(Arc::new(|| Ok(Box::new(Unused) as Box<dyn MicUsageProbe>)))
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Step {
+        /// `o(busy, t)`: an observation at `t` seconds, and whether it detects.
+        O(bool, u64, bool),
+        Dismiss,
+        Pause,
+        Resume,
+        ResumeQuiet,
+        Stop,
+        Start,
+        /// Whether the watcher is quiet (a check, not a call).
+        Quiet(bool),
+    }
+    use Step::{Dismiss, Pause, Quiet, Resume, ResumeQuiet, Start, Stop, O};
+
+    /// One quiet-until-idle (P1) scenario with min_busy = 12 s.
+    fn scenario(steps: &[Step]) {
+        let watcher = scripted();
+        for (index, step) in steps.iter().enumerate() {
+            match *step {
+                O(busy, seconds, expected) => {
+                    let mut state = watcher.control.state.lock().unwrap();
+                    let now = Duration::from_secs(seconds);
+                    let detected = state.observe(busy, now, watcher.min_busy_seconds);
+                    assert_eq!(detected, expected, "step {index} {step:?} of {steps:?}");
+                    assert_eq!(state.status.mic_busy, busy, "step {index}");
+                    assert!(!(state.quiet && state.status.detected), "step {index}");
+                }
+                Dismiss => watcher.dismiss(),
+                Pause => watcher.pause(),
+                Resume => watcher.resume(),
+                ResumeQuiet => {
+                    watcher.resume_quiet();
+                    assert!(!watcher.control.state.lock().unwrap().paused);
+                }
+                Stop => watcher.stop(),
+                Start => watcher.start(),
+                Quiet(quiet) => {
+                    let state = watcher.control.state.lock().unwrap();
+                    assert_eq!(state.quiet, quiet, "step {index} of {steps:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn p1_s1_dismiss_stays_quiet_until_the_mic_goes_idle() {
+        scenario(&[
+            O(true, 0, false),
+            O(true, 12, true),
+            Dismiss,
+            Quiet(true),
+            O(true, 15, false),
+            O(true, 40, false),
+            O(false, 41, false),
+            Quiet(false),
+            O(true, 42, false),
+            O(true, 54, true),
+        ]);
+    }
+
+    #[test]
+    fn p1_s2_resume_quiet_after_a_user_stop_waits_for_idle() {
+        scenario(&[
+            O(true, 0, false),
+            O(true, 12, true),
+            Pause,
+            ResumeQuiet,
+            Quiet(true),
+            O(true, 100, false),
+            O(true, 200, false),
+            O(false, 201, false),
+            Quiet(false),
+            O(true, 202, false),
+            O(true, 214, true),
+        ]);
+    }
+
+    #[test]
+    fn p1_s3_resume_after_a_failed_start_detects_again() {
+        scenario(&[
+            O(true, 0, false),
+            O(true, 12, true),
+            Pause,
+            Resume,
+            Quiet(false),
+            O(true, 13, false),
+            O(true, 25, true),
+        ]);
+    }
+
+    #[test]
+    fn p1_s4_plain_resume_keeps_a_dismissal_quiet() {
+        scenario(&[
+            O(true, 0, false),
+            O(true, 12, true),
+            Dismiss,
+            Pause,
+            Resume,
+            Quiet(true),
+            O(true, 30, false),
+            O(true, 60, false),
+            O(false, 61, false),
+            O(true, 62, false),
+            O(true, 74, true),
+        ]);
+    }
+
+    #[test]
+    fn p1_s5_stop_and_start_keep_a_dismissal_quiet() {
+        scenario(&[
+            O(true, 0, false),
+            O(true, 12, true),
+            Dismiss,
+            Stop,
+            Quiet(true),
+            Start,
+            // The vectors below alone cannot tell a kept quiet from a cleared
+            // one (o(b,30) is under min_busy either way); the flag can.
+            Quiet(true),
+            O(true, 30, false),
+            O(false, 31, false),
+            O(true, 32, false),
+            O(true, 44, true),
+        ]);
+    }
+
+    #[test]
+    fn p1_s7_dismiss_before_any_detection() {
+        scenario(&[
+            Dismiss,
+            Quiet(true),
+            O(false, 1, false),
+            Quiet(false),
+            O(true, 2, false),
+            O(true, 14, true),
+        ]);
+    }
+
+    #[test]
+    fn p1_s8_idle_blips_restart_the_busy_stretch() {
+        scenario(&[
+            O(true, 0, false),
+            O(false, 11, false),
+            O(true, 12, false),
+            O(true, 23, false),
+            O(true, 24, true),
+        ]);
     }
 }

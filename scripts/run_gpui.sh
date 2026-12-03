@@ -11,10 +11,8 @@ set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 manifest="$root/rust/lf-desktop/Cargo.toml"
-profile=debug
 build_args=()
 if [[ "${LF_DESKTOP_RELEASE:-}" == "1" ]]; then
-  profile=release
   build_args+=(--release)
 fi
 
@@ -23,5 +21,7 @@ if [[ "$(uname -s)" == "Linux" && -z "${DISPLAY:-}" && -z "${WAYLAND_DISPLAY:-}"
   exit 1
 fi
 
-cargo build --manifest-path "$manifest" "${build_args[@]}"
-exec "$root/rust/lf-desktop/target/$profile/lf-desktop" "$@"
+# `cargo run` starts the binary wherever it was built, CARGO_TARGET_DIR included.
+# The guarded expansion keeps an empty build_args legal under `set -u` on
+# bash < 4.4 (macOS ships 3.2).
+exec cargo run --manifest-path "$manifest" ${build_args[@]+"${build_args[@]}"} -- "$@"

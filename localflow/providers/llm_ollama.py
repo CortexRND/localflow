@@ -2,6 +2,26 @@ import requests
 
 from localflow.providers.base import Health, ModelInfo, ProviderError
 
+_QUOTES = "\"'"
+
+
+def _unwrap_quotes(text: str) -> str:
+    """Strip whitespace and at most one ASCII quote pair wrapping the whole reply.
+
+    Quotes that belong to the text (a closing quotation, a trailing
+    apostrophe) stay: nothing is removed when the same quote character also
+    appears inside. Keep in step with rust/lf-providers/src/ollama.rs.
+    """
+    text = text.strip()
+    if (
+        len(text) >= 2
+        and text[0] == text[-1]
+        and text[0] in _QUOTES
+        and text[0] not in text[1:-1]
+    ):
+        return text[1:-1].strip()
+    return text
+
 
 class OllamaLLM:
     id = "ollama"
@@ -38,8 +58,7 @@ class OllamaLLM:
                 timeout=self.timeout,
             )
             response.raise_for_status()
-            text = response.json().get("response", "")
-            text = text.strip().strip('"').strip("'").strip()
+            text = _unwrap_quotes(response.json().get("response", ""))
             if not text:
                 raise ProviderError("Ollama returned an empty response")
             return text

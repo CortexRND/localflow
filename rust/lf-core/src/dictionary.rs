@@ -125,6 +125,65 @@ fn normalize_data(data: &Value) -> Result<DictionaryData> {
     Ok(out)
 }
 
+/// Python `raw.decode("utf-8-sig")`: UTF-8 text without one leading BOM
+/// (Windows editors such as Notepad write one).
+pub(crate) fn decode_utf8_sig(raw: &[u8]) -> std::result::Result<&str, std::str::Utf8Error> {
+    std::str::from_utf8(raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(raw))
+}
+
+/// `_normalize_data(json.loads(text))`.
+fn parse_data(text: &str) -> Result<DictionaryData> {
+    normalize_data(&serde_json::from_str::<Value>(text)?)
+}
+
+/// Python `_readable`: true when [`DictionaryStore::read`] can parse these
+/// bytes, or they are blank.
+fn readable(raw: &[u8]) -> bool {
+    decode_utf8_sig(raw).is_ok_and(|text| strip(text).is_empty() || parse_data(text).is_ok())
+}
+
+/// Python `_unreadable_backup`: `<file name>.unreadable-<stamp>` beside
+/// `path`, or that name plus `-2`, `-3`, ... while it is taken.
+fn unreadable_backup(path: &Path, stamp: &str) -> PathBuf {
+    let name = format!(".unreadable-{stamp}");
+    let mut backup = sibling_with_extra(path, &name);
+    let mut counter = 2;
+    while backup.exists() {
+        backup = sibling_with_extra(path, &format!("{name}-{counter}"));
+        counter += 1;
+    }
+    backup
+}
+
+/// Python `_preserve_unreadable` (shared with the hot-phrase store): before
+/// `path` is replaced, move it aside when `readable` rejects its bytes, so a
+/// corrupt or hand-broken file is kept instead of overwritten. A file that
+/// exists but cannot be read is an error, which aborts the write.
+pub(crate) fn preserve_unreadable(
+    path: &Path,
+    readable: fn(&[u8]) -> bool,
+    what: &str,
+) -> Result<()> {
+    let raw = match fs::read(path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        other => other.with_context(|| format!("reading {}", path.display()))?,
+    };
+    if readable(&raw) {
+        return Ok(());
+    }
+    // Python stamps with `datetime.now()`: local time.
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+    let backup = unreadable_backup(path, &stamp);
+    fs::rename(path, &backup)
+        .with_context(|| format!("moving {} to {}", path.display(), backup.display()))?;
+    log::warn!(
+        "{what} unreadable; moved {} to {} before writing",
+        path.display(),
+        backup.display()
+    );
+    Ok(())
+}
+
 type Signature = (i128, u64);
 
 /// mtime-aware, atomic JSON dictionary shared by the app and CLI.
@@ -173,10 +232,9 @@ impl DictionaryStore {
                 return DictionaryData::default();
             }
         };
-        let parsed = std::str::from_utf8(&raw)
+        let parsed = decode_utf8_sig(&raw)
             .map_err(anyhow::Error::from)
-            .and_then(|text| serde_json::from_str::<Value>(text).map_err(anyhow::Error::from))
-            .and_then(|value| normalize_data(&value));
+            .and_then(parse_data);
         match parsed {
             Ok(data) => data,
             Err(err) => {
@@ -206,6 +264,7 @@ impl DictionaryStore {
         handle.write_all(json_dumps(&data.to_json(), Some(2), false).as_bytes())?;
         handle.flush()?;
         handle.as_file().sync_all()?;
+        preserve_unreadable(&self.path, readable, "dictionary")?;
         handle
             .persist(&self.path)
             .map_err(|e| anyhow::Error::new(e.error))
@@ -909,6 +968,155 @@ mod tests {
         // Python behaviour: the next write replaces unreadable content.
         assert!(s.add_word("Ada").unwrap());
         assert_eq!(s.words(), vec!["Ada"]);
+    }
+
+    const BOM: &[u8] = b"\xef\xbb\xbf";
+
+    /// The `<file name>.unreadable-*` backups beside `path`, by name.
+    fn backups(path: &Path) -> Vec<PathBuf> {
+        let prefix = format!(
+            "{}.unreadable-",
+            path.file_name().unwrap().to_string_lossy()
+        );
+        let mut found: Vec<PathBuf> = fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with(&prefix))
+            .map(|entry| entry.path())
+            .collect();
+        found.sort();
+        found
+    }
+
+    #[test]
+    fn bom_file_keeps_entries_on_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = store(&dir);
+        let json =
+            br#"{"words": ["Ada", "Grace"], "replacements": [{"from": "teh", "to": "the"}]}"#;
+        fs::write(s.path(), [BOM, json.as_slice()].concat()).unwrap();
+        assert_eq!(s.words(), vec!["Ada", "Grace"]);
+        assert!(s.add_word("Beta").unwrap());
+        assert_eq!(
+            store(&dir).list(),
+            DictionaryData {
+                words: vec!["Ada".into(), "Grace".into(), "Beta".into()],
+                replacements: vec![Replacement {
+                    from: "teh".into(),
+                    to: "the".into()
+                }],
+            }
+        );
+        assert!(!fs::read(s.path()).unwrap().starts_with(BOM));
+        assert!(backups(s.path()).is_empty());
+    }
+
+    #[test]
+    fn unparseable_file_is_moved_aside_before_write() {
+        // Python `_readable`: whatever `read` cannot parse is moved aside;
+        // blank files and objects without the lists are simply replaced.
+        let cases: [(&[u8], bool); 10] = [
+            (b"{not json", true),
+            (b"[1, 2]", true),
+            (br#"{"words": "nope"}"#, true),
+            (b"null", true),
+            (b"\xff\xfe", true),
+            (b"\xef\xbb\xbf\xef\xbb\xbf{}", true), // only one BOM is dropped
+            (b"", false),
+            (b" \n\t", false),
+            (BOM, false),
+            (br#"{"other": 1}"#, false),
+        ];
+        let stamp = regex::Regex::new(r"^dictionary\.json\.unreadable-(\d{8}-\d{6})$").unwrap();
+        for (original, moved) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let s = store(&dir);
+            fs::write(s.path(), original).unwrap();
+            assert_eq!(s.list(), DictionaryData::default());
+            assert!(backups(s.path()).is_empty(), "reads never move files");
+            let before = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+            assert!(s.add_word("Gamma").unwrap());
+            let after = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+            assert_eq!(store(&dir).words(), vec!["Gamma"]);
+            let found = backups(s.path());
+            if !moved {
+                assert!(found.is_empty(), "{original:?}");
+                continue;
+            }
+            assert_eq!(found.len(), 1, "{original:?}");
+            assert_eq!(fs::read(&found[0]).unwrap(), original);
+            let name = found[0].file_name().unwrap().to_string_lossy().into_owned();
+            let taken = &stamp.captures(&name).expect("backup name")[1];
+            assert!(
+                before.as_str() <= taken && taken <= after.as_str(),
+                "{name}"
+            );
+        }
+        // A missing file has nothing to preserve.
+        let dir = tempfile::tempdir().unwrap();
+        assert!(store(&dir).add_word("Gamma").unwrap());
+        assert!(backups(&dir.path().join("dictionary.json")).is_empty());
+    }
+
+    #[test]
+    fn repeated_unreadable_writes_keep_every_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = store(&dir);
+        let originals: [&[u8]; 3] = [b"{one", b"{two", b"{three"];
+        for (index, original) in originals.iter().enumerate() {
+            fs::write(s.path(), original).unwrap();
+            assert!(s.add_word(&format!("Word{index}")).unwrap());
+        }
+        let mut kept: Vec<Vec<u8>> = backups(s.path())
+            .iter()
+            .map(|backup| fs::read(backup).unwrap())
+            .collect();
+        kept.sort();
+        let mut expected: Vec<Vec<u8>> = originals.iter().map(|raw| raw.to_vec()).collect();
+        expected.sort();
+        assert_eq!(kept, expected);
+    }
+
+    #[test]
+    fn same_second_backups_get_distinct_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dictionary.json");
+        let base = "dictionary.json.unreadable-20261203-093000";
+        for expected in [base.to_string(), format!("{base}-2"), format!("{base}-3")] {
+            let backup = unreadable_backup(&path, "20261203-093000");
+            assert_eq!(backup, dir.path().join(&expected));
+            fs::write(&backup, "taken").unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_aborts_when_the_existing_file_cannot_be_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let s = store(&dir);
+        assert!(s.add_word("Ada").unwrap());
+        let kept = fs::read(s.path()).unwrap();
+        fs::set_permissions(s.path(), fs::Permissions::from_mode(0o000)).unwrap();
+        let ignores_modes = fs::read(s.path()).is_ok(); // running as root
+        let result = s.add_word("Grace");
+        fs::set_permissions(s.path(), fs::Permissions::from_mode(0o600)).unwrap();
+        if ignores_modes {
+            return;
+        }
+        assert!(result.is_err());
+        assert_eq!(fs::read(s.path()).unwrap(), kept);
+        let names: Vec<String> = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            names
+                .iter()
+                .all(|name| !name.ends_with(".tmp") && !name.contains(".unreadable-")),
+            "{names:?}"
+        );
     }
 
     #[test]

@@ -12,12 +12,11 @@ from typing import Callable
 import numpy as np
 import sounddevice as sd
 
-from localflow.audio import Recorder, list_input_devices
+from localflow.audio import Recorder, list_input_devices, resolve_input_device
 from localflow.config import Config, apply_config_update, load_config, save_config
 from localflow.models import (
     HardwareInfo,
     STT_MODELS,
-    LLM_MODELS,
     OllamaClient,
     available_stt_models,
     current_stt_id,
@@ -190,12 +189,13 @@ def initial_choices(cfg: Config, hw: HardwareInfo) -> SetupChoices:
         stt_id = current_stt_id(cfg)
         if stt_id not in available_stt_ids:
             stt_id = recommended_stt
-        valid_llm = {model.id for model in LLM_MODELS}
+        # Any configured Ollama model, catalog or not (`lf llm use`, the Hub
+        # picker): re-running setup must not turn cleanup off by itself.
         llm_id = (
             cfg.llm_model
             if cfg.llm_provider == "ollama"
             and cfg.cleanup_enabled
-            and cfg.llm_model in valid_llm
+            and cfg.llm_model
             else None
         )
         start_on_login = False
@@ -304,7 +304,7 @@ class MicLevelMonitor:
             samplerate=16000,
             channels=1,
             dtype="float32",
-            device=self.device,
+            device=resolve_input_device(self.device),
             callback=callback,
         )
         self._stream.start()

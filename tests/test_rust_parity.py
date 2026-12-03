@@ -1203,6 +1203,27 @@ def test_dictionary_malformed_file_reads_as_empty_and_is_replaced(rust_build, sa
     assert json.loads(rust_path.read_text(encoding="utf-8")) == python_json
 
 
+def test_dictionary_bom_file_keeps_entries_on_add(rust_build, sandbox, tmp_path):
+    # A UTF-8 BOM (Notepad writes one) is read by both runtimes; adding a word
+    # keeps every entry, drops the BOM and moves nothing aside.
+    data = {"words": ["Ada", "Grace"], "replacements": [{"from": "teh", "to": "the"}]}
+    raw = b"\xef\xbb\xbf" + json.dumps(data).encode("utf-8")
+    py_path = tmp_path / "py" / "dictionary.json"
+    rust_path = tmp_path / "rust" / "dictionary.json"
+    for path in (py_path, rust_path):
+        path.parent.mkdir(parents=True)
+        path.write_bytes(raw)
+    ops = [{"op": "list"}, {"op": "add_word", "word": "Beta"}, {"op": "list"}]
+    expected = _dict_ops(DictionaryStore(py_path), ops)
+    actual = drive1(rust_build, sandbox, {"op": "dict_store", "path": str(rust_path), "ops": ops})
+    assert_same(actual, expected)
+    assert expected == [data, True, {**data, "words": ["Ada", "Grace", "Beta"]}]
+    for path in (py_path, rust_path):
+        assert not path.read_bytes().startswith(b"\xef\xbb\xbf")
+        assert json.loads(path.read_text(encoding="utf-8")) == expected[2]
+    assert sorted(tmp_path.rglob("*.unreadable-*")) == []
+
+
 # ---------------------------------------------------------------------------
 # history
 # ---------------------------------------------------------------------------

@@ -55,9 +55,25 @@ fn resolve_key(section_key: &str) -> Result<(String, String, String)> {
     }
 }
 
+/// lf-core keeps a non-finite float as `{"$__float__": "nan" | "inf" | "-inf"}`
+/// (see the `lf_core::config` module docs); `save_config` writes the bare token.
+const FLOAT_MARKER: &str = "$__float__";
+
+/// The token of a non-finite float marker, which is also Python's `str()`.
+fn non_finite_token(value: &Value) -> Option<&str> {
+    let marker = value.as_object().filter(|object| object.len() == 1)?;
+    marker
+        .get(FLOAT_MARKER)?
+        .as_str()
+        .filter(|token| matches!(*token, "nan" | "inf" | "-inf"))
+}
+
 /// Render a field value the way `lf config get` does: JSON for lists and
 /// booleans, nothing for None, `str()` otherwise.
 pub(crate) fn get_text(value: &Value) -> String {
+    if let Some(token) = non_finite_token(value) {
+        return token.to_string();
+    }
     match value {
         Value::Array(_) | Value::Bool(_) => pyfmt::json_dumps(value),
         Value::Null => String::new(),
@@ -100,17 +116,19 @@ pub(crate) fn parse_py_int(raw: &str) -> Option<i64> {
     format!("{sign}{digits}").parse().ok()
 }
 
-/// Python `float(raw)` restricted to finite values (a non-finite float would
-/// be written as JSON `Infinity`/`NaN`, which is not valid TOML).
+/// Python `float(raw)`: `inf`, `infinity` and `nan` in any case with an
+/// optional sign, and a literal too large for a double is an infinity.
 pub(crate) fn parse_py_float(raw: &str) -> std::result::Result<f64, &'static str> {
     let text = py_strip(raw);
     let unsigned = text
         .strip_prefix('-')
         .or_else(|| text.strip_prefix('+'))
         .unwrap_or(text);
-    let lowered = unsigned.to_ascii_lowercase();
-    if matches!(lowered.as_str(), "inf" | "infinity" | "nan") {
-        return Err("non-finite");
+    match unsigned.to_ascii_lowercase().as_str() {
+        "inf" | "infinity" if text.starts_with('-') => return Ok(f64::NEG_INFINITY),
+        "inf" | "infinity" => return Ok(f64::INFINITY),
+        "nan" => return Ok(f64::NAN),
+        _ => {}
     }
     // Split mantissa / exponent and validate underscores per digit group.
     let (mantissa, exponent) = match unsigned.find(['e', 'E']) {
@@ -157,12 +175,26 @@ pub(crate) fn parse_py_float(raw: &str) -> std::result::Result<f64, &'static str
         normalized.push('e');
         normalized.push_str(&exponent);
     }
-    let value: f64 = normalized.parse().map_err(|_| "invalid")?;
-    if value.is_finite() {
-        Ok(value)
-    } else {
-        Err("non-finite")
+    normalized.parse().map_err(|_| "invalid")
+}
+
+/// `float(raw)` as lf-core stores a float: a JSON number, or the marker for a
+/// non-finite value.
+fn coerce_float(raw: &str) -> Result<Value> {
+    let Ok(value) = parse_py_float(raw) else {
+        return fail(format!("invalid float: {}", pyfmt::str_repr(raw)));
+    };
+    if let Some(number) = serde_json::Number::from_f64(value) {
+        return Ok(Value::Number(number));
     }
+    let token = if value.is_nan() {
+        "nan"
+    } else if value > 0.0 {
+        "inf"
+    } else {
+        "-inf"
+    };
+    Ok(json!({ FLOAT_MARKER: token }))
 }
 
 /// `localflow.cli._coerce_config_value`: read RAW as the type of the key's
@@ -178,14 +210,8 @@ pub(crate) fn coerce_value(current: &Value, raw: &str) -> Result<Value> {
             Some(value) => Ok(json!(value)),
             None => fail(format!("invalid integer: {}", pyfmt::str_repr(raw))),
         },
-        Value::Number(_) => match parse_py_float(raw) {
-            Ok(value) => Ok(json!(value)),
-            Err("non-finite") => fail(format!(
-                "non-finite float {} cannot be saved in TOML",
-                pyfmt::str_repr(raw)
-            )),
-            Err(_) => fail(format!("invalid float: {}", pyfmt::str_repr(raw))),
-        },
+        Value::Number(_) => coerce_float(raw),
+        Value::Object(_) if non_finite_token(current).is_some() => coerce_float(raw),
         Value::Array(_) => Ok(Value::Array(
             raw.split(',')
                 .map(py_strip)
@@ -382,7 +408,10 @@ mod tests {
         assert_eq!(coerce_value(&json!(-50.0), ".5").unwrap(), json!(0.5));
         assert_eq!(coerce_value(&json!(-50.0), "5.").unwrap(), json!(5.0));
         assert!(coerce_value(&json!(-50.0), "abc").is_err());
-        assert!(coerce_value(&json!(-50.0), "inf").is_err());
+        assert_eq!(
+            coerce_value(&json!(-50.0), "inf").unwrap(),
+            json!({"$__float__": "inf"})
+        );
         assert!(coerce_value(&json!(-50.0), ".").is_err());
         assert_eq!(
             coerce_value(&json!(["x"]), " a, ,b ,").unwrap(),
@@ -402,5 +431,147 @@ mod tests {
         assert_eq!(get_text(&json!(-50.0)), "-50.0");
         assert_eq!(get_text(&json!(8756)), "8756");
         assert_eq!(get_text(&json!("llama3.2:3b")), "llama3.2:3b");
+    }
+
+    /// lf-core's in-memory form of a non-finite float.
+    fn non_finite(token: &str) -> Value {
+        json!({ "$__float__": token })
+    }
+
+    const DBFS: &str = "dictation.silence_threshold_dbfs";
+
+    #[test]
+    fn coerce_reads_python_float_spellings_of_non_finite_values() {
+        let current = json!(-50.0);
+        for (raw, token) in [
+            ("-inf", "-inf"),
+            ("inf", "inf"),
+            ("+inf", "inf"),
+            ("Infinity", "inf"),
+            (" -INFINITY\t", "-inf"),
+            ("nan", "nan"),
+            ("-nan", "nan"),
+            ("+NaN", "nan"),
+            ("1e999", "inf"),
+            ("-1e999", "-inf"),
+        ] {
+            assert_eq!(
+                coerce_value(&current, raw).unwrap(),
+                non_finite(token),
+                "{raw}"
+            );
+        }
+        for raw in [
+            "infinit",
+            "infinityy",
+            "in f",
+            "--inf",
+            "+-inf",
+            "nan1",
+            "inf_",
+            "i_nf",
+            "\u{221e}",
+        ] {
+            assert_eq!(
+                coerce_value(&current, raw).unwrap_err().to_string(),
+                format!("invalid float: {}", pyfmt::str_repr(raw))
+            );
+        }
+        // A non-finite current value is a float too.
+        for token in ["-inf", "inf", "nan"] {
+            let current = non_finite(token);
+            assert_eq!(coerce_value(&current, "-40").unwrap(), json!(-40.0));
+            assert_eq!(coerce_value(&current, "-INF").unwrap(), non_finite("-inf"));
+            assert_eq!(
+                coerce_value(&current, "loud").unwrap_err().to_string(),
+                "invalid float: 'loud'"
+            );
+        }
+        // Integer, bool and string keys keep their own rules.
+        assert_eq!(
+            coerce_value(&json!(8756), "inf").unwrap_err().to_string(),
+            "invalid integer: 'inf'"
+        );
+        assert_eq!(
+            coerce_value(&json!(true), "nan").unwrap_err().to_string(),
+            "boolean values must be true or false"
+        );
+        assert_eq!(coerce_value(&json!("s"), "-inf").unwrap(), json!("-inf"));
+    }
+
+    #[test]
+    fn get_text_prints_non_finite_floats_like_python_str() {
+        for token in ["-inf", "inf", "nan"] {
+            assert_eq!(get_text(&non_finite(token)), token);
+        }
+    }
+
+    #[test]
+    fn set_writes_non_finite_floats_as_bare_toml_tokens() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let sandbox = Sandbox::new(Arc::new(FailingKeyring("must not be used".into())));
+        for (raw, token) in [("-inf", "-inf"), ("+Infinity", "inf"), ("NaN", "nan")] {
+            std::fs::write(sandbox.target(), "config_version = 2\n").unwrap();
+            let saved = run_cli(&["config", "set", "--", DBFS, raw]);
+            assert_eq!(saved.code, 0, "{raw}: {}", saved.err);
+            assert_eq!(saved.out, format!("saved {}\n", sandbox.target().display()));
+            let text = std::fs::read_to_string(sandbox.target())
+                .unwrap()
+                .replace("\r\n", "\n");
+            assert!(
+                text.contains(&format!("\nsilence_threshold_dbfs = {token}\n")),
+                "{text}"
+            );
+            let shown = run_cli(&["config", "get", DBFS]);
+            assert_eq!((shown.code, shown.out), (0, format!("{token}\n")));
+        }
+    }
+
+    #[test]
+    fn set_replaces_a_non_finite_float_with_a_finite_one() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let sandbox = Sandbox::new(Arc::new(FailingKeyring("must not be used".into())));
+        for token in ["-inf", "inf", "nan"] {
+            std::fs::write(
+                sandbox.target(),
+                format!("config_version = 2\n\n[dictation]\nsilence_threshold_dbfs = {token}\n"),
+            )
+            .unwrap();
+            let saved = run_cli(&["config", "set", "--", DBFS, "-40"]);
+            assert_eq!(saved.code, 0, "{token}: {}", saved.err);
+            let text = std::fs::read_to_string(sandbox.target())
+                .unwrap()
+                .replace("\r\n", "\n");
+            assert!(
+                text.contains("\nsilence_threshold_dbfs = -40.0\n"),
+                "{text}"
+            );
+            assert_eq!(run_cli(&["config", "get", DBFS]).out, "-40.0\n");
+        }
+    }
+
+    #[test]
+    fn set_still_refuses_non_finite_text_for_integer_and_bool_keys() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let sandbox = Sandbox::new(Arc::new(FailingKeyring("must not be used".into())));
+        let before = "config_version = 2\n";
+        std::fs::write(sandbox.target(), before).unwrap();
+        for (key, raw, message) in [
+            ("server.port", "inf", "Error: invalid integer: 'inf'\n"),
+            ("server.port", "-nan", "Error: invalid integer: '-nan'\n"),
+            (
+                "hotkey.sounds",
+                "-inf",
+                "Error: boolean values must be true or false\n",
+            ),
+        ] {
+            let refused = run_cli(&["config", "set", "--", key, raw]);
+            assert_eq!(
+                (refused.code, refused.out.as_str(), refused.err.as_str()),
+                (1, "", message),
+                "{key} {raw}"
+            );
+        }
+        assert_eq!(std::fs::read_to_string(sandbox.target()).unwrap(), before);
     }
 }

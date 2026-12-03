@@ -5,7 +5,7 @@ $ErrorActionPreference = 'Stop'
 
 # The release a default install downloads and verifies. Bump this, and only
 # this, when cutting a release.
-$LocalflowRelease = 'v0.2.4'
+$LocalflowRelease = 'v0.2.5'
 $LocalflowVersion = $LocalflowRelease -replace '^v', ''
 # LOCALFLOW_RELEASE_BASE_URL is for testing only: it points the verified
 # download at another copy of the release assets (e.g. a local HTTP server).
@@ -62,7 +62,17 @@ function Invoke-Checked {
         [Parameter(Mandatory = $false)][string[]]$ArgumentList = @()
     )
 
-    & $FilePath @ArgumentList 2>&1
+    # Windows PowerShell 5.1 wraps every line a native command writes to a
+    # redirected stderr (git clone's "Cloning into ...") in an error record,
+    # which 'Stop' makes fatal. In this function those lines are printed as
+    # plain text and only the exit code decides. A command that cannot be
+    # started at all still stops the install.
+    $ErrorActionPreference = 'Continue'
+    try {
+        & $FilePath @ArgumentList 2>&1 | ForEach-Object { "$_" }
+    } catch {
+        throw "$FilePath could not be run: $($_.Exception.Message)"
+    }
     if ($LASTEXITCODE -ne 0) {
         throw "$FilePath $($ArgumentList -join ' ') failed with exit code $LASTEXITCODE."
     }
@@ -77,7 +87,9 @@ function Set-GitRef {
 
     Invoke-Checked -FilePath $GitPath -ArgumentList @('-C', $RepositoryPath, 'fetch', 'origin')
     $refObject = "$RequestedRef^{commit}"
-    & $GitPath -C $RepositoryPath rev-parse --verify --quiet $refObject *> $null
+    # Redirected native probes run with 'Continue' in a child scope (see
+    # Invoke-Checked); $LASTEXITCODE is global, so the check below still sees it.
+    & { $ErrorActionPreference = 'Continue'; & $GitPath -C $RepositoryPath rev-parse --verify --quiet $refObject *> $null }
     if ($LASTEXITCODE -ne 0) {
         Invoke-Checked -FilePath $GitPath -ArgumentList @(
             '-C', $RepositoryPath, 'fetch', 'origin', $RequestedRef
@@ -152,11 +164,46 @@ function Replace-RepositoryFiles {
     } else {
         New-Item -ItemType Directory -Path $Destination -Force | Out-Null
     }
-    Get-ChildItem -LiteralPath $Destination -Force |
-        Where-Object { $_.Name -ne '.venv' } |
-        Remove-Item -Recurse -Force
+    # As install.sh does: a .git FILE is a linked worktree or submodule whose
+    # repository lives elsewhere, so it is refused before anything changes.
+    if (Test-Path -LiteralPath (Join-Path $Destination '.git') -PathType Leaf) {
+        throw "Refusing to replace ${Destination}: its .git is a file, so it is a linked git worktree or submodule."
+    }
+    # A git checkout (a git install rerun without git) is never deleted: it is
+    # moved whole to a sibling backup, keeping commits, stashes and untracked
+    # files; only its .venv comes back for the new install.
+    $backup = $null
+    if (Test-Path -LiteralPath (Join-Path $Destination '.git')) {
+        $destinationItem = Get-Item -LiteralPath $Destination -Force
+        $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+        $backupStem = Join-Path $destinationItem.Parent.FullName "$($destinationItem.Name).git-backup-$stamp-$PID"
+        $backup = $backupStem
+        $backupNumber = 1
+        while (Test-Path -LiteralPath $backup) {
+            $backupNumber++
+            $backup = "$backupStem-$backupNumber"
+        }
+        Write-Host "Backing up the existing git checkout at $Destination to $backup."
+        try {
+            Move-Item -LiteralPath $Destination -Destination $backup -ErrorAction Stop
+        } catch {
+            throw "Could not move $Destination aside to $backup; $Destination was left unchanged. $($_.Exception.Message)"
+        }
+        New-Item -ItemType Directory -Path $Destination -Force | Out-Null
+        $backupVenv = Join-Path $backup '.venv'
+        if (Test-Path -LiteralPath $backupVenv) {
+            Move-Item -LiteralPath $backupVenv -Destination (Join-Path $Destination '.venv')
+        }
+    } else {
+        Get-ChildItem -LiteralPath $Destination -Force |
+            Where-Object { $_.Name -ne '.venv' } |
+            Remove-Item -Recurse -Force
+    }
     Get-ChildItem -LiteralPath $Source -Force | ForEach-Object {
         Copy-Item -LiteralPath $_.FullName -Destination $Destination -Recurse -Force
+    }
+    if ($backup) {
+        Write-Host "Previous git checkout preserved at: $backup"
     }
 }
 
@@ -280,7 +327,8 @@ foreach ($candidate in $pythonCandidates) {
         '-c',
         'import sys, tkinter; sys.exit(0 if sys.version_info >= (3, 11) else 1)'
     )
-    & $candidate.Command @probeArguments 2>$null | Out-Null
+    # 'Continue': a missing version ("py -3.13") reports on stderr; try the next.
+    & { $ErrorActionPreference = 'Continue'; & $candidate.Command @probeArguments 2>$null | Out-Null }
     if ($LASTEXITCODE -eq 0) {
         $pythonCommand = $candidate.Command
         $pythonPrefix = @($candidate.Prefix)
@@ -341,7 +389,8 @@ try {
     }
 
     $venvPython = Join-Path $repo '.venv\Scripts\python.exe'
-    & $venvPython -c 'import tkinter' 2>$null
+    # 'Continue': a missing tkinter must reach the message below, not abort.
+    & { $ErrorActionPreference = 'Continue'; & $venvPython -c 'import tkinter' 2>$null }
     if ($LASTEXITCODE -ne 0) {
         throw 'Python 3.11+ with tkinter is required.'
     }
