@@ -208,9 +208,22 @@ fn deleted_blob_is_not_resurrected() {
     let tiny_blob = format!("{:x}", Sha256::digest(b"tiny weights"));
     std::fs::remove_file(repo.join("blobs").join(tiny_blob)).unwrap();
     install_at(root.path(), &new, &[("ggml-base.bin", b"base weights")]);
-    assert_eq!(installed(root.path(), "ggml-tiny.bin"), None);
     let carried = repo.join("snapshots").join(&new).join("ggml-tiny.bin");
-    assert!(carried.symlink_metadata().is_err(), "no dangling link");
+    #[cfg(unix)]
+    {
+        assert_eq!(installed(root.path(), "ggml-tiny.bin"), None);
+        assert!(carried.symlink_metadata().is_err(), "no dangling link");
+    }
+    // Without symlinks the snapshot entry is a hard link or copy, so removing
+    // the blobs path does not invalidate its bytes; carrying it is correct.
+    #[cfg(not(unix))]
+    {
+        assert_eq!(
+            installed(root.path(), "ggml-tiny.bin").unwrap(),
+            b"tiny weights"
+        );
+        assert!(carried.is_file());
+    }
     // Intact files of the same old revision still carry forward.
     assert_eq!(
         installed(root.path(), "ggml-small.bin").unwrap(),
@@ -267,9 +280,19 @@ fn on_demand_download_after_ref_moves_keeps_earlier_sizes() {
     assert_eq!(std::fs::read_to_string(repo.join("refs/main")).unwrap(), b);
     assert_eq!(installed(root.path(), tiny.0).unwrap(), tiny.1);
     assert_eq!(installed(root.path(), base.0).unwrap(), base.1);
-    assert_eq!(installed(root.path(), small.0), None);
     let carried = repo.join("snapshots").join(&b).join(small.0);
-    assert!(carried.symlink_metadata().is_err(), "no dangling link");
+    #[cfg(unix)]
+    {
+        assert_eq!(installed(root.path(), small.0), None);
+        assert!(carried.symlink_metadata().is_err(), "no dangling link");
+    }
+    // Hard-linked or copied snapshot entries remain valid after the blobs
+    // path is removed (see deleted_blob_is_not_resurrected).
+    #[cfg(not(unix))]
+    {
+        assert_eq!(installed(root.path(), small.0).unwrap(), small.1);
+        assert!(carried.is_file());
+    }
     // Both installed sizes open again with no request: the endpoint is unreachable.
     let offline = on_demand_api(root.path(), "http://127.0.0.1:0");
     for (name, bytes) in [tiny, base] {
@@ -287,7 +310,10 @@ fn on_demand_download_after_ref_moves_keeps_earlier_sizes() {
     for (name, bytes) in [tiny, base, medium] {
         assert_eq!(installed(root.path(), name).unwrap(), bytes);
     }
+    #[cfg(unix)]
     assert_eq!(installed(root.path(), small.0), None);
+    #[cfg(not(unix))]
+    assert_eq!(installed(root.path(), small.0).unwrap(), small.1);
 }
 
 #[test]
