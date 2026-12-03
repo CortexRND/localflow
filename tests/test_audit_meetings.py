@@ -733,8 +733,9 @@ def test_stop_blocked_in_capture_has_the_transcript_on_disk(real):
             target=lambda: result.update(stop=client.post("/meeting/stop")), daemon=True)
         try:
             stopper.start()
-            assert wait_for(lambda: EARLY_LOG in _recovery_texts(real.vault)), \
-                "nothing on disk while stop() is blocked"
+            assert wait_for(
+                lambda: "early words" in _recovery_texts(real.vault).get(EARLY_LOG, "")), \
+                "no transcript on disk while stop() is blocked"
             assert stopper.is_alive()  # still blocked in stop()
             files = _recovery_texts(real.vault)
             assert sorted(files) == [EARLY_LOG, EARLY_NOTE]
@@ -764,8 +765,9 @@ def test_shutdown_blocked_in_capture_has_the_transcript_on_disk(real):
         hook = threading.Thread(target=server._checkpoint_active_meeting, daemon=True)
         try:
             hook.start()
-            assert wait_for(lambda: EARLY_LOG in _recovery_texts(real.vault)), \
-                "nothing on disk while the shutdown hook is blocked"
+            assert wait_for(
+                lambda: "early words" in _recovery_texts(real.vault).get(EARLY_LOG, "")), \
+                "no transcript on disk while the shutdown hook is blocked"
             assert hook.is_alive()  # still blocked in stop()
             files = _recovery_texts(real.vault)
             assert sorted(files) == [EARLY_LOG, EARLY_NOTE]
