@@ -79,6 +79,40 @@ def _validate_text(text: str) -> str:
     return text  # verbatim: newlines and indentation matter in prompts
 
 
+def _readable(raw: bytes) -> bool:
+    """True when `HotPhraseStore._read` gets a list from these bytes (or they are blank)."""
+    try:
+        text = raw.decode("utf-8-sig")
+        return not text.strip() or isinstance(json.loads(text), list)
+    except (ValueError, RecursionError):
+        return False
+
+
+def _unreadable_backup(path: Path) -> Path:
+    name = f"{path.name}.unreadable-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
+    backup = path.with_name(name)
+    counter = 2
+    while backup.exists():
+        backup = path.with_name(f"{name}-{counter}")
+        counter += 1
+    return backup
+
+
+def _preserve_unreadable(path: Path) -> None:
+    """Before `path` is replaced, move it aside if it is not a JSON list, so a
+    corrupt or hand-broken file is kept instead of overwritten. A file that
+    exists but cannot be read raises, which aborts the write."""
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        return
+    if _readable(raw):
+        return
+    backup = _unreadable_backup(path)
+    os.replace(path, backup)
+    log.warning("hot phrases unreadable; moved %s to %s before writing", path, backup)
+
+
 class HotPhraseStore:
     """A JSON list of hot-phrase entries shared across processes.
 
@@ -124,7 +158,7 @@ class HotPhraseStore:
 
     def _read(self) -> list[dict]:
         try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
+            data = json.loads(self.path.read_text(encoding="utf-8-sig"))
         except FileNotFoundError:
             return []
         except Exception:
@@ -138,7 +172,11 @@ class HotPhraseStore:
         # os.replace it and the loser dies on a missing file.
         tmp = self.path.with_suffix(f"{self.path.suffix}.{os.getpid()}.tmp")
         tmp.write_text(json.dumps(entries, indent=2), encoding="utf-8")
-        os.replace(tmp, self.path)
+        try:
+            _preserve_unreadable(self.path)
+            os.replace(tmp, self.path)
+        finally:
+            tmp.unlink(missing_ok=True)
 
     @staticmethod
     def _check_conflict(entries: list[dict], normalized: str, exclude_id: str | None) -> None:

@@ -717,6 +717,45 @@ impl HistoryStore {
         }
     }
 
+    /// Delete row `entry_id` only while its timestamp is still `ts` (the
+    /// exact value read with the row), in one IMMEDIATE transaction. Row ids
+    /// are reused after a clear or a delete of the newest row, so a stale id
+    /// alone would delete a newer dictation and its clip. The clip is removed
+    /// only when that row was deleted. Returns `false` when nothing matched
+    /// (or history is disabled).
+    pub fn delete_exact(&self, entry_id: i64, ts: f64) -> Result<bool> {
+        if !self.enabled {
+            return Ok(false);
+        }
+        let audio = {
+            let _held = self.guard();
+            self.with_write_connection(|c| {
+                let row: Option<Option<String>> = c
+                    .query_row(
+                        "SELECT audio_path FROM dictations WHERE id = ?1 AND ts = ?2",
+                        params![entry_id, ts],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if row.is_none() {
+                    return Ok(None);
+                }
+                let deleted = c.execute(
+                    "DELETE FROM dictations WHERE id = ?1 AND ts = ?2",
+                    params![entry_id, ts],
+                )?;
+                Ok(row.filter(|_| deleted == 1))
+            })?
+        };
+        match audio {
+            None => Ok(false),
+            Some(path) => {
+                self.remove_clip(path.as_deref().map(Path::new));
+                Ok(true)
+            }
+        }
+    }
+
     /// Delete every row and every clip (including orphan `*.wav` files in
     /// the clips directory); returns the number of rows removed.
     pub fn clear(&self) -> Result<i64> {
@@ -1446,6 +1485,36 @@ mod tests {
             .unwrap()
             .is_none());
         assert_eq!(s.get(reused).unwrap().unwrap(), before);
+    }
+
+    #[test]
+    fn exact_delete_never_touches_a_reused_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = store(&dir);
+        // A row still shown by a window that has not reloaded since.
+        let original = failed_clip_row(&s);
+        // Elsewhere the newest row is deleted, then a new dictation with a
+        // real clip takes the same id (no AUTOINCREMENT).
+        assert!(s.delete(original.id).unwrap());
+        let clip = s.write_clip(&[0.25; 160], 16000).unwrap();
+        let mut reuse = entry("dictate", "failed", "");
+        reuse.audio_path = Some(clip.to_string_lossy().into_owned());
+        reuse.ts = Some(original.ts + 5.0);
+        let id = s.add(&reuse).unwrap().unwrap();
+        assert_eq!(id, original.id, "SQLite reuses the id");
+        let reused = s.get(id).unwrap().unwrap();
+        // The stale (id, ts) deletes nothing: the newer row and its clip stay.
+        assert!(!s.delete_exact(original.id, original.ts).unwrap());
+        assert_eq!(s.get(id).unwrap().as_ref(), Some(&reused));
+        assert!(clip.exists(), "the newer dictation keeps its clip");
+        let disabled = HistoryStore::open(Some(s.path.clone()), None, false).unwrap();
+        assert!(!disabled.delete_exact(reused.id, reused.ts).unwrap());
+        assert_eq!(s.get(id).unwrap().as_ref(), Some(&reused));
+        // The row as loaded now is deleted with its clip, exactly once.
+        assert!(s.delete_exact(reused.id, reused.ts).unwrap());
+        assert!(s.get(id).unwrap().is_none());
+        assert!(!clip.exists(), "its clip goes with it");
+        assert!(!s.delete_exact(reused.id, reused.ts).unwrap());
     }
 
     #[test]

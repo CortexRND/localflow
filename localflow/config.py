@@ -1,5 +1,6 @@
 import json
 import logging
+import math
 import os
 import re
 import sys
@@ -326,6 +327,12 @@ def _config_from_v2(data: dict) -> Config:
 def _toml_value(value: object) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
+    # TOML spells these inf/-inf/nan; json.dumps would write Infinity/NaN,
+    # which no TOML parser (tomllib or lf-rs) loads back.
+    if isinstance(value, float) and not math.isfinite(value):
+        if math.isnan(value):
+            return "nan"
+        return "inf" if value > 0 else "-inf"
     if isinstance(value, (str, int, float)):
         return json.dumps(value, ensure_ascii=False)
     if isinstance(value, list):

@@ -323,6 +323,11 @@ impl NativeModel {
                 .min(total);
             progress(done, total);
         }
+        if files.is_some() {
+            // Files installed at the revision `refs/main` still names (another
+            // whisper.cpp size, say) must stay resolvable once it moves here.
+            carry_forward_previous_snapshot(&repo, &metadata.sha)?;
+        }
         if files.is_none() {
             transfer::checkpoint().await;
         }
@@ -332,6 +337,18 @@ impl NativeModel {
             .create_ref(&metadata.sha)
             .map_err(|e| e.to_string())?;
         Ok(())
+    }
+}
+
+/// Before `refs/main` moves to `new_sha`, link the files of the snapshot it
+/// names into the new snapshot (see `downloads::carry_forward_snapshot`). A
+/// missing or malformed ref is a no-op; a link that cannot be created fails
+/// the download before the ref moves.
+fn carry_forward_previous_snapshot(repo: &Path, new_sha: &str) -> Result<(), String> {
+    match crate::downloads::main_commit(repo).map_err(|e| e.to_string())? {
+        Some(previous) => crate::downloads::carry_forward_snapshot(repo, &previous, new_sha)
+            .map_err(|e| e.to_string()),
+        None => Ok(()),
     }
 }
 

@@ -679,7 +679,8 @@ Outside the shipped macOS `lf-hub` app this is not a full application port:
   `history retry`, …);
 * `status` without a server cannot read the autostart state (the platform
   layer is not ported) and reports it as unknown;
-* `config set` refuses non-finite floats and integers outside the 64-bit
+* `config set` writes non-finite floats as the bare TOML tokens `inf`,
+  `-inf` and `nan`, as Python does, but refuses integers outside the 64-bit
   range (Python would write a config TOML cannot read back), and accepts
   only ASCII digits;
 * `history` tables are plain text, not Rich tables;

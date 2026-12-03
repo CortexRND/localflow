@@ -111,10 +111,10 @@ def _held(name: str) -> bool:
 def _log_file():
     """app.log, opened for append: children (server, menu bar, dictation)
     inherit it as stdout/stderr, so an in-place trim (logfiles) keeps them
-    writing at the new end."""
+    writing at the new end. Created 0600: the server's output lands here."""
     log_dir = Path.home() / ".localflow"
     log_dir.mkdir(parents=True, exist_ok=True)
-    return open(log_dir / "app.log", "ab")
+    return open(log_dir / "app.log", "ab", opener=lambda p, f: os.open(p, f, 0o600))
 
 
 def _trim_logs() -> None:

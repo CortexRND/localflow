@@ -47,6 +47,7 @@ from localflow.speech_retry import RetryRequests
 from localflow.status import write_last_text, write_state
 from localflow.stt import Transcriber
 from localflow.symbols import apply_spoken_symbols
+from localflow.system_audio import resample
 from localflow.transform import Transformer, command_prompt, transform_prompt
 
 log = logging.getLogger("localflow.app")
@@ -697,6 +698,12 @@ def _process_job(
 
     hot_command = False
     try:
+        # The recorder captures at `sample_rate`; every STT engine expects 16 kHz.
+        stt_audio = (
+            resample(item.audio, config.sample_rate, 16000)
+            if item.audio is not None and config.sample_rate and config.sample_rate != 16000
+            else item.audio
+        )
         if item.kind == "dictate":
             captured = []
             hits: list = []
@@ -707,7 +714,7 @@ def _process_job(
                 if seam is not None:
                     intercept = _hot_command_intercept(seam, config, dictionary_store, hits)
             text = _process_clip(
-                item.audio,
+                stt_audio,
                 config,
                 transcriber,
                 cleaner,
@@ -747,7 +754,7 @@ def _process_job(
             if item.kind == "command":
                 stt_started = time.monotonic()
                 try:
-                    raw_text = transcriber.transcribe(item.audio, prompt=None)
+                    raw_text = transcriber.transcribe(stt_audio, prompt=None)
                 finally:
                     timings["stt_ms"] = (time.monotonic() - stt_started) * 1000
                 if not raw_text.strip():

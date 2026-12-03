@@ -3128,3 +3128,89 @@ async fn an_unavailable_embedder_never_stages_enrollment_audio() {
     assert!(!f.dir.path().join("speakers").exists());
     assert_eq!(f.capture.diarizer_calls.load(Ordering::SeqCst), 1);
 }
+
+/// The backend drives its watcher by the quiet-until-idle rule: a failed
+/// start resumes it normally (the busy mic is detected again), while a
+/// meeting the user stops resumes it quietly, so a call that still holds the
+/// mic is not detected (and auto-started) again until the mic has been idle.
+#[tokio::test]
+async fn stop_resumes_the_watcher_quietly_and_a_failed_start_does_not() {
+    use lf_meetings::{MeetingWatcher, MicUsageProbe};
+    struct Probe(Arc<AtomicBool>, mpsc::Sender<()>);
+    impl MicUsageProbe for Probe {
+        fn mic_in_use(&self) -> Result<bool> {
+            let _ = self.1.send(());
+            Ok(self.0.load(Ordering::SeqCst))
+        }
+    }
+    let mut f = Fixture::new();
+    let busy = Arc::new(AtomicBool::new(true));
+    let (sample_tx, samples) = mpsc::channel();
+    let (detect_tx, detections) = mpsc::channel();
+    let probe_busy = busy.clone();
+    let watcher = Arc::new(
+        MeetingWatcher::new(
+            Duration::ZERO,
+            Duration::from_millis(5),
+            Some(Arc::new(move |_: &str| {
+                let _ = detect_tx.send(());
+                Ok(())
+            })),
+        )
+        .unwrap()
+        .with_probe_factory(Arc::new(move || {
+            Ok(Box::new(Probe(probe_busy.clone(), sample_tx.clone())) as Box<dyn MicUsageProbe>)
+        }))
+        .with_platform_detector(Arc::new(|| "Zoom".into())),
+    );
+    f.backend = Arc::new(
+        MeetingsBackend::new()
+            .unwrap()
+            .with_capture(f.capture.clone())
+            .with_providers(Arc::new(Providers(f.models.clone())))
+            .with_queue(PromptQueue::new(f.dir.path().join("queue.json")))
+            .with_history_path(f.dir.path().join("history.sqlite"))
+            .with_speaker_data(Arc::new(SpeakerData::with_roots(
+                f.dir.path().join("meetings"),
+                f.dir.path().join("speakers"),
+            )))
+            .with_model_cache(f.dir.path().join("hf-hub"))
+            .with_watcher(watcher.clone()),
+    );
+    let wait = Duration::from_secs(3);
+    watcher.start();
+    detections.recv_timeout(wait).unwrap();
+    // A start that cannot open the mic resumes normally: detected again.
+    f.capture.fail.store(true, Ordering::SeqCst);
+    let failed = request(f.app(), "POST", "/meeting/start", Some(json!({}))).await;
+    assert_eq!(failed.0, 500, "{}", failed.1);
+    detections.recv_timeout(wait).unwrap();
+    // A stopped meeting resumes quietly: the watcher samples the busy mic
+    // again but detects nothing.
+    f.capture.fail.store(false, Ordering::SeqCst);
+    let started = request(f.app(), "POST", "/meeting/start", Some(json!({}))).await;
+    assert_eq!(started.0, 200, "{}", started.1);
+    let stopped = request(f.app(), "POST", "/meeting/stop", None).await;
+    assert_eq!(stopped.0, 200, "{}", stopped.1);
+    // Count only observations made after the stop: drop the samples queued
+    // before it. Each later sample was sent after the stop, and the watcher
+    // observes a sample (and runs any detection callback) before it probes
+    // again, so receiving one proves the previous post-stop observation done.
+    while samples.try_recv().is_ok() {}
+    for _ in 0..20 {
+        samples.recv_timeout(wait).unwrap();
+    }
+    assert!(detections.try_recv().is_err());
+    let status = request(f.app(), "GET", "/meeting/status", None).await.1;
+    assert_eq!(status["mic_busy"], true);
+    assert_eq!(status["detected"], false);
+    // After one idle observation (the probe sends its sample before it reads
+    // `busy`, so the second sample proves it), busy input is detected again.
+    busy.store(false, Ordering::SeqCst);
+    while samples.try_recv().is_ok() {}
+    samples.recv_timeout(wait).unwrap();
+    samples.recv_timeout(wait).unwrap();
+    busy.store(true, Ordering::SeqCst);
+    detections.recv_timeout(wait).unwrap();
+    watcher.stop();
+}

@@ -724,8 +724,12 @@ elif [[ "$OS" == "Darwin" ]]; then
         bash scripts/macos_launchagent.sh restore-python "$REPO/.venv/bin/localflow"
     fi
     app="$HOME/Applications/LocalFlow.app"
-    if [[ -f "$app/Contents/Info.plist" ]] \
-        && [[ "$(plutil -extract LocalFlowRuntime raw -o - "$app/Contents/Info.plist" 2>/dev/null || true)" == rust ]]; then
+    # Switching back to Python replaces a native app. This install's Python
+    # decides, by the rule `lf setup install-app` refuses on
+    # (localflow.appbundle.is_native_app); a failed probe prints nothing, so
+    # nothing is deleted.
+    native_probe='import sys; from localflow.appbundle import is_native_app; print("native" if is_native_app(sys.argv[1]) else "python")'
+    if [[ "$(.venv/bin/python -c "$native_probe" "$app" 2>/dev/null || true)" == native ]]; then
         rm -rf "$app"
     fi
     .venv/bin/lf setup install-app

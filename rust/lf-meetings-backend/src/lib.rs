@@ -460,7 +460,9 @@ impl MeetingsBackend {
         });
         let finished = session.stop();
         if let Some(watcher) = &self.watcher {
-            watcher.resume();
+            // The call may still hold the mic: stay quiet until it goes idle
+            // rather than detecting it again and starting another recording.
+            watcher.resume_quiet();
         }
         let mut finished = finished.map_err(|_| internal())?;
         let checkpointed = if let Some(saved) = self.checkpoint(

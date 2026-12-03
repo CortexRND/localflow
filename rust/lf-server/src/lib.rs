@@ -463,6 +463,23 @@ async fn handle(State(state): State<Arc<ServerState>>, request: Request) -> Resp
     }
 }
 
+/// Python `_LOCAL_ONLY_AGENT_KEYS`: these decide what binary an agent runs,
+/// where it runs, and who may launch one.
+const LOCAL_ONLY_AGENT_KEYS: [&str; 3] = ["claude_bin", "repos", "allow_remote"];
+
+/// Python `_changes_local_only_agent_keys`: the update gives one of those
+/// `agents` keys a value other than the current one.
+fn changes_local_only_agent_keys(update: &Value, current: &Config) -> bool {
+    let Some(values) = update.get("agents").and_then(Value::as_object) else {
+        return false;
+    };
+    LOCAL_ONLY_AGENT_KEYS.iter().any(|key| {
+        values
+            .get(*key)
+            .is_some_and(|value| Some(value) != current.field(&format!("agent_{key}")))
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn dispatch(
     state: &ServerState,
@@ -522,6 +539,13 @@ fn dispatch(
         } else {
             config.clone()
         };
+        if !local && changes_local_only_agent_keys(&update, &base) {
+            return error(
+                403,
+                "agents.claude_bin, agents.repos and agents.allow_remote can only be changed on \
+                 this computer",
+            );
+        }
         let updated = match config::apply_config_update(&base, &update) {
             Ok(updated) => updated,
             Err(err) => return error(400, err.to_string()),
@@ -611,6 +635,24 @@ fn dispatch(
             let name = p.trim_start_matches("/api/secrets/");
             if !providers::secret_names().iter().any(|n| n == name) {
                 return error(404, "unknown secret");
+            }
+            // Agent keys are local-only unless remote agents are allowed (Python's
+            // rule here and on /api/agents/providers/{id}/secret).
+            if name.starts_with("agent_") && !local {
+                // Without a config reader the saved file decides, as for
+                // PUT /api/config: it may have changed since startup.
+                let saved = if state.reload_before_put && state.config_reader.is_none() {
+                    match config::reload_config(&config) {
+                        Ok(saved) => Some(saved),
+                        Err(_) => return error(503, "could not load config"),
+                    }
+                } else {
+                    None
+                };
+                let live = saved.as_ref().unwrap_or(&config);
+                if live.field("agent_allow_remote") != Some(&Value::Bool(true)) {
+                    return error(403, "agent keys can only be changed on this computer");
+                }
             }
             let value = body.get("value").cloned().unwrap_or(json!(""));
             let Some(value) = value.as_str() else {

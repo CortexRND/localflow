@@ -1,5 +1,6 @@
 """Install a minimal .app bundle that launches a LocalFlow module."""
 
+import os
 import plistlib
 import shlex
 import shutil
@@ -11,11 +12,22 @@ import zlib
 from importlib import metadata
 from pathlib import Path
 
+try:
+    from click import ClickException as _ClickException
+except ImportError:  # scripts/build_mac_installer.sh loads this file with a bare python3
+    _ClickException = RuntimeError
+
 APP_NAME = "LocalFlow Hot Phrases.app"
 MAIN_APP_NAME = "LocalFlow.app"
 MAIN_BUNDLE_ID = "com.cortexrnd.localflow.app"
 MAIN_MODULE = "localflow.main_app"
 BUNDLE_ID = "com.cortexrnd.localflow.hotphrases"
+
+# lf-rs's refusal (rust/lf/src/native.rs), naming this command.
+NATIVE_APP = (
+    "~/Applications/LocalFlow.app is the native LocalFlow app; lf will not replace it. "
+    "To switch back to Python run: LOCALFLOW_RUNTIME=python ./install.sh"
+)
 
 _PLIST = {
     "CFBundleName": "LocalFlow Hot Phrases",
@@ -26,6 +38,34 @@ _PLIST = {
     "CFBundleShortVersionString": "0.2.4",
     "NSHighResolutionCapable": True,
 }
+
+
+class NativeInstallError(_ClickException):
+    """A native LocalFlow.app is in the way: click prints ``Error: <message>``
+    and exits 1, as lf-rs does."""
+
+
+def is_native_app(app: Path) -> bool:
+    """Whether ``app`` is the native (Rust) LocalFlow.app, by lf-rs's rule.
+
+    Its Info.plist has ``LocalFlowRuntime`` = ``rust``; otherwise its
+    ``CFBundleExecutable`` is ``lf-hub``; only without a str
+    ``CFBundleExecutable`` does a ``Contents/MacOS/lf-hub`` entry decide, so a
+    Python bundle written over a native one (lf-hub left behind) is not native.
+    """
+    contents = Path(app) / "Contents"
+    try:
+        info = plistlib.loads((contents / "Info.plist").read_bytes())
+    except Exception:  # noqa: BLE001 - an unreadable Info.plist counts as empty, as in lf-rs
+        info = {}
+    if not isinstance(info, dict):
+        info = {}
+    if info.get("LocalFlowRuntime") == "rust":
+        return True
+    executable = info.get("CFBundleExecutable")
+    if isinstance(executable, str):
+        return executable == "lf-hub"
+    return os.path.lexists(contents / "MacOS" / "lf-hub")
 
 
 def _version() -> str:
@@ -110,7 +150,15 @@ def install_app(
     icon: bool = False,
     full_plist: bool = False,
 ) -> Path:
-    """Write (idempotently) the .app bundle into dest_dir; return its path."""
+    """Write (idempotently) the .app bundle into dest_dir; return its path.
+
+    Like lf-rs, refuses (before writing anything) the LocalFlow.app and Setup
+    bundles of `setup install-app` when dest_dir holds a native LocalFlow.app.
+    """
+    if name in ("LocalFlow Setup.app", MAIN_APP_NAME) and is_native_app(
+        Path(dest_dir) / MAIN_APP_NAME
+    ):
+        raise NativeInstallError(NATIVE_APP)
     display_name = name.removesuffix(".app")
     bundle = Path(dest_dir) / name
     contents = bundle / "Contents"

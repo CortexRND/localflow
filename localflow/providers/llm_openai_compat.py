@@ -1,3 +1,5 @@
+from collections.abc import Callable
+
 import requests
 
 from localflow.providers.base import Health, ModelInfo, ProviderError
@@ -6,6 +8,10 @@ from localflow.providers.base import Health, ModelInfo, ProviderError
 class OpenAICompatLLM:
     id = "openai-compatible"
     offline = False
+    # Set by the factory: the key is then read again for every request, so a
+    # removed or revoked key stops being sent at once. `api_key` stays the value
+    # read at construction; without a source it is what is sent.
+    api_key_source: Callable[[], str] | None = None
 
     def __init__(
         self,
@@ -21,12 +27,15 @@ class OpenAICompatLLM:
         self.timeout = timeout
         self.temperature = temperature
 
+    def _current_key(self) -> str:
+        source = self.api_key_source
+        if source is not None:
+            return source() or ""
+        return self.api_key or ""
+
     def complete(
         self, system: str, user: str, *, max_tokens: int | None = None
     ) -> str:
-        headers = {"Content-Type": "application/json"}
-        if self.api_key:
-            headers["Authorization"] = f"Bearer {self.api_key}"
         body = {
             "model": self.model,
             "messages": [
@@ -39,6 +48,10 @@ class OpenAICompatLLM:
         if self.temperature is not None:
             body["temperature"] = self.temperature
         try:
+            headers = {"Content-Type": "application/json"}
+            key = self._current_key()
+            if key:
+                headers["Authorization"] = f"Bearer {key}"
             response = requests.post(
                 f"{self.base_url}/chat/completions",
                 headers=headers,
@@ -56,10 +69,11 @@ class OpenAICompatLLM:
             raise ProviderError(f"OpenAI-compatible completion failed: {exc}") from exc
 
     def list_models(self) -> list[ModelInfo]:
-        headers = {}
-        if self.api_key:
-            headers["Authorization"] = f"Bearer {self.api_key}"
         try:
+            headers = {}
+            key = self._current_key()
+            if key:
+                headers["Authorization"] = f"Bearer {key}"
             response = requests.get(
                 f"{self.base_url}/models",
                 headers=headers,

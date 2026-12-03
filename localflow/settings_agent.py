@@ -867,6 +867,10 @@ def _shortcut_identity(value: object, platform: str) -> tuple | None:
             name = name[1:-1]
         if platform == "darwin":
             name = _DARWIN_KEY_ALIASES.get(name, name)
+        elif platform == "win32" and name == "alt_gr":
+            # pynput on Windows reports Right Alt as alt_gr, and KeyboardHub
+            # treats it as alt_r (hotkey._physical): one hold key there too.
+            name = "alt_r"
         return ("hold", name)
     parts = set()
     for part in value.split("+"):

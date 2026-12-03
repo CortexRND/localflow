@@ -318,6 +318,12 @@ pub fn delete(root: &DataRoot, id: i64) -> Result<bool> {
     open_history(root)?.delete(id)
 }
 
+/// Delete the row loaded as `(id, ts)`; `false` (nothing deleted) when that
+/// row is gone or its id now belongs to a newer dictation.
+pub fn delete_exact(root: &DataRoot, id: i64, ts: f64) -> Result<bool> {
+    open_history(root)?.delete_exact(id, ts)
+}
+
 pub fn clear(root: &DataRoot) -> Result<i64> {
     open_history(root)?.clear()
 }
@@ -380,6 +386,29 @@ mod tests {
         assert_eq!(load(&root, 2, "", 0, false).unwrap().entries.len(), 2);
         assert_eq!(clear(&root).unwrap(), 2);
         assert!(load(&root, 3, "", 0, false).unwrap().entries.is_empty());
+    }
+
+    /// A row deleted elsewhere whose id a newer dictation then took: its
+    /// loaded `(id, ts)` deletes nothing.
+    #[test]
+    fn a_stale_row_never_deletes_the_dictation_that_reused_its_id() {
+        let (_d, root) = seeded(3);
+        let stale = load(&root, 1, "", 0, false).unwrap().entries[0].clone();
+        assert!(delete(&root, stale.id).unwrap());
+        let mut newer = NewEntry::new("dictate");
+        newer.final_text = "Newer dictation.".into();
+        newer.ts = Some(stale.ts + 60.0);
+        let reused = open_history(&root).unwrap().add(&newer).unwrap();
+        assert_eq!(reused, Some(stale.id), "SQLite reuses the id");
+        assert!(!delete_exact(&root, stale.id, stale.ts).unwrap());
+        let rows = load(&root, 2, "", 0, false).unwrap().entries;
+        assert_eq!(rows.len(), 3, "nothing was deleted");
+        assert_eq!(
+            (rows[0].id, rows[0].final_text.as_str()),
+            (stale.id, "Newer dictation.")
+        );
+        assert!(delete_exact(&root, rows[0].id, rows[0].ts).unwrap());
+        assert_eq!(load(&root, 3, "", 0, false).unwrap().entries.len(), 2);
     }
 
     fn ids(rows: &[HistoryEntry]) -> Vec<i64> {

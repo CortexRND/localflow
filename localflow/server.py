@@ -1,9 +1,12 @@
+import errno
 import hmac
 import html
 import json
 import logging
+import os
 import re
 import secrets
+import socket
 import subprocess
 import sys
 import threading
@@ -12,7 +15,7 @@ from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote_plus, urlparse
 
 import numpy as np
 from fastapi import FastAPI, HTTPException, Request, UploadFile
@@ -143,7 +146,9 @@ def _agents_config() -> Config:
 setup_logging(SERVER_LOG_PATH)  # not localflow.log: dictation rotates that one
 log = logging.getLogger("localflow.server")
 _config = load_config()
-_api_token = load_or_create()
+# In memory only: importing never writes the token file. The startup hook issues
+# the real one, and main() runs that hook only once the port is bound.
+_api_token = secrets.token_urlsafe(32)
 _commands = discover_commands(_config.command_names, _config.skills_dirs)
 _transcriber: Transcriber | None = None
 _cleaner: Cleaner | None = None
@@ -236,6 +241,45 @@ def _record_perf(config: Config, kind: str, ok: bool, started: float, *, llm: bo
         total_ms=elapsed,
         llm=perf_ledger.llm_labels(config) if llm else None,
     )
+
+
+# Registered before the other shutdown hooks, so it runs first.
+@app.on_event("shutdown")
+def _checkpoint_active_meeting() -> None:
+    """Stop a meeting still running at shutdown and save its transcript as a
+    recovery note, with no summary, title, prompts or any other LLM call.
+    "stopping" is a /meeting/stop in flight, which saves its own; "starting"
+    has no session yet. Never raises."""
+    global _session, _session_state
+    try:
+        _watcher.stop()  # nothing detects or auto-starts a meeting from here on
+    except Exception:
+        log.warning("stopping the meeting watcher failed", exc_info=True)
+    with _session_lock:
+        if _session_state != "running" or _session is None:
+            return
+        session, meta = _session, dict(_session_meta)
+        _session = None
+        _session_state = "stopping"
+    log.info("a meeting is still running at shutdown; saving its transcript")
+    try:  # outside the lock
+        # The transcript so far first: stopping waits for the last chunk's
+        # transcription, which can block or fail; this note stays if it does.
+        recovery = _checkpoint_meeting(session, meta)
+        try:
+            segments = session.stop()
+        except Exception:
+            log.exception("stopping the meeting failed; its recovery note keeps "
+                          "what was transcribed before")
+        else:
+            _replace_recovery(recovery, _checkpoint_meeting(
+                session, meta, segments, session.elapsed_seconds()))
+    except Exception:
+        log.exception("saving the meeting at shutdown failed")
+    finally:
+        _close_diarization(session)  # never raises
+        with _session_lock:
+            _session_state = "idle"
 
 
 @app.on_event("shutdown")
@@ -1360,6 +1404,88 @@ def _write_prompt_files(prompts_md: str, title: str, started_at: datetime) -> di
     return {"prompts": len(paths), "prompts_dir": str(prompts_dir)}
 
 
+def _recovery_root() -> Path:
+    """Where a recovery note goes when the vault cannot take it: outside the
+    vault, and apart from the speaker sidecars in ~/.localflow/meetings.
+    Resolved at every call (a seam for tests); creates nothing."""
+    return Path.home() / ".localflow" / "meeting-recovery"
+
+
+def _checkpoint_meeting(session, meta: dict, segments=None,
+                        duration_seconds: float | None = None):
+    """Save the meeting's transcript and the user's notes as a "<title> (recovery)"
+    note, in the vault or else under _recovery_root(). Without `segments` and
+    `duration_seconds` it saves what the session holds now: the note written
+    before capture stops, as stopping can block or fail. After the stop it is
+    written again with the whole transcript, before diarization and every LLM
+    step (_replace_recovery); the final note replaces it (_remove_recovery).
+    Returns the SavedNote, or None when nothing could be saved. Never raises."""
+    global _last_saved
+    try:
+        started_at = getattr(session, "started_at", None)
+        if started_at is None:
+            log.warning("meeting recovery note skipped: the session has no start time")
+            return None
+        if segments is None:  # capture still runs: a copy of what is transcribed so far
+            segments = list(getattr(session, "segments", None) or [])
+        if duration_seconds is None:
+            duration_seconds = session.elapsed_seconds()
+        user_notes = meta.get("user_notes", "")
+        note = {
+            "title": f"{meta.get('title') or 'Meeting'} (recovery)",
+            "category": meta.get("category") or "Other",
+            "started_at": started_at,
+            "duration_seconds": duration_seconds,
+            "notes_md": user_notes,
+            "segments": segments,
+            "user_notes": user_notes,
+            "template": str(meta.get("template") or ""),
+            "generated_title": False,
+        }
+        try:
+            saved = _writer.write(**note)
+        except Exception:
+            log.warning("could not save the meeting recovery note in the vault; "
+                        "saving it outside the vault", exc_info=True)
+            root = _recovery_root()
+            root.mkdir(parents=True, exist_ok=True)
+            try:
+                root.chmod(0o700)  # a transcript outside the vault: owner only
+            except OSError as exc:
+                log.warning("could not make the meeting recovery folder private: %s", exc)
+            # Fixed folders, never the configured ones: an absolute or ".." folder
+            # would put the transcript outside this private root.
+            saved = ObsidianWriter(str(root), "notes", "transcripts").write(**note)
+        with _session_lock:
+            _last_saved = {"title": saved.title, "notes_path": str(saved.notes_path),
+                           "log_path": str(saved.log_path), "recovery": True}
+        return saved
+    except Exception:
+        log.exception("could not save the meeting recovery note")
+        return None
+
+
+def _remove_recovery(saved) -> None:
+    """Delete a recovery note once a newer one or the final note is saved.
+    Best effort."""
+    if saved is None:
+        return
+    for path in (saved.notes_path, saved.log_path):
+        try:
+            Path(path).unlink()
+        except OSError as exc:
+            log.warning("could not remove completed meeting recovery: %s", exc)
+
+
+def _replace_recovery(previous, current):
+    """The newer recovery note, once written, replaces the older one; when it
+    could not be written (None) the older one stays. Returns the one kept."""
+    if current is None:
+        return previous
+    _remove_recovery(previous)
+    return current
+
+
 @app.post("/meeting/stop")
 async def meeting_stop() -> dict:
     global _session, _session_state
@@ -1375,12 +1501,27 @@ async def meeting_stop() -> dict:
 
     def _finish() -> dict:
         global _last_saved
+        # The transcript so far, on disk before capture stops: stopping waits for
+        # the last chunk's transcription, which can block or fail.
+        recovery = _checkpoint_meeting(session, meta)
         finalized = False
         try:
-            segments = session.stop()
-            if _config.sounds_enabled:
-                sounds.play("stop")
-            _watcher.resume()
+            try:
+                segments = session.stop()
+                # Fixed when capture stops: the steps below are not meeting time.
+                duration_seconds = session.elapsed_seconds()
+                if _config.sounds_enabled:
+                    sounds.play("stop")
+            finally:
+                # The call may still hold the mic: stay quiet until it goes idle
+                # rather than detecting it again and starting another recording.
+                # Also when stopping failed, which would leave detection paused.
+                _watcher.resume_quiet()
+            # The whole transcript, on disk before diarization and every LLM step:
+            # if one of them or the final write fails, it is still saved. It
+            # replaces the first note once written; otherwise that one stays.
+            recovery = _replace_recovery(
+                recovery, _checkpoint_meeting(session, meta, segments, duration_seconds))
             segments, diarization_status, speakers, private, epoch = _finalize_diarization(
                 session, segments)
             finalized = True
@@ -1432,7 +1573,7 @@ async def meeting_stop() -> dict:
             title=title,
             category=meta.get("category", "Other"),
             started_at=session.started_at,
-            duration_seconds=session.elapsed_seconds(),
+            duration_seconds=duration_seconds,
             notes_md=notes_md,
             segments=segments,
             user_notes=user_notes,
@@ -1442,6 +1583,7 @@ async def meeting_stop() -> dict:
         if getattr(saved, "meeting_id", None) and speakers:
             _write_speaker_sidecar(saved, session, segments, diarization_status, speakers,
                                    private, epoch)
+        _remove_recovery(recovery)  # the final note is saved
         payload = {
             "title": saved.title,
             "title_generated": title_from_model,
@@ -2081,17 +2223,91 @@ class _SpeakerPathFilter(logging.Filter):
         return True
 
 
+# The phone URL (/?token=...) and launch links (?launch=...) carry credentials in the
+# query string; the access log (stdout, so app.log for the app's server) keeps only
+# the parameter name.
+_SECRET_QUERY_NAMES = frozenset({"token", "launch"})
+
+
+class _QuerySecretFilter(logging.Filter):
+    """Redacts `token` and `launch` query values (any case or percent-encoding of
+    the name, `&` or `;` separated) in uvicorn access records; runs after
+    _SpeakerPathFilter and leaves every other request line unchanged."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if isinstance(args, tuple) and len(args) >= 3 and isinstance(args[2], str):
+            path, sep, query = args[2].partition("?")
+            if sep:
+                parts = re.split(r"([&;])", query)
+                for index, part in enumerate(parts):
+                    if index % 2 or "=" not in part:
+                        continue  # a separator, or a parameter without a value
+                    name = part.partition("=")[0]
+                    if unquote_plus(name).lower() in _SECRET_QUERY_NAMES:
+                        parts[index] = f"{name}=<redacted>"
+                rebuilt = f"{path}?{''.join(parts)}"
+                if rebuilt != args[2]:
+                    record.args = (*args[:2], rebuilt, *args[3:])
+        return True
+
+
 def _uvicorn_log_config() -> dict:
-    """uvicorn's default logging config plus the speaker-path redaction on access logs."""
+    """uvicorn's default logging config plus the speaker-path and query-secret
+    redaction on access logs, in that order."""
     import copy
 
     from uvicorn.config import LOGGING_CONFIG
     config = copy.deepcopy(LOGGING_CONFIG)
     config.setdefault("filters", {})["localflow_speaker_paths"] = {"()": _SpeakerPathFilter}
-    config["handlers"]["access"].setdefault("filters", []).append("localflow_speaker_paths")
-    config["loggers"]["uvicorn.access"].setdefault("filters", []).append(
-        "localflow_speaker_paths")
+    config["filters"]["localflow_query_secrets"] = {"()": _QuerySecretFilter}
+    config["handlers"]["access"].setdefault("filters", []).extend(
+        ["localflow_speaker_paths", "localflow_query_secrets"])
+    config["loggers"]["uvicorn.access"].setdefault("filters", []).extend(
+        ["localflow_speaker_paths", "localflow_query_secrets"])
     return config
+
+
+def _bind_listen_sockets(host: str, port: int, backlog: int) -> list[socket.socket]:
+    """Bind and listen on every address `host` resolves to, as asyncio's
+    create_server does, before uvicorn runs the startup hook (which issues a new
+    API token): a second server on a busy port then fails here and never replaces
+    the running server's token. SO_REUSEADDR on POSIX only (on Windows it would let
+    this process take a port another one holds); never SO_REUSEPORT. Raises
+    OSError when an address cannot be bound, leaving no socket open."""
+    infos = dict.fromkeys(socket.getaddrinfo(  # duplicates would bind twice
+        host or None, port, socket.AF_UNSPEC, socket.SOCK_STREAM, 0, socket.AI_PASSIVE))
+    reuse_address = os.name == "posix" and sys.platform != "cygwin"
+    sockets: list[socket.socket] = []
+    try:
+        for family, kind, proto, _canonname, address in infos:
+            try:
+                sock = socket.socket(family, kind, proto)
+            except OSError:
+                continue  # an address family this host cannot open
+            sockets.append(sock)
+            if reuse_address:
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            if family == socket.AF_INET6:
+                sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            try:
+                sock.bind(address)
+            except OSError as exc:
+                if exc.errno == errno.EADDRNOTAVAIL:  # the family is not enabled
+                    sockets.pop().close()
+                    continue
+                raise OSError(exc.errno, f"error while attempting to bind on address "
+                              f"{address!r}: {str(exc).lower()}") from None
+        if not sockets:
+            raise OSError("could not bind on any address out of "
+                          f"{[info[4] for info in infos]!r}")
+        for sock in sockets:
+            sock.listen(backlog)
+    except BaseException:
+        for sock in sockets:
+            sock.close()
+        raise
+    return sockets
 
 
 def main() -> None:
@@ -2100,11 +2316,32 @@ def main() -> None:
     global _serving_since
     _serving_since = time.monotonic()
     prepare_process_logs()
+    config = uvicorn.Config(app, host=_config.server_host, port=_config.server_port,
+                            log_config=_uvicorn_log_config())
+    errors = logging.getLogger("uvicorn.error")
+    try:
+        sockets = _bind_listen_sockets(config.host, config.port, config.backlog)
+    except OSError as exc:
+        errors.error("%s", exc)
+        sys.exit(3)  # uvicorn's STARTUP_FAILURE, as when uvicorn.run could not bind
+    for sock in sockets:  # what uvicorn logs itself when it binds
+        bound_host, bound_port = sock.getsockname()[:2]
+        shown = f"[{bound_host}]" if ":" in bound_host else bound_host
+        errors.info("Uvicorn running on http://%s:%d (Press CTRL+C to quit)",
+                    shown, bound_port)
     # Started here, not in the startup hook, so tests driving the app through
     # TestClient never watch the real config file.
     ConfigWatcher(_apply_live_config, on_tick=_release_stale_transcriber).start()
-    uvicorn.run(app, host=_config.server_host, port=_config.server_port,
-                log_config=_uvicorn_log_config())
+    server = uvicorn.Server(config)
+    try:
+        server.run(sockets=sockets)  # the startup hook runs now, port already held
+    except KeyboardInterrupt:
+        pass
+    finally:
+        for sock in sockets:
+            sock.close()
+    if not server.started:
+        sys.exit(3)
 
 
 if __name__ == "__main__":

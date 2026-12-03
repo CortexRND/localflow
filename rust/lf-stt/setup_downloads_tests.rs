@@ -7,6 +7,8 @@ use std::time::Duration;
 enum Reply {
     Body(u16, String),
     Stall(mpsc::Sender<bool>),
+    /// A complete HTTP response, written as it is.
+    Raw(String),
 }
 fn server(replies: Vec<Reply>) -> (String, std::thread::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -51,6 +53,9 @@ fn server(replies: Vec<Reply>) -> (String, std::thread::JoinHandle<()>) {
                     reader.get_mut().write_all(&[0; 1000]).unwrap();
                     let _ = closed.send(matches!(reader.read(&mut [0]), Ok(0)));
                 }
+                Reply::Raw(response) => {
+                    let _ = reader.get_mut().write_all(response.as_bytes());
+                }
             }
         }
     });
@@ -65,6 +70,289 @@ fn model() -> NativeModel {
 }
 fn metadata(bytes: &[u8]) -> String {
     serde_json::json!({"sha":"a".repeat(40),"siblings":[{"rfilename":"weights.bin","size":bytes.len(),"lfs":{"sha256":format!("{:x}",Sha256::digest(bytes))}}]}).to_string()
+}
+/// Download `files` (name, contents) of the whisper.cpp repo, published at
+/// revision `sha`, into the cache at `root`.
+fn install_at(root: &Path, sha: &str, files: &[(&str, &[u8])]) {
+    let siblings: Vec<_> = files
+        .iter()
+        .map(|(name, bytes)| {
+            serde_json::json!({"rfilename": name, "size": bytes.len(),
+                "lfs": {"sha256": format!("{:x}", Sha256::digest(bytes))}})
+        })
+        .collect();
+    let mut replies = vec![Reply::Body(
+        200,
+        serde_json::json!({"sha": sha, "siblings": siblings}).to_string(),
+    )];
+    for (_, bytes) in files {
+        replies.push(Reply::Body(200, String::from_utf8(bytes.to_vec()).unwrap()));
+    }
+    let (url, server) = server(replies);
+    let native = NativeModel {
+        repo: model_storage::WHISPER_CPP_REPO.into(),
+        files: files.iter().map(|(name, _)| name.to_string()).collect(),
+        format: "GGML",
+    };
+    native
+        .download(root, &url, &|_, _| {}, &AtomicBool::new(false))
+        .unwrap();
+    server.join().unwrap();
+}
+fn whisper_repo(root: &Path) -> std::path::PathBuf {
+    root.join(model_storage::repo_folder_name(
+        model_storage::WHISPER_CPP_REPO,
+    ))
+}
+/// An hf-hub client for the cache at `root`, as `downloads::model_file`
+/// builds one, but for `endpoint` and without a token.
+fn on_demand_api(root: &Path, endpoint: &str) -> hf_hub::api::sync::Api {
+    hf_hub::api::sync::ApiBuilder::from_cache(hf_hub::Cache::new(root.into()))
+        .with_endpoint(endpoint.into())
+        .with_token(None)
+        .with_progress(false)
+        .build()
+        .unwrap()
+}
+/// Open `name` of the whisper.cpp repo through the on-demand path (an engine
+/// loading a size that is not installed), from a server publishing it at
+/// revision `sha`: hf-hub downloads it and moves `refs/main` itself.
+fn fetch_at(root: &Path, sha: &str, name: &str, bytes: &[u8]) -> Vec<u8> {
+    let etag = format!("{:x}", Sha256::digest(bytes));
+    // hf-hub's metadata probe (`Range: bytes=0-0`), then the download.
+    let probe = format!(
+        "HTTP/1.1 206 Partial Content\r\nx-repo-commit: {sha}\r\netag: \"{etag}\"\r\n\
+         Content-Range: bytes 0-0/{}\r\nContent-Length: 1\r\nConnection: close\r\n\r\n{}",
+        bytes.len(),
+        char::from(bytes[0]),
+    );
+    let (url, server) = server(vec![
+        Reply::Raw(probe),
+        Reply::Body(200, String::from_utf8(bytes.to_vec()).unwrap()),
+    ]);
+    let path = crate::downloads::model_file_from(
+        &on_demand_api(root, &url),
+        root,
+        model_storage::WHISPER_CPP_REPO,
+        name,
+    )
+    .unwrap();
+    server.join().unwrap();
+    std::fs::read(path).unwrap()
+}
+/// The installed contents of a whisper.cpp file, as the app resolves it
+/// (`cached_model_file` and `inspect` must agree).
+fn installed(root: &Path, name: &str) -> Option<Vec<u8>> {
+    let native = NativeModel {
+        repo: model_storage::WHISPER_CPP_REPO.into(),
+        files: vec![name.into()],
+        format: "GGML",
+    };
+    let Some(path) =
+        crate::downloads::cached_model_file(root, model_storage::WHISPER_CPP_REPO, name)
+    else {
+        assert_eq!(native.inspect(root), Inspection::default(), "{name}");
+        return None;
+    };
+    let bytes = std::fs::read(path).unwrap();
+    assert_eq!(
+        native.inspect(root),
+        Inspection {
+            installed: true,
+            bytes: bytes.len() as u64
+        }
+    );
+    Some(bytes)
+}
+
+#[test]
+fn second_size_after_ref_moves_keeps_first_installed() {
+    let root = tempfile::tempdir().unwrap();
+    let (old, new) = ("a".repeat(40), "b".repeat(40));
+    install_at(root.path(), &old, &[("ggml-tiny.bin", b"tiny weights")]);
+    install_at(root.path(), &new, &[("ggml-base.bin", b"base weights")]);
+    let repo = whisper_repo(root.path());
+    assert_eq!(
+        std::fs::read_to_string(repo.join("refs/main")).unwrap(),
+        new
+    );
+    assert_eq!(
+        installed(root.path(), "ggml-tiny.bin").unwrap(),
+        b"tiny weights"
+    );
+    assert_eq!(
+        installed(root.path(), "ggml-base.bin").unwrap(),
+        b"base weights"
+    );
+    // The cache layout is unchanged: the same relative link into `blobs`.
+    #[cfg(unix)]
+    assert_eq!(
+        std::fs::read_link(repo.join("snapshots").join(&new).join("ggml-tiny.bin")).unwrap(),
+        std::fs::read_link(repo.join("snapshots").join(&old).join("ggml-tiny.bin")).unwrap()
+    );
+}
+
+#[test]
+fn deleted_blob_is_not_resurrected() {
+    let root = tempfile::tempdir().unwrap();
+    let (old, new) = ("a".repeat(40), "b".repeat(40));
+    install_at(
+        root.path(),
+        &old,
+        &[
+            ("ggml-tiny.bin", b"tiny weights"),
+            ("ggml-small.bin", b"small weights"),
+        ],
+    );
+    let repo = whisper_repo(root.path());
+    let tiny_blob = format!("{:x}", Sha256::digest(b"tiny weights"));
+    std::fs::remove_file(repo.join("blobs").join(tiny_blob)).unwrap();
+    install_at(root.path(), &new, &[("ggml-base.bin", b"base weights")]);
+    assert_eq!(installed(root.path(), "ggml-tiny.bin"), None);
+    let carried = repo.join("snapshots").join(&new).join("ggml-tiny.bin");
+    assert!(carried.symlink_metadata().is_err(), "no dangling link");
+    // Intact files of the same old revision still carry forward.
+    assert_eq!(
+        installed(root.path(), "ggml-small.bin").unwrap(),
+        b"small weights"
+    );
+    assert_eq!(
+        installed(root.path(), "ggml-base.bin").unwrap(),
+        b"base weights"
+    );
+}
+
+#[test]
+fn same_name_in_new_revision_wins() {
+    let root = tempfile::tempdir().unwrap();
+    let (old, new) = ("a".repeat(40), "b".repeat(40));
+    install_at(
+        root.path(),
+        &old,
+        &[
+            ("ggml-tiny.bin", b"old tiny"),
+            ("ggml-small.bin", b"small weights"),
+        ],
+    );
+    install_at(root.path(), &new, &[("ggml-tiny.bin", b"new tiny weights")]);
+    assert_eq!(
+        installed(root.path(), "ggml-tiny.bin").unwrap(),
+        b"new tiny weights"
+    );
+    assert_eq!(
+        installed(root.path(), "ggml-small.bin").unwrap(),
+        b"small weights"
+    );
+    // The old revision keeps its own file.
+    let repo = whisper_repo(root.path());
+    let old_tiny = repo.join("snapshots").join(&old).join("ggml-tiny.bin");
+    assert_eq!(std::fs::read(old_tiny).unwrap(), b"old tiny");
+}
+
+#[test]
+fn on_demand_download_after_ref_moves_keeps_earlier_sizes() {
+    let root = tempfile::tempdir().unwrap();
+    let (a, b, c) = ("a".repeat(40), "b".repeat(40), "c".repeat(40));
+    let tiny: (&str, &[u8]) = ("ggml-tiny.bin", b"tiny weights");
+    let base: (&str, &[u8]) = ("ggml-base.bin", b"base weights");
+    let small: (&str, &[u8]) = ("ggml-small.bin", b"small weights");
+    let medium: (&str, &[u8]) = ("ggml-medium.bin", b"medium weights");
+    // Setup installs tiny and small at a; small's blob is then deleted.
+    install_at(root.path(), &a, &[tiny, small]);
+    let repo = whisper_repo(root.path());
+    let small_blob = format!("{:x}", Sha256::digest(small.1));
+    std::fs::remove_file(repo.join("blobs").join(small_blob)).unwrap();
+    // An engine opens base, published at b: hf-hub fetches it and moves the ref.
+    assert_eq!(fetch_at(root.path(), &b, base.0, base.1), base.1);
+    assert_eq!(std::fs::read_to_string(repo.join("refs/main")).unwrap(), b);
+    assert_eq!(installed(root.path(), tiny.0).unwrap(), tiny.1);
+    assert_eq!(installed(root.path(), base.0).unwrap(), base.1);
+    assert_eq!(installed(root.path(), small.0), None);
+    let carried = repo.join("snapshots").join(&b).join(small.0);
+    assert!(carried.symlink_metadata().is_err(), "no dangling link");
+    // Both installed sizes open again with no request: the endpoint is unreachable.
+    let offline = on_demand_api(root.path(), "http://127.0.0.1:0");
+    for (name, bytes) in [tiny, base] {
+        let path = crate::downloads::model_file_from(
+            &offline,
+            root.path(),
+            model_storage::WHISPER_CPP_REPO,
+            name,
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
+    }
+    // A later setup download at c keeps them as well.
+    install_at(root.path(), &c, &[medium]);
+    for (name, bytes) in [tiny, base, medium] {
+        assert_eq!(installed(root.path(), name).unwrap(), bytes);
+    }
+    assert_eq!(installed(root.path(), small.0), None);
+}
+
+#[test]
+fn carry_forward_links_only_what_the_cache_vouches_for() {
+    let root = tempfile::tempdir().unwrap();
+    let repo = root.path().join("models--test--native");
+    let (old, new) = ("a".repeat(40), "b".repeat(40));
+    // No ref, a malformed ref, the same revision, a missing old snapshot.
+    assert_eq!(carry_forward_previous_snapshot(&repo, &new), Ok(()));
+    std::fs::create_dir_all(repo.join("refs")).unwrap();
+    for previous in [
+        "not a commit".to_owned(),
+        format!("{new}\n"),
+        format!("{old}\n"),
+    ] {
+        std::fs::write(repo.join("refs/main"), previous).unwrap();
+        assert_eq!(carry_forward_previous_snapshot(&repo, &new), Ok(()));
+    }
+    assert!(!repo.join("snapshots").exists());
+
+    let (from, to) = (
+        repo.join("snapshots").join(&old),
+        repo.join("snapshots").join(&new),
+    );
+    for directory in [from.join("nested"), to.clone(), repo.join("blobs")] {
+        std::fs::create_dir_all(directory).unwrap();
+    }
+    std::fs::write(repo.join("blobs/kept"), b"kept").unwrap();
+    std::fs::write(repo.join("blobs/empty"), b"").unwrap();
+    std::fs::write(root.path().join("outside"), b"outside").unwrap();
+    std::fs::write(from.join("plain.bin"), b"plain").unwrap();
+    std::fs::write(from.join("empty.bin"), b"").unwrap();
+    std::fs::write(from.join("taken.bin"), b"old").unwrap();
+    std::fs::write(to.join("taken.bin"), b"new").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink("../../blobs/kept", from.join("link.bin")).unwrap();
+        symlink("../../../blobs/kept", from.join("nested/deep.bin")).unwrap();
+        symlink("../../blobs/empty", from.join("empty-link.bin")).unwrap();
+        symlink("../../blobs/gone", from.join("dangling.bin")).unwrap();
+        symlink(root.path().join("outside"), from.join("absolute.bin")).unwrap();
+        symlink("../../../outside", from.join("escape.bin")).unwrap();
+        symlink("../../blobs", from.join("directory.bin")).unwrap();
+    }
+    std::fs::write(repo.join("refs/main"), &old).unwrap();
+    assert_eq!(carry_forward_previous_snapshot(&repo, &new), Ok(()));
+    assert_eq!(std::fs::read(to.join("plain.bin")).unwrap(), b"plain");
+    assert_eq!(std::fs::read(to.join("taken.bin")).unwrap(), b"new");
+    assert!(to.join("empty.bin").symlink_metadata().is_err());
+    #[cfg(unix)]
+    {
+        let link = std::fs::read_link(to.join("link.bin")).unwrap();
+        assert_eq!(link, Path::new("../../blobs/kept"));
+        assert_eq!(std::fs::read(to.join("nested/deep.bin")).unwrap(), b"kept");
+        for skipped in [
+            "empty-link.bin",
+            "dangling.bin",
+            "absolute.bin",
+            "escape.bin",
+            "directory.bin",
+        ] {
+            assert!(to.join(skipped).symlink_metadata().is_err(), "{skipped}");
+        }
+    }
 }
 
 #[test]

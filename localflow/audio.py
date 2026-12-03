@@ -1,4 +1,5 @@
 import logging
+import sys
 import threading
 
 import numpy as np
@@ -35,16 +36,19 @@ class Recorder:
         with self._lock:
             self._chunks = []
         try:
-            device = self.device
+            resolved = resolve_input_device(self.device)
+            device = resolved
             if device is None:
                 device = sd.query_devices(kind="input").get("name")
+            elif isinstance(device, int):
+                device = f"{self.device} (index {device})"
             log.info("opening input stream on device: %s", device or "system default")
             self._stream = sd.InputStream(
                 samplerate=self.sample_rate,
                 channels=1,
                 dtype="float32",
                 callback=self._callback,
-                device=self.device,
+                device=resolved,
             )
             self._stream.start()
         except Exception:
@@ -88,3 +92,84 @@ def list_input_devices() -> list[str]:
         for device in devices
         if device.get("max_input_channels", 0) > 0 and device.get("name")
     })
+
+
+def resolve_input_device(name):
+    """What to hand `sd.InputStream(device=...)` for a saved input device name.
+
+    Windows PortAudio lists one microphone under several host APIs (MME,
+    DirectSound, WASAPI, WDM-KS) and refuses to open an ambiguous name, so an
+    exact name becomes one device index, preferring the default host API.
+    Other names PortAudio can match pass through unchanged; a name nothing
+    matches falls back to the system default (None) with a warning. Config
+    keeps the name. Other platforms always get the name unchanged.
+    """
+    if not isinstance(name, str) or not name or sys.platform != "win32":
+        return name
+    try:
+        devices = list(sd.query_devices())
+    except Exception:
+        log.debug("could not list audio devices; opening %r by name", name, exc_info=True)
+        return name
+    inputs = [
+        (index, device)
+        for index, device in enumerate(devices)
+        if device.get("max_input_channels", 0) > 0
+    ]
+    wanted = name.strip().lower()
+    exact = [
+        index for index, device in inputs
+        if str(device.get("name", "")).strip().lower() == wanted
+    ]
+    if exact:
+        hostapi = _default_hostapi(devices)
+        preferred = [index for index in exact if devices[index].get("hostapi") == hostapi]
+        return min(preferred or exact)
+    hostapis = _hostapi_names()
+    for _, device in inputs:
+        hostapi = device.get("hostapi", -1)
+        hostapi_name = hostapis[hostapi] if 0 <= hostapi < len(hostapis) else ""
+        if _portaudio_matches(name, f"{device.get('name', '')}, {hostapi_name}"):
+            return name
+    log.warning("input device %r not found; using the system default", name)
+    return None
+
+
+def _default_hostapi(devices) -> int:
+    """PortAudio's default host API, else the default input device's; -1 if neither."""
+    try:
+        hostapi = sd.default.hostapi
+    except Exception:
+        log.debug("no default host API", exc_info=True)
+        hostapi = -1
+    if isinstance(hostapi, int) and hostapi >= 0:
+        return hostapi
+    try:
+        index = sd.default.device[0]
+    except Exception:
+        log.debug("no default input device", exc_info=True)
+        return -1
+    if isinstance(index, int) and 0 <= index < len(devices):
+        return devices[index].get("hostapi", -1)
+    return -1
+
+
+def _hostapi_names() -> list[str]:
+    try:
+        return [str(api.get("name", "")) for api in sd.query_hostapis()]
+    except Exception:
+        log.debug("could not list audio host APIs", exc_info=True)
+        return []
+
+
+def _portaudio_matches(query: str, label: str) -> bool:
+    """sounddevice's own lookup: each word of `query`, in order, inside `label`
+    ("<device name>, <host API name>"), ignoring case."""
+    label = label.lower()
+    position = 0
+    for part in query.lower().split():
+        position = label.find(part, position)
+        if position < 0:
+            return False
+        position += len(part)
+    return True

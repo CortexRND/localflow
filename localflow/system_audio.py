@@ -45,6 +45,57 @@ def resample(audio: np.ndarray, src_rate: int, dst_rate: int) -> np.ndarray:
     return np.interp(dst_times, src_times, audio).astype(np.float32)
 
 
+class StreamingResampler:
+    """Linear-interpolation resampler for a stream fed in chunks.
+
+    Unlike `resample` per callback (which rounds every chunk's length and
+    drifts, ~7 s/hour for 512-frame 48 kHz callbacks), it carries the position
+    across chunks: after N input samples it has emitted exactly
+    (N - 1) * dst // src + 1. Output j sits at input position j * src / dst.
+    Bit-for-bit port of StreamingResampler in
+    rust/lf-meetings/src/system_audio.rs.
+    """
+
+    def __init__(self, src_rate: int, dst_rate: int):
+        if src_rate <= 0 or dst_rate <= 0:
+            raise ValueError("sample rates must be positive")
+        self.src = int(src_rate)
+        self.dst = int(dst_rate)
+        self._next = 0  # index of the next output sample
+        self._seen = 0  # input samples consumed so far
+        self._prev = 0.0  # the last input sample
+
+    def process(self, chunk) -> np.ndarray:
+        samples = np.asarray(chunk, dtype=np.float32).ravel()
+        if samples.size == 0:
+            return np.zeros(0, dtype=np.float32)
+        first = self._seen
+        last = first + samples.size - 1
+        end = last * self.dst // self.src  # last output index this chunk completes
+        if self.src == self.dst:
+            out = samples.copy()
+        else:
+            j = np.arange(self._next, end + 1, dtype=np.int64)
+            # Output j interpolates between inputs left and left + 1, at
+            # phase / dst of the way, with phase in (0, dst].
+            left = (j * self.src + self.dst - 1) // self.dst - 1
+            fraction = (j * self.src - left * self.dst) / self.dst
+            # Global input index i lives at known[i - first + 1]; i = first - 1
+            # is the previous chunk's last sample.
+            known = np.empty(samples.size + 1, dtype=np.float64)
+            known[0] = self._prev
+            known[1:] = samples
+            before = known[left - first + 1]
+            after = known[left - first + 2]
+            out = (before + fraction * (after - before)).astype(np.float32)
+            if j.size and j[0] == 0:
+                out[0] = samples[0]  # the first output is the first input, exactly
+        self._next = end + 1
+        self._seen = last + 1
+        self._prev = float(samples[-1])
+        return out
+
+
 def to_mono(frames: np.ndarray) -> np.ndarray:
     if frames.ndim == 1:
         return frames.astype(np.float32, copy=False)
@@ -85,6 +136,7 @@ class LoopbackDeviceSource:
         self.device_rate = int(info.get("default_samplerate") or sample_rate)
         self._stream: sd.InputStream | None = None
         self._callback: AudioCallback | None = None
+        self._resampler: StreamingResampler | None = None
 
     @property
     def label(self) -> str:
@@ -92,6 +144,7 @@ class LoopbackDeviceSource:
 
     def start(self, callback: AudioCallback) -> None:
         self._callback = callback
+        self._resampler = StreamingResampler(self.device_rate, self.sample_rate)
         self._stream = sd.InputStream(
             device=self.device,
             samplerate=self.device_rate,
@@ -102,9 +155,11 @@ class LoopbackDeviceSource:
         self._stream.start()
 
     def _on_audio(self, indata, frames, time_info, status) -> None:
-        if self._callback is not None:
-            mono = to_mono(np.asarray(indata))
-            self._callback(resample(mono, self.device_rate, self.sample_rate))
+        callback, resampler = self._callback, self._resampler
+        if callback is not None and resampler is not None:
+            audio = resampler.process(to_mono(np.asarray(indata)))
+            if audio.size:
+                callback(audio)
 
     def stop(self) -> None:
         if self._stream is not None:
@@ -134,6 +189,7 @@ class ScreenCaptureKitSource:
         self._stream = None
         self._output = None
         self._callback: AudioCallback | None = None
+        self._resampler: StreamingResampler | None = None
 
     def _wait(self, start: Callable[[Callable], None], what: str):
         done = threading.Event()
@@ -153,6 +209,7 @@ class ScreenCaptureKitSource:
         import ScreenCaptureKit as SCK
 
         self._callback = callback
+        self._resampler = StreamingResampler(self.capture_rate, self.sample_rate)
         content, error = self._wait(
             SCK.SCShareableContent.getShareableContentWithCompletionHandler_,
             "listing shareable content",
@@ -203,8 +260,11 @@ class ScreenCaptureKitSource:
             return
         # Configured for one channel; SCK delivers 32-bit float PCM.
         audio = np.frombuffer(bytes(data), dtype=np.float32)
-        if self._callback is not None:
-            self._callback(resample(audio, self.capture_rate, self.sample_rate))
+        callback, resampler = self._callback, self._resampler
+        if callback is not None and resampler is not None:
+            audio = resampler.process(audio)
+            if audio.size:
+                callback(audio)
 
     def stop(self) -> None:
         stream, self._stream = self._stream, None

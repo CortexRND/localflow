@@ -28,6 +28,7 @@ import sounddevice as sd
 from localflow.meeting_templates import MeetingTemplate, resolve_template
 from localflow.platform import current
 from localflow.providers.base import LLMProvider
+from localflow.system_audio import resample
 
 log = logging.getLogger("localflow.meetings")
 
@@ -133,6 +134,10 @@ class MeetingWatcher:
         self.error = ""
         self._busy_since: float | None = None
         self._notified = False
+        # Set by a dismissal or a user Stop: busy input is not detected again
+        # until the mic has been observed idle, which is the only thing that
+        # clears it (start, stop, pause and resume leave it as it is).
+        self._quiet = False
         self._pause = threading.Event()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -179,14 +184,46 @@ class MeetingWatcher:
         self._pause.set()
 
     def resume(self) -> None:
+        """Unpause after a start that failed: detection re-arms at once."""
         self._busy_since = None
         self.detected = False
         self._notified = False
         self._pause.clear()
 
+    def resume_quiet(self) -> None:
+        """Unpause after the user stopped a recording. The call may still hold
+        the mic, so busy input is not detected again until the mic has been
+        idle; otherwise it would start another recording."""
+        self._busy_since = None
+        self.detected = False
+        self._notified = False
+        self._quiet = True
+        self._pause.clear()  # last: the thread polls again only from here
+
     def dismiss(self) -> None:
         """User declined this detection; stay quiet until the mic goes idle."""
         self.detected = False
+        self._busy_since = None
+        self._quiet = True
+
+    def _observe(self, busy: bool, now: float) -> bool:
+        """Record one mic observation at monotonic time `now`. True exactly when
+        it is a new detection: busy for min_busy_seconds and not quiet."""
+        self.mic_busy = busy
+        if not busy:
+            self._busy_since = None
+            self.detected = False
+            self._notified = False
+            self._quiet = False
+            return False
+        if self._quiet:
+            return False
+        if self._busy_since is None:
+            self._busy_since = now
+        if now - self._busy_since >= self.min_busy_seconds and not self.detected:
+            self.detected = True
+            return True
+        return False
 
     def _run(self) -> None:
         while True:
@@ -200,18 +237,8 @@ class MeetingWatcher:
                 busy = self._probe.mic_in_use()
             except OSError as exc:
                 log.warning("mic probe failed: %s", exc)
-                continue
-            self.mic_busy = busy
-            now = time.monotonic()
-            if not busy:
-                self._busy_since = None
-                self.detected = False
-                self._notified = False
-                continue
-            if self._busy_since is None:
-                self._busy_since = now
-            if now - self._busy_since >= self.min_busy_seconds and not self.detected:
-                self.detected = True
+                continue  # no observation: a quiet watcher stays quiet
+            if self._observe(busy, time.monotonic()):
                 self.platform = detect_platform()
                 log.info("meeting detected (platform=%s)", self.platform)
                 if not self._notified:
@@ -233,6 +260,8 @@ class MeetingWatcher:
 SOURCE_ME = "me"
 SOURCE_OTHERS = "others"
 _SOURCE_LABELS = {SOURCE_ME: "Me", SOURCE_OTHERS: "Others"}
+# Capture runs at the configured sample rate; every STT engine expects 16 kHz.
+STT_SAMPLE_RATE = 16000
 
 
 @dataclass
@@ -343,6 +372,10 @@ class MeetingSession:
     With a ``diarization`` collector (``localflow.diarization.DiarizationCollector``)
     each transcribed chunk is also fed to it, outside the transcription lock;
     live segments stay Me/Others and speaker labels are applied on stop.
+
+    Capture runs at ``sample_rate``. Each chunk is resampled to 16 kHz for STT
+    and for the collector, whose ``sample_rate`` is set to match; offsets and
+    durations keep counting capture time.
     """
 
     def __init__(self, transcriber, transcribe_lock: threading.Lock,
@@ -356,6 +389,10 @@ class MeetingSession:
         self.system_audio_error = ""
         self.diarization = diarization
         self.diarization_error = ""
+        # The collector is fed the 16 kHz STT audio, so one built for another
+        # capture rate is told the rate it actually gets.
+        if sample_rate != STT_SAMPLE_RATE and hasattr(diarization, "sample_rate"):
+            diarization.sample_rate = STT_SAMPLE_RATE
         self.segments: list[Segment] = []
         self.started_at: datetime | None = None
         self.active = False
@@ -411,15 +448,20 @@ class MeetingSession:
     def _transcribe_chunk(self, audio: np.ndarray, buffer: _SourceBuffer | None = None) -> None:
         buffer = buffer or self._mic
         offset = buffer.consumed_seconds
-        buffer.consumed_seconds += len(audio) / self.sample_rate
+        seconds = len(audio) / self.sample_rate  # capture time, whatever STT is fed
+        buffer.consumed_seconds += seconds
         # Skip near-silent chunks — whisper hallucinates on silence.
         if len(audio) < self.sample_rate or float(np.abs(audio).max()) < 0.01:
             return
+        # Captured at `sample_rate`; every STT engine expects 16 kHz, and the
+        # collector is fed the same audio. A 16 kHz chunk is handed on uncopied.
+        if self.sample_rate != STT_SAMPLE_RATE:
+            audio = resample(audio, self.sample_rate, STT_SAMPLE_RATE)
         # Mic chunks the collector ignores keep plain transcribe(), so their text is unchanged.
         if self.diarization is not None and (
             buffer.source != SOURCE_ME or getattr(self.diarization, "diarize_mic", True)
         ):
-            self._transcribe_chunk_diarized(audio, buffer, offset)
+            self._transcribe_chunk_diarized(audio, buffer, offset, seconds)
             return
         with self.transcribe_lock:
             text = self.transcriber.transcribe(audio)
@@ -434,8 +476,9 @@ class MeetingSession:
             log.info("segment @%.0fs (%s): %d chars", offset, buffer.source, len(text))
 
     def _transcribe_chunk_diarized(self, audio: np.ndarray, buffer: _SourceBuffer,
-                                   offset: float) -> None:
-        """Like the plain path, plus timed text fed to the collector outside the lock."""
+                                   offset: float, seconds: float) -> None:
+        """Like the plain path, plus timed text fed to the collector outside the lock.
+        ``audio`` is the 16 kHz chunk; ``seconds`` is how long its capture lasted."""
         transcribe_timed = getattr(self.transcriber, "transcribe_timed", None)
         with self.transcribe_lock:
             if callable(transcribe_timed):
@@ -446,7 +489,7 @@ class MeetingSession:
             from localflow.diarization.types import TimedText
 
             plain = (plain or "").strip()
-            timed = [TimedText(0.0, len(audio) / self.sample_rate, plain)] if plain else []
+            timed = [TimedText(0.0, seconds, plain)] if plain else []
         text = " ".join(s for s in ((t.text or "").strip() for t in timed) if s)
         if not text:
             return

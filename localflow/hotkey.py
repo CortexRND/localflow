@@ -55,6 +55,17 @@ def _warn(message: str) -> None:
     print(f"warning: {message}", file=sys.stderr)
 
 
+def _physical(key):
+    """The key as configured: pynput on Windows reports Right Alt as
+    `Key.alt_gr` (same virtual key as `alt_r`), so `alt_r` would never match.
+    Elsewhere AltGr is a different key and nothing is mapped."""
+    if sys.platform == "win32":
+        alt_gr = getattr(keyboard.Key, "alt_gr", None)
+        if alt_gr is not None and key == alt_gr:
+            return keyboard.Key.alt_r
+    return key
+
+
 class _Bindings:
     """One parsed set of shortcuts; swapped as a whole by `reconfigure`."""
 
@@ -330,11 +341,11 @@ class KeyboardHub:
             self._command_timer = None
         if canonical == self._canonical(keyboard.Key.esc):
             self._invoke(self._on_cancel)
-        if key == self._hold_key and self._hold_key is not None:
+        if _physical(key) == _physical(self._hold_key) and self._hold_key is not None:
             self._held_key_down = True
             self._invoke(self._on_down)
         if (
-            key == self._command_key
+            _physical(key) == _physical(self._command_key)
             and self._command_key is not None
             and not self._is_combo_chord()
         ):
@@ -357,14 +368,14 @@ class KeyboardHub:
             for hotkey in self._combos:
                 hotkey.release(canonical)
         if (
-            key == self._hold_key
+            _physical(key) == _physical(self._hold_key)
             and self._hold_key is not None
             and self._held_key_down
         ):
             self._held_key_down = False
             self._invoke(self._on_up)
         if (
-            key == self._command_key
+            _physical(key) == _physical(self._command_key)
             and self._command_key is not None
         ):
             if self._command_timer is not None:
@@ -388,7 +399,10 @@ class KeyboardHub:
         with self._lock:
             if (
                 self._command_key_down
-                or self._command_key not in self._pressed_raw
+                or not any(
+                    _physical(pressed) == _physical(self._command_key)
+                    for pressed in self._pressed_raw
+                )
                 or self._is_combo_chord()
             ):
                 self._command_timer = None

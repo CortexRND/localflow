@@ -224,12 +224,21 @@ impl OllamaLlm {
     }
 }
 
-/// `text.strip().strip('"').strip("'").strip()`
+/// The stripped reply, with one pair of ASCII quotes removed when the same
+/// quote both opens and closes it and does not occur in between (then the
+/// rest is stripped again). Quotes that belong to the text stay:
+/// `He said "hi."`, `the students'` and `'It's'` are returned as they are.
 fn clean_text(text: &str) -> &str {
     let text = crate::pyfmt::py_strip(text);
-    let text = text.trim_matches('"');
-    let text = text.trim_matches('\'');
-    crate::pyfmt::py_strip(text)
+    let mut inner = text.chars();
+    match (inner.next(), inner.next_back()) {
+        (Some(quote @ ('"' | '\'')), Some(last))
+            if last == quote && !inner.as_str().contains(quote) =>
+        {
+            crate::pyfmt::py_strip(inner.as_str())
+        }
+        _ => text,
+    }
 }
 
 impl LlmProvider for OllamaLlm {
@@ -287,7 +296,8 @@ mod tests {
             r#"{"response":"  \"'Hello.'\"  "}"#,
         )]);
         let text = llm(&server).complete("sys", "user text", None).unwrap();
-        assert_eq!(text, "Hello.");
+        // Only the outer pair is removed; the inner quotes are part of the text.
+        assert_eq!(text, "'Hello.'");
         let request = server.request(0);
         assert_eq!(request.method, "POST");
         assert_eq!(request.path, "/api/generate");
@@ -310,6 +320,49 @@ mod tests {
         let body = server.request(0).json();
         assert_eq!(body["prompt"], "only user");
         assert_eq!(body["options"]["num_predict"], 32);
+    }
+
+    /// The quote-unwrapping vectors shared with the Python provider (P3).
+    #[test]
+    fn clean_text_unwraps_one_enclosing_pair() {
+        for (input, output) in [
+            (
+                r#"He told me "I will be there.""#,
+                r#"He told me "I will be there.""#,
+            ),
+            ("Those are the students'", "Those are the students'"),
+            (r#""Cleaned text""#, "Cleaned text"),
+            (r#"  "Cleaned text"  "#, "Cleaned text"),
+            (r#""  padded  ""#, "padded"),
+            ("'single'", "single"),
+            (r#""It's fine""#, "It's fine"),
+            ("'It's fine'", "'It's fine'"),
+            (r#""Hi," she said, "bye.""#, r#""Hi," she said, "bye.""#),
+            (r#""Quote"#, r#""Quote"#),
+            (r#"Quote""#, r#"Quote""#),
+            (r#""text'"#, r#""text'"#),
+            (r#""'text'""#, "'text'"),
+            (r#"'"text"'"#, r#""text""#),
+            (r#"""text"""#, r#"""text"""#),
+            (r#""a"b""#, r#""a"b""#),
+            ("\"line1\nline2\"", "line1\nline2"),
+            ("\u{201c}curly\u{201d}", "\u{201c}curly\u{201d}"),
+            ("\"", "\""),
+            // Empty results: `complete` reports these as an empty response.
+            (r#""""#, ""),
+            ("''", ""),
+            (r#""   ""#, ""),
+            ("", ""),
+            (" \t\n ", ""),
+        ] {
+            assert_eq!(clean_text(input), output, "{input:?}");
+        }
+        for reply in [r#""""#, "''", r#""   ""#, "", " \t\n "] {
+            let body = json!({ "response": reply }).to_string();
+            let server = MockServer::start(vec![MockResponse::json(200, &body)]);
+            let err = llm(&server).complete("s", "u", None).unwrap_err();
+            assert_eq!(err.0, "Ollama returned an empty response", "{reply:?}");
+        }
     }
 
     #[test]

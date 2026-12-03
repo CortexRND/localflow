@@ -1469,13 +1469,15 @@ fn migrate_legacy_outcome_at(
 // Serialization and saving
 // ---------------------------------------------------------------------------
 
-/// Python `_toml_value`.
+/// Python `_toml_value`. A non-finite float is written as its bare TOML token
+/// (`inf`, `-inf`, `nan`): JSON's `Infinity` and `NaN` are not TOML and would
+/// leave a file nothing can load.
 fn toml_value(value: &Value) -> Result<String> {
     match value {
         Value::Bool(flag) => Ok(if *flag { "true" } else { "false" }.to_string()),
         Value::String(_) | Value::Number(_) | Value::Array(_) => py_json_dumps(value),
         other => match special(other) {
-            Some(Special::Float(_)) => py_json_dumps(other),
+            Some(Special::Float(token @ ("inf" | "-inf" | "nan"))) => Ok(token.to_string()),
             _ => bail!("unsupported config value: {}", py_repr(other)),
         },
     }
@@ -2540,11 +2542,11 @@ mod tests {
             "[stt]\nmodel = 1979-05-27T07:32:00Z\n[dictation]\nsilence_threshold_dbfs = nan\n",
         );
         let (loaded, _) = iso.load(false).unwrap();
-        // Python json.dumps writes NaN for a float('nan').
+        // A nan float is written as the TOML token, never JSON's NaN.
         let without_datetime = with(&loaded, &[("model_size", json!("base"))]);
         assert!(config_toml(&without_datetime)
             .unwrap()
-            .contains("silence_threshold_dbfs = NaN\n"));
+            .contains("silence_threshold_dbfs = nan\n"));
         // A datetime value cannot be serialized (Python raises TypeError).
         let err = config_toml(&loaded).unwrap_err();
         assert!(format!("{err}").starts_with("unsupported config value: 1979-05-27T07:32:00Z"));
@@ -2567,6 +2569,54 @@ mod tests {
             &[("command_names", json!([{DATETIME_MARKER: "07:32:00"}]))],
         );
         assert!(format!("{}", config_toml(&listed).unwrap_err()).contains("not JSON serializable"));
+    }
+
+    #[test]
+    fn non_finite_floats_round_trip_as_toml() {
+        for token in ["-inf", "inf", "nan"] {
+            let iso = Isolated::new();
+            iso.write(&format!("[dictation]\nsilence_threshold_dbfs = {token}\n"));
+            let (loaded, _) = iso.load(false).unwrap();
+            let value = loaded.field("silence_threshold_dbfs").unwrap().clone();
+            assert_eq!(value, json!({FLOAT_MARKER: token}));
+            let text = config_toml(&loaded).unwrap();
+            assert!(
+                text.contains(&format!("\nsilence_threshold_dbfs = {token}\n")),
+                "{text}"
+            );
+            let parsed = toml::from_str::<toml::Value>(&text).unwrap();
+            let number = parsed["dictation"]["silence_threshold_dbfs"]
+                .as_float()
+                .unwrap();
+            match token {
+                "nan" => assert!(number.is_nan()),
+                "inf" => assert_eq!(number, f64::INFINITY),
+                _ => assert_eq!(number, f64::NEG_INFINITY),
+            }
+            save_config(&loaded, Some(&iso.target)).unwrap();
+            let (reloaded, _) = iso.load(false).unwrap();
+            assert_eq!(reloaded.field("silence_threshold_dbfs"), Some(&value));
+            assert_eq!(reloaded, loaded);
+        }
+        // A float marker holding any other text is never copied into TOML.
+        for text in [
+            "NaN",
+            "Infinity",
+            "-Infinity",
+            "+inf",
+            "1e999",
+            "inf\n[x]",
+            "",
+        ] {
+            let marker = json!({FLOAT_MARKER: text});
+            assert!(toml_value(&marker).is_err(), "{text:?}");
+            let config = with(&Config::default(), &[("silence_threshold_dbfs", marker)]);
+            let err = config_toml(&config).unwrap_err();
+            assert!(
+                format!("{err}").starts_with("unsupported config value"),
+                "{err}"
+            );
+        }
     }
 
     #[test]
