@@ -57,8 +57,20 @@ def build_llm(
         )
         if with_api_key:
             # Resolved again for every request, through this same config: a key
-            # removed or revoked since construction is no longer sent.
-            client.api_key_source = functools.partial(llm_api_key, config)
+            # removed or revoked since construction is no longer sent. A legacy
+            # shared key is endpoint-unbound, so a replacement is never sent to
+            # this client's original endpoint; endpoint-bound snapshots may
+            # rotate in place because their endpoint is checked on every read.
+            if config.llm_key_ref:
+                client.api_key_source = functools.partial(llm_api_key, config)
+            else:
+                initial_key = client.api_key
+
+                def legacy_key_source() -> str:
+                    current = get_secret("llm_api_key")
+                    return current if current == initial_key else ""
+
+                client.api_key_source = legacy_key_source
         return client
     provider_class = registry.llm_provider_class(config.llm_provider)
     # Third-party providers must accept base_url= and model= keyword arguments.

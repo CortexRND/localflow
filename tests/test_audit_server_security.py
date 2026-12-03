@@ -754,6 +754,19 @@ def test_openai_client_drops_removed_legacy_key(vault, http):
     assert "Authorization" not in http[-1][2]
 
 
+def test_legacy_client_never_sends_a_replacement_key_to_its_old_endpoint(vault, http):
+    vault["llm_api_key"] = KEY
+    llm = factory.build_llm(Config(llm_provider="openai-compatible",
+                                   llm_base_url=OPENAI_URL, llm_model="gpt-test"))
+    llm.complete("s", "u")
+    assert http[-1][2]["Authorization"] == f"Bearer {KEY}"
+
+    vault["llm_api_key"] = "replacement-key-for-another-endpoint"
+
+    llm.complete("s", "u")
+    assert "Authorization" not in http[-1][2]
+
+
 def test_list_models_uses_current_key(vault, http):
     config = _activated(vault)
     llm = factory.build_llm(config)
