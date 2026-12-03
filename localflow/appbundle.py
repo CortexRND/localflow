@@ -35,7 +35,7 @@ _PLIST = {
     "CFBundleIdentifier": BUNDLE_ID,
     "CFBundleExecutable": "launcher",
     "CFBundlePackageType": "APPL",
-    "CFBundleShortVersionString": "0.2.4",
+    "CFBundleShortVersionString": "0.2.5",
     "NSHighResolutionCapable": True,
 }
 
@@ -72,7 +72,7 @@ def _version() -> str:
     try:
         return metadata.version("localflow")
     except metadata.PackageNotFoundError:
-        return "0.2.4"
+        return "0.2.5"
 
 
 def _png(size: int) -> bytes:

@@ -4,7 +4,7 @@ Local push-to-talk dictation for macOS, with best-effort Linux and Windows suppo
 
 See the [Wispr Flow feature parity comparison](docs/wispr-parity.md) for a feature-by-feature overview.
 
-Release maintainers: [v0.2.4 asset build and publishing](docs/releasing.md).
+Release maintainers: [v0.2.5 asset build and publishing](docs/releasing.md).
 
 ## Easiest install (no Terminal needed)
 
@@ -94,7 +94,7 @@ speech recognition stay local.
 Download the installer for the pinned release, check its SHA-256, then run it:
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/CortexRND/localflow/v0.2.4/install.sh && echo "85b8e5245d7915d7170bfae9bb054d1a4560c0a27945a4e252303284d266e452  install.sh" | sh -c 'if command -v sha256sum >/dev/null 2>&1; then sha256sum -c -; else shasum -a 256 -c -; fi' && bash install.sh
+curl -fsSLO https://raw.githubusercontent.com/CortexRND/localflow/v0.2.5/install.sh && echo "2069a6c3ceb7c3b647e6b4fd7caae5797b402ae9af7b834ead66d37d9a565651  install.sh" | sh -c 'if command -v sha256sum >/dev/null 2>&1; then sha256sum -c -; else shasum -a 256 -c -; fi' && bash install.sh
 ```
 
 (The check uses `sha256sum -c -` when available and falls back to
@@ -103,11 +103,11 @@ transcript cleanup, use the same chain with `bash install.sh --with-ollama` as
 the final command:
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/CortexRND/localflow/v0.2.4/install.sh && echo "85b8e5245d7915d7170bfae9bb054d1a4560c0a27945a4e252303284d266e452  install.sh" | sh -c 'if command -v sha256sum >/dev/null 2>&1; then sha256sum -c -; else shasum -a 256 -c -; fi' && bash install.sh --with-ollama
+curl -fsSLO https://raw.githubusercontent.com/CortexRND/localflow/v0.2.5/install.sh && echo "2069a6c3ceb7c3b647e6b4fd7caae5797b402ae9af7b834ead66d37d9a565651  install.sh" | sh -c 'if command -v sha256sum >/dev/null 2>&1; then sha256sum -c -; else shasum -a 256 -c -; fi' && bash install.sh --with-ollama
 ```
 
-The installer is pinned to release `v0.2.4`. Whether or not git is installed,
-it downloads `localflow-0.2.4.tar.gz` from that release and verifies it against
+The installer is pinned to release `v0.2.5`. Whether or not git is installed,
+it downloads `localflow-0.2.5.tar.gz` from that release and verifies it against
 the release's `SHA256SUMS` before unpacking; it stops and deletes the download
 if the checksum file or hash is missing or does not match. An existing install
 in `~/.localflow/app` (including an older git checkout made by a previous
@@ -164,15 +164,15 @@ installer prints a warning saying so.
 Download the installer for the pinned release, check its SHA-256, then run it:
 
 ```powershell
-Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/CortexRND/localflow/v0.2.4/install.ps1 -OutFile install.ps1; if ((Get-FileHash install.ps1 -Algorithm SHA256).Hash -eq '4847A0340FFB4011D4D90B32685920B997F0A502DBD72FC29269613508AE60F9') { powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 } else { Write-Error 'install.ps1 checksum mismatch; not running it' }
+Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/CortexRND/localflow/v0.2.5/install.ps1 -OutFile install.ps1; if ((Get-FileHash install.ps1 -Algorithm SHA256).Hash -eq '167E366657CCE340F9582055A91AEACB16A270D61ADA8BB2494BC24B3521F175') { powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 } else { Write-Error 'install.ps1 checksum mismatch; not running it' }
 ```
 
 To install and start Ollama for optional transcript cleanup, add
 `-WithOllama` to the `powershell` command inside the success branch.
 
-Without git, the installer downloads `localflow-0.2.4.zip` from the `v0.2.4`
+Without git, the installer downloads `localflow-0.2.5.zip` from the `v0.2.5`
 release and verifies it against the release's `SHA256SUMS`
-(`Get-FileHash -Algorithm SHA256`); with git it checks out the `v0.2.4` tag.
+(`Get-FileHash -Algorithm SHA256`); with git it checks out the `v0.2.5` tag.
 As on macOS and Linux, `LOCALFLOW_REF` is an unverified override.
 
 Or run from a checkout:
