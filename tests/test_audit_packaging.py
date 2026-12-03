@@ -826,7 +826,7 @@ if name == "plutil":
         print(plistlib.loads(Path(args[-1]).read_bytes())[args[1]])
     except Exception:
         sys.exit(1)
-elif name == "venv-python" and args[:1] == ["-c"] and "is_native_app" in args[1]:
+elif name == "venv-python" and args[:1] == ["-c"] and "LocalFlowRuntime" in args[1]:
     if os.environ.get("STUB_PROBE_FAIL"):
         print("Traceback (most recent call last): stubbed probe failure", file=sys.stderr)
         sys.exit(1)
@@ -874,7 +874,7 @@ def test_install_sh_python_runtime_replaces_any_app_lf_refuses(tmp_path: Path, s
     assert hub.exists() is (shape == "python")
     # One decision, asked of this install's Python before `lf setup install-app`.
     calls = sandbox.calls()
-    probes = [call for call in calls if call.startswith("venv-python -c ") and "is_native_app" in call]
+    probes = [call for call in calls if call.startswith("venv-python -c ") and "LocalFlowRuntime" in call]
     assert len(probes) == 1 and probes[0].endswith(f" {app}"), probes
     assert calls.index(probes[0]) < calls.index("venv-lf setup install-app")
     assert not [call for call in calls if call.startswith("plutil ")]
