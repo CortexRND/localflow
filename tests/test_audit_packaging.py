@@ -834,7 +834,7 @@ elif name == "venv-python" and args[:1] == ["-c"] and "LocalFlowRuntime" in args
     os.execv(PY, [PY, *args])
 elif name == "venv-lf" and args[:2] == ["setup", "install-app"]:
     os.environ["PYTHONPATH"] = REPO
-    os.execv(PY, [PY, "-c", "from localflow.cli import cli; cli()", *args])
+    os.execv(PY, [PY, "-c", "import sys, types; sys.modules['sounddevice']=types.ModuleType('sounddevice'); from localflow.cli import cli; cli()", *args])
 '''
 
 
