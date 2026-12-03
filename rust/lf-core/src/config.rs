@@ -576,9 +576,19 @@ impl Config {
         self.field(field).and_then(Value::as_i64)
     }
 
-    /// The field as a float (integers convert), when it holds a finite number.
+    /// The field as a float (integers convert), including a non-finite float
+    /// kept as its JSON marker.
     pub fn field_f64(&self, field: &str) -> Option<f64> {
-        self.field(field).and_then(Value::as_f64)
+        let value = self.field(field)?;
+        if let Some(number) = value.as_f64() {
+            return Some(number);
+        }
+        match special(value) {
+            Some(Special::Float("nan")) => Some(f64::NAN),
+            Some(Special::Float("inf")) => Some(f64::INFINITY),
+            Some(Special::Float("-inf")) => Some(f64::NEG_INFINITY),
+            _ => None,
+        }
     }
 
     /// The field as a list of strings, when every item is a string.
@@ -2579,6 +2589,12 @@ mod tests {
             let (loaded, _) = iso.load(false).unwrap();
             let value = loaded.field("silence_threshold_dbfs").unwrap().clone();
             assert_eq!(value, json!({FLOAT_MARKER: token}));
+            let read = loaded.field_f64("silence_threshold_dbfs").unwrap();
+            match token {
+                "nan" => assert!(read.is_nan()),
+                "inf" => assert_eq!(read, f64::INFINITY),
+                _ => assert_eq!(read, f64::NEG_INFINITY),
+            }
             let text = config_toml(&loaded).unwrap();
             assert!(
                 text.contains(&format!("\nsilence_threshold_dbfs = {token}\n")),
