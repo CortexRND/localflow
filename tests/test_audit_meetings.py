@@ -276,9 +276,9 @@ class SpyWatcher:
 
 
 class FakeSession:
-    """Stands in for MeetingSession. `clock` is what elapsed_seconds() reports;
-    like the real one it keeps running after stop(). `on_stop(session)` runs
-    inside stop(), where the real one transcribes the last chunk."""
+    """Stands in for MeetingSession. `clock` is what elapsed_seconds() reports.
+    `on_stop(session)` runs inside stop(), where the real one transcribes the
+    last chunk after freezing its capture duration."""
 
     instances: ClassVar[list["FakeSession"]] = []
 
@@ -496,6 +496,21 @@ def test_failed_start_resumes_watcher_normally(env, monkeypatch):
 
 
 # ---------------------------------------------------------- F17: duration ---
+
+
+def test_meeting_session_elapsed_stops_at_capture_stop(monkeypatch):
+    """The last chunk's transcription happens after capture stops, but does not
+    add meeting time: elapsed_seconds is frozen before draining starts."""
+    times = iter([60.0])
+    monkeypatch.setattr(meetings.time, "monotonic", lambda: next(times, 660.0))
+    session = meetings.MeetingSession(object(), threading.Lock())
+    session.started_at = STARTED
+    session._start_monotonic = 0.0
+
+    session.stop()
+
+    assert session.elapsed_seconds() == 60.0
+    assert session.elapsed_seconds() == 60.0  # later monotonic time is not added
 
 
 def test_duration_frozen_at_capture_stop(env, monkeypatch):

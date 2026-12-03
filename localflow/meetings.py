@@ -402,6 +402,7 @@ class MeetingSession:
         self._stop = threading.Event()
         self._worker: threading.Thread | None = None
         self._start_monotonic = 0.0
+        self._capture_seconds: float | None = None
 
     @property
     def system_audio_status(self) -> str:
@@ -518,6 +519,8 @@ class MeetingSession:
             self._drain_once()
 
     def elapsed_seconds(self) -> float:
+        if self._capture_seconds is not None:
+            return self._capture_seconds
         if not self.started_at:
             return 0.0
         return time.monotonic() - self._start_monotonic
@@ -533,6 +536,11 @@ class MeetingSession:
                 self.system_audio.stop()
             except Exception:
                 log.exception("stopping system audio failed")
+        # Capture ended here; draining and transcribing the buffered chunks
+        # below is processing time, not meeting time.
+        self._capture_seconds = (
+            time.monotonic() - self._start_monotonic if self.started_at else 0.0
+        )
         self.active = False
         if self._worker is not None:
             self._worker.join(timeout=120)
