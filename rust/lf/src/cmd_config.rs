@@ -515,7 +515,9 @@ mod tests {
             let saved = run_cli(&["config", "set", "--", DBFS, raw]);
             assert_eq!(saved.code, 0, "{raw}: {}", saved.err);
             assert_eq!(saved.out, format!("saved {}\n", sandbox.target().display()));
-            let text = std::fs::read_to_string(sandbox.target()).unwrap().replace("\r\n", "\n");
+            let text = std::fs::read_to_string(sandbox.target())
+                .unwrap()
+                .replace("\r\n", "\n");
             assert!(
                 text.contains(&format!("\nsilence_threshold_dbfs = {token}\n")),
                 "{text}"
@@ -537,7 +539,9 @@ mod tests {
             .unwrap();
             let saved = run_cli(&["config", "set", "--", DBFS, "-40"]);
             assert_eq!(saved.code, 0, "{token}: {}", saved.err);
-            let text = std::fs::read_to_string(sandbox.target()).unwrap().replace("\r\n", "\n");
+            let text = std::fs::read_to_string(sandbox.target())
+                .unwrap()
+                .replace("\r\n", "\n");
             assert!(
                 text.contains("\nsilence_threshold_dbfs = -40.0\n"),
                 "{text}"
