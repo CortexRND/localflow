@@ -725,7 +725,7 @@ def _changes_local_only_path_keys(body: dict) -> bool:
     return False
 
 
-def _bind_legacy_llm_key_on_endpoint_change(old_config: Config, new_config: Config) -> None:
+def _bind_legacy_llm_key_on_endpoint_change(old_config: Config, new_config: Config) -> bool:
     """Ensure changing the LLM endpoint never lets the new endpoint inherit an
     unbound legacy `llm_api_key` saved for a previous endpoint."""
     from localflow import llm_activation
@@ -734,11 +734,11 @@ def _bind_legacy_llm_key_on_endpoint_change(old_config: Config, new_config: Conf
     old_ep = llm_activation.endpoint(old_config.llm_base_url)
     new_ep = llm_activation.endpoint(new_config.llm_base_url)
     if old_config.llm_provider == new_config.llm_provider and old_ep == new_ep:
-        return
+        return False
     if not get_secret("llm_api_key"):
-        return
+        return False
     if get_secret(llm_activation.LEGACY_ENDPOINT_SECRET):
-        return
+        return False
     bound = old_ep if old_ep != new_ep else "__unbound__"
     try:
         set_secret(llm_activation.LEGACY_ENDPOINT_SECRET, bound)
@@ -747,6 +747,7 @@ def _bind_legacy_llm_key_on_endpoint_change(old_config: Config, new_config: Conf
             status_code=503,
             detail="could not bind existing llm_api_key to previous endpoint",
         ) from exc
+    return True
 
 
 @app.put("/api/config")
@@ -778,12 +779,23 @@ def api_config_update(body: dict, request: Request = None) -> dict:
             new_llm = api_logic.validate_runtime(updated)
         except ConfigError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        _bind_legacy_llm_key_on_endpoint_change(_config, updated)
+        bound_legacy_key = _bind_legacy_llm_key_on_endpoint_change(_config, updated)
         commands_changed = (
             updated.command_names != _config.command_names
             or updated.skills_dirs != _config.skills_dirs
         )
-        save_config(updated)
+        try:
+            save_config(updated)
+        except Exception:
+            if bound_legacy_key:
+                from localflow import llm_activation
+                from localflow.secrets import SecretsUnavailable, delete_secret
+
+                try:
+                    delete_secret(llm_activation.LEGACY_ENDPOINT_SECRET)
+                except SecretsUnavailable:
+                    pass
+            raise
         _config = updated
         if commands_changed:
             _commands = discover_commands(_config.command_names, _config.skills_dirs)

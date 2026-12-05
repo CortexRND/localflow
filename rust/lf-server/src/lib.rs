@@ -522,19 +522,19 @@ fn changes_local_only_path_keys(update: &Value, current: &Config) -> bool {
 fn bind_legacy_llm_key_on_endpoint_change(
     old_config: &Config,
     new_config: &Config,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let old_provider = old_config.field_str("llm_provider").unwrap_or("");
     let new_provider = new_config.field_str("llm_provider").unwrap_or("");
     let old_ep = config::llm_endpoint(old_config.field("llm_base_url").unwrap_or(&Value::Null));
     let new_ep = config::llm_endpoint(new_config.field("llm_base_url").unwrap_or(&Value::Null));
     if old_provider == new_provider && old_ep == new_ep {
-        return Ok(());
+        return Ok(false);
     }
     if lf_core::secrets::get_secret("llm_api_key").is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     if !lf_core::secrets::get_secret("llm_api_key_endpoint").is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     let bound = if old_ep != new_ep {
         old_ep.as_str()
@@ -542,7 +542,8 @@ fn bind_legacy_llm_key_on_endpoint_change(
         "__unbound__"
     };
     lf_core::secrets::set_secret("llm_api_key_endpoint", bound)
-        .map_err(|_| "could not bind existing llm_api_key to previous endpoint".to_string())
+        .map_err(|_| "could not bind existing llm_api_key to previous endpoint".to_string())?;
+    Ok(true)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -631,16 +632,25 @@ fn dispatch(
         if let Err(err) = api::validate_runtime(&updated) {
             return error(400, err);
         }
-        if let Err(err) = bind_legacy_llm_key_on_endpoint_change(&base, &updated) {
-            return error(503, err);
-        }
+        let bound_legacy_key = match bind_legacy_llm_key_on_endpoint_change(&base, &updated) {
+            Ok(bound) => bound,
+            Err(err) => return error(503, err),
+        };
         let updated = if let Some(updater) = state.config_updater.as_ref() {
             match updater(&update) {
                 Ok(updated) => updated,
-                Err(_) => return error(500, "could not save config"),
+                Err(_) => {
+                    if bound_legacy_key {
+                        let _ = lf_core::secrets::delete_secret("llm_api_key_endpoint");
+                    }
+                    return error(500, "could not save config");
+                }
             }
         } else {
             if config::save_config(&updated, None).is_err() {
+                if bound_legacy_key {
+                    let _ = lf_core::secrets::delete_secret("llm_api_key_endpoint");
+                }
                 return error(500, "could not save config");
             }
             updated
