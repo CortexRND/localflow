@@ -1,3 +1,4 @@
+import os
 from dataclasses import asdict, replace
 
 from localflow import llm_activation
@@ -229,7 +230,13 @@ def update_secret(name: str, value: str, config: Config | None = None) -> None:
                 )
         stored = llm_activation.encode(config.llm_base_url, value) if ref else value
         set_secret(target, stored)
-        if name == "llm_api_key" and not ref and config is not None and config.llm_base_url:
+        if (
+            name == "llm_api_key"
+            and not ref
+            and config is not None
+            and config.llm_base_url
+            and not os.environ.get("LOCALFLOW_LLM_API_KEY")
+        ):
             set_secret(
                 llm_activation.LEGACY_ENDPOINT_SECRET,
                 llm_activation.endpoint(config.llm_base_url),

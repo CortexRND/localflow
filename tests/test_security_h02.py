@@ -145,3 +145,15 @@ def test_preexisting_unbound_legacy_key_not_leaked_after_endpoint_change(h02_env
     assert h02_env[llm_activation.LEGACY_ENDPOINT_SECRET] == "https://api.openai.com/v1"
     assert factory.llm_api_key(server._config) == ""
     assert provider_keys._active_key(server._config) == ""
+
+
+def test_update_secret_does_not_rebind_env_override_to_new_endpoint(h02_env, monkeypatch):
+    monkeypatch.setenv("LOCALFLOW_LLM_API_KEY", "sk-env-secret")
+    h02_env[llm_activation.LEGACY_ENDPOINT_SECRET] = "https://api.openai.com/v1"
+    moved = Config(
+        llm_provider="openai-compatible",
+        llm_base_url="https://other.example/v1",
+    )
+    api_logic.update_secret("llm_api_key", "sk-new-keyring-key", config=moved)
+    assert h02_env[llm_activation.LEGACY_ENDPOINT_SECRET] == "https://api.openai.com/v1"
+    assert factory.llm_api_key(moved) == ""

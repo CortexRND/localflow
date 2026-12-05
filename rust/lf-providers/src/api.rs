@@ -122,11 +122,19 @@ pub fn update_secret<C: LlmConfig>(
             _ => value.to_string(),
         };
         secrets.set(&target, &stored)?;
-        if name == "llm_api_key" && reference.is_empty() {
+        if name == "llm_api_key"
+            && reference.is_empty()
+            && std::env::var("LOCALFLOW_LLM_API_KEY")
+                .unwrap_or_default()
+                .is_empty()
+        {
             if let Some(config) = config {
                 let url = config.get_str("llm_base_url");
                 if !url.is_empty() {
-                    secrets.set(activation::LEGACY_ENDPOINT_SECRET, &activation::endpoint(&url))?;
+                    secrets.set(
+                        activation::LEGACY_ENDPOINT_SECRET,
+                        &activation::endpoint(&url),
+                    )?;
                 }
             }
         }
