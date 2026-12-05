@@ -174,3 +174,14 @@ def test_endpoint_change_fails_closed_when_binding_write_fails(h02_env, monkeypa
     })
     assert resp.status_code == 503
     assert server._config.llm_base_url == "https://api.openai.com/v1"
+
+
+def test_uppercase_scheme_endpoint_marker_still_withholds_legacy_key(h02_env):
+    h02_env["llm_api_key"] = "sk-legacy-secret"
+    h02_env[llm_activation.LEGACY_ENDPOINT_SECRET] = "HTTPS://api.openai.com/v1#provider=ollama"
+    cfg = Config(
+        llm_provider="openai-compatible",
+        llm_base_url="HTTPS://api.openai.com/v1",
+    )
+    assert factory.llm_api_key(cfg) == ""
+    assert provider_keys._active_key(cfg) == ""

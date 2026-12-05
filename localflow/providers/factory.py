@@ -24,9 +24,10 @@ def llm_api_key(config: Config) -> str:
     if ref:
         return llm_activation.resolve(ref, config.llm_base_url, get_secret)
     bound = get_secret(llm_activation.LEGACY_ENDPOINT_SECRET)
+    bound_lower = bound.lower()
     if (
         bound
-        and (bound == "__unbound__" or bound.startswith(("http://", "https://")))
+        and (bound == "__unbound__" or bound_lower.startswith(("http://", "https://")))
         and bound != llm_activation.endpoint(config.llm_base_url)
     ):
         return ""
