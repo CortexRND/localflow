@@ -565,8 +565,8 @@ def _valid_llm_base_url(value: str) -> bool:
     url = value.strip()
     if not url or any(c in url for c in "\0\n\r"):
         return False
-    parsed = urlsplit(url)
     try:
+        parsed = urlsplit(url)
         parsed.port  # noqa: B018 - raises ValueError on malformed or out-of-range port
     except ValueError:
         return False

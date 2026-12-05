@@ -91,6 +91,7 @@ def test_remote_can_send_unchanged_llm_provider_and_base_url(h02_env):
     "https://api.openai.com/v1?foo=bar",
     "https://api.openai.com/v1#frag",
     "https://api.openai.com:99999/v1",
+    "http://[bad",
     "https://api.openai.com/v1\nX-Evil: 1",
     "https://api.openai.com/v1\x00",
 ])
