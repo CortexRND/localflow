@@ -466,6 +466,7 @@ def _all_fields_update() -> dict:
         ("cleanup", "style_personal"): "excited",
         ("cleanup", "style_other"): "casual",
         ("paste", "method"): "clipboard",
+        ("llm", "base_url"): "https://api.example.com/v1",
         ("llm", "api_key_ref"): "",
         ("stt", "language"): "de",
         ("hotkey", "key"): '<ctrl>+"q"\\ü',
