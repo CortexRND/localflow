@@ -259,14 +259,31 @@ pub fn build_corpus(corpus: &Corpus<'_>) -> Result<Vec<Passage>> {
     }
     if !corpus.vault_path.as_os_str().is_empty() {
         let vault = expand_user(&corpus.vault_path)?;
-        if !corpus.logs_folder.is_empty() {
-            for path in files(&vault.join(&corpus.logs_folder), true) {
-                passages.extend(transcript_passages(&path));
+        if let Ok(vault_root) = fs::canonicalize(&vault) {
+            let inside_vault = |p: &Path| -> bool {
+                fs::symlink_metadata(p)
+                    .is_ok_and(|meta| !meta.file_type().is_symlink())
+                    && fs::canonicalize(p).is_ok_and(|resolved| resolved.starts_with(&vault_root))
+            };
+            if !corpus.logs_folder.is_empty() {
+                let logs_root = vault.join(&corpus.logs_folder);
+                if inside_vault(&logs_root) {
+                    for path in files(&logs_root, true) {
+                        if inside_vault(&path) {
+                            passages.extend(transcript_passages(&path));
+                        }
+                    }
+                }
             }
-        }
-        if !corpus.notes_folder.is_empty() {
-            for path in files(&vault.join(&corpus.notes_folder), false) {
-                passages.extend(notes_passages(&path));
+            if !corpus.notes_folder.is_empty() {
+                let notes_root = vault.join(&corpus.notes_folder);
+                if inside_vault(&notes_root) {
+                    for path in files(&notes_root, false) {
+                        if inside_vault(&path) {
+                            passages.extend(notes_passages(&path));
+                        }
+                    }
+                }
             }
         }
     }

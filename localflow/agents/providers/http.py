@@ -155,7 +155,20 @@ def _check_op(name: str, op) -> dict:
     return cleaned
 
 
-def validate_profile(body, *, current: dict | None = None) -> dict:
+def _targets_own_server(url: str, own_port: int | None) -> bool:
+    if own_port is None or not is_loopback_url(url):
+        return False
+    parsed = urlparse(url)
+    try:
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    except ValueError:
+        return False
+    return port == own_port
+
+
+def validate_profile(
+    body, *, current: dict | None = None, own_port: int | None = None
+) -> dict:
     """Validate a profile body (merged over `current` for updates). Raises ProfileError."""
     if not isinstance(body, dict):
         raise ProfileError("expected a JSON object")
@@ -183,6 +196,8 @@ def validate_profile(body, *, current: dict | None = None) -> dict:
         raise ProfileError("base_url must be https:// (http:// only on a loopback host)")
     if parsed.query or parsed.fragment or parsed.username or parsed.password:
         raise ProfileError("base_url must not carry credentials, a query or a fragment")
+    if _targets_own_server(base, own_port):
+        raise ProfileError("base_url must not target the LocalFlow server itself")
     enabled = merged.get("enabled", True)
     if type(enabled) is not bool:
         raise ProfileError("enabled must be a boolean")
@@ -342,6 +357,11 @@ class HttpProvider(AgentProvider):
             lambda m: quote(values.get(m.group(1), ""), safe="") if m.group(1) != "secret"
             else "", op["path"])
         url = profile["base_url"] + path
+        if _targets_own_server(url, getattr(self.config, "server_port", None)):
+            raise ProviderError(
+                "internal",
+                "HTTP agent profile cannot target the LocalFlow server itself",
+            )
         secret = self._secret()
         headers = {name: value.replace("{secret}", secret)
                    for name, value in (profile.get("headers") or {}).items()}

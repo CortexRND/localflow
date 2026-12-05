@@ -249,9 +249,8 @@ build_macos() {
     plutil -lint "$plist"
     # Signatures must not depend on extended attributes the archive drops.
     xattr -cr "$bundle"
-    local requirement="designated => identifier \"$PREVIEW_ID\""
     for lib in "$frameworks"/*.dylib; do codesign --force -s - "$lib"; done
-    codesign --force -s - --identifier "$PREVIEW_ID" --requirements "=$requirement" "$bundle"
+    codesign --force -s - --identifier "$PREVIEW_ID" "$bundle"
     codesign --verify --deep --strict --verbose=2 "$bundle"
     COPYFILE_DISABLE=1 tar -C "$stage/pkg" -czf "$stage/$asset" "LocalFlow Preview.app"
 }

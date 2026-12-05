@@ -1396,10 +1396,21 @@ class ObsidianWriter:
             heading = title
         category = _safe_title(category)
         stamp = started_at.strftime("%Y-%m-%d %H%M")
+        vault_root = self.vault.resolve()
         notes_dir = self.vault / self.notes_folder / category
         logs_dir = self.vault / self.logs_folder / category
+        if (
+            not notes_dir.resolve().is_relative_to(vault_root)
+            or not logs_dir.resolve().is_relative_to(vault_root)
+        ):
+            raise ValueError("meeting note path escapes vault")
         notes_dir.mkdir(parents=True, exist_ok=True)
         logs_dir.mkdir(parents=True, exist_ok=True)
+        if (
+            not notes_dir.resolve().is_relative_to(vault_root)
+            or not logs_dir.resolve().is_relative_to(vault_root)
+        ):
+            raise ValueError("meeting note path escapes vault")
 
         notes_path, log_path = _reserve(notes_dir, logs_dir, f"{stamp} {title}")
         minutes = int(duration_seconds // 60)

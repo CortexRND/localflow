@@ -519,8 +519,8 @@ def test_builder_bundles_rewrites_and_verifies_before_replacing(mac, failure):
         for call in calls
     )
     assert any(
-        call[:8] == ["codesign", "--force", "-s", "-", "--identifier", plist["CFBundleIdentifier"],
-                     "--requirements", '=designated => identifier "com.cortexrnd.localflow.app"']
+        call[:6] == ["codesign", "--force", "-s", "-", "--identifier", plist["CFBundleIdentifier"]]
+        and "--requirements" not in call
         for call in calls
     )
     assert any(call[:2] == ["codesign", "--verify"] for call in calls)

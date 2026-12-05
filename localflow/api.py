@@ -192,10 +192,10 @@ def _bound_ref(name: str, config: Config | None) -> str:
 
 def secrets_status(config: Config | None = None) -> dict[str, bool]:
     """Which secrets are set. With `config`, `llm_api_key` reports the key its
-    LLM client really sends (its activation slot when bound), never an unused
-    generic key."""
+    LLM client really sends (its activation slot or endpoint-bound legacy key),
+    never a key bound to another endpoint."""
     status = {name: bool(get_secret(name)) for name in SECRET_NAMES}
-    if config is not None and getattr(config, "llm_key_ref", ""):
+    if config is not None:
         status["llm_api_key"] = bool(llm_api_key(config))
     return status
 
@@ -229,9 +229,20 @@ def update_secret(name: str, value: str, config: Config | None = None) -> None:
                 )
         stored = llm_activation.encode(config.llm_base_url, value) if ref else value
         set_secret(target, stored)
+        if name == "llm_api_key" and not ref and config is not None and config.llm_base_url:
+            set_secret(
+                llm_activation.LEGACY_ENDPOINT_SECRET,
+                llm_activation.endpoint(config.llm_base_url),
+            )
     else:
         try:
             delete_secret(target)
         except SecretsUnavailable:
             if get_secret(target):
                 raise
+        if name == "llm_api_key" and not ref:
+            try:
+                delete_secret(llm_activation.LEGACY_ENDPOINT_SECRET)
+            except SecretsUnavailable:
+                if get_secret(llm_activation.LEGACY_ENDPOINT_SECRET):
+                    raise

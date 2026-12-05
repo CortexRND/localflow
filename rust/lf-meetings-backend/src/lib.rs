@@ -277,13 +277,28 @@ impl MeetingsBackend {
         if let Some(path) = last
             .and_then(|v| v["log_path"].as_str())
             .map(PathBuf::from)
-            .filter(|p| p.is_file())
+            .filter(|p| {
+                p.is_file()
+                    && std::fs::symlink_metadata(p)
+                        .is_ok_and(|meta| !meta.file_type().is_symlink())
+            })
         {
             return Some(path);
         }
-        latest_transcript_log(&expanded(config, "vault_path").join(text(config, "logs_folder")))
-            .ok()
-            .flatten()
+        let vault = expanded(config, "vault_path");
+        let vault_root = std::fs::canonicalize(&vault).ok()?;
+        let logs_dir = vault.join(text(config, "logs_folder"));
+        if !std::fs::canonicalize(&logs_dir)
+            .is_ok_and(|resolved| resolved.starts_with(&vault_root))
+        {
+            return None;
+        }
+        let candidate = latest_transcript_log(&logs_dir).ok().flatten()?;
+        let safe = std::fs::symlink_metadata(&candidate)
+            .is_ok_and(|meta| !meta.file_type().is_symlink())
+            && std::fs::canonicalize(&candidate)
+                .is_ok_and(|resolved| resolved.starts_with(&vault_root));
+        safe.then_some(candidate)
     }
     fn status(&self, config: &Config) -> Value {
         let (session, meta, last) = {

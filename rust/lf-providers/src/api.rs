@@ -80,9 +80,7 @@ pub fn secrets_status<C: LlmConfig>(
         })
         .collect();
     if let Some(config) = config {
-        if !config.get_str("llm_key_ref").is_empty() {
-            status[0].1 = !llm_api_key(config, secrets).is_empty();
-        }
+        status[0].1 = !llm_api_key(config, secrets).is_empty();
     }
     status
 }
@@ -123,13 +121,32 @@ pub fn update_secret<C: LlmConfig>(
             }
             _ => value.to_string(),
         };
-        secrets.set(&target, &stored)
+        secrets.set(&target, &stored)?;
+        if name == "llm_api_key" && reference.is_empty() {
+            if let Some(config) = config {
+                let url = config.get_str("llm_base_url");
+                if !url.is_empty() {
+                    secrets.set(activation::LEGACY_ENDPOINT_SECRET, &activation::endpoint(&url))?;
+                }
+            }
+        }
+        Ok(())
     } else {
         match secrets.delete(&target) {
-            Ok(()) => Ok(()),
-            Err(err) if !secrets.get(&target).is_empty() => Err(err),
-            Err(_) => Ok(()),
+            Ok(()) => {}
+            Err(err) if !secrets.get(&target).is_empty() => return Err(err),
+            Err(_) => {}
         }
+        if name == "llm_api_key" && reference.is_empty() {
+            match secrets.delete(activation::LEGACY_ENDPOINT_SECRET) {
+                Ok(()) => {}
+                Err(err) if !secrets.get(activation::LEGACY_ENDPOINT_SECRET).is_empty() => {
+                    return Err(err);
+                }
+                Err(_) => {}
+            }
+        }
+        Ok(())
     }
 }
 

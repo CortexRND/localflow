@@ -77,9 +77,8 @@ plutil -insert NSAccessibilityUsageDescription -string 'LocalFlow uses Accessibi
 plutil -insert NSInputMonitoringUsageDescription -string 'LocalFlow monitors the keyboard for the dictation hotkey.' "$plist"
 plutil -lint "$plist"
 bundle_id="$(plutil -extract CFBundleIdentifier raw -o - "$plist")"
-requirement="designated => identifier \"$bundle_id\""
 for lib in "$frameworks"/*.dylib; do codesign --force -s - "$lib"; done
-codesign --force -s - --identifier "$bundle_id" --requirements "=$requirement" "$bundle"
+codesign --force -s - --identifier "$bundle_id" "$bundle"
 codesign --verify --deep --strict --verbose=2 "$bundle"
 rm -rf "$APP"
 mv "$bundle" "$APP"

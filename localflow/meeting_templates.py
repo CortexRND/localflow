@@ -99,8 +99,15 @@ def _read_dir(directory: Path) -> dict[str, MeetingTemplate]:
     found: dict[str, MeetingTemplate] = {}
     if not directory.is_dir():
         return found
+    try:
+        root = directory.resolve()
+    except OSError:
+        return found
     for path in sorted(directory.glob("*.md")):
         try:
+            if path.is_symlink() or not path.resolve().is_relative_to(root):
+                log.warning("skipping meeting template outside directory: %s", path)
+                continue
             if path.stat().st_size > _MAX_TEMPLATE_BYTES:
                 log.warning("skipping oversized meeting template %s", path)
                 continue

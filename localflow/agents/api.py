@@ -137,6 +137,12 @@ def _require_local(request: Request) -> None:
         raise LocalOnly()
 
 
+def _require_strictly_local(request: Request) -> None:
+    """Profile and secret management: never delegated by agents.allow_remote."""
+    if not _is_local(request):
+        raise LocalOnly()
+
+
 async def _body(request: Request, *, optional: bool = False) -> dict:
     raw = bytearray()
     async for chunk in request.stream():
@@ -271,7 +277,7 @@ async def agents_provider_check(request: Request, provider_id: str):
 async def agents_provider_secret(request: Request, provider_id: str):
     import re
 
-    _require_local(request)
+    _require_strictly_local(request)
     body = await _body(request)
     if set(body) - {"name", "value", "profile"}:
         raise ValidationError("unknown field(s)")
@@ -351,12 +357,12 @@ async def agents_http_profiles(request: Request):
 async def agents_http_profile_add(request: Request):
     from localflow.agents.providers.http import ProfileError, origin, validate_profile
 
-    _require_local(request)
+    _require_strictly_local(request)
     body = await _body(request)
     for name in ("id", "created_at", "updated_at", "secret_set"):
         body.pop(name, None)
     try:
-        profile = validate_profile(body)
+        profile = validate_profile(body, own_port=getattr(_config(), "server_port", None))
     except ProfileError as exc:
         raise ValidationError(str(exc)) from None
 
@@ -393,7 +399,7 @@ async def agents_http_profile_update(request: Request, profile_id: str):
         validate_profile,
     )
 
-    _require_local(request)
+    _require_strictly_local(request)
     body = await _body(request)
 
     def run():
@@ -403,7 +409,9 @@ async def agents_http_profile_update(request: Request, profile_id: str):
             if entry is None:
                 raise NotFound("unknown HTTP agent profile")
             try:
-                updated = validate_profile(body, current=entry)
+                updated = validate_profile(
+                    body, current=entry, own_port=getattr(_config(), "server_port", None)
+                )
             except ProfileError as exc:
                 raise ValidationError(str(exc)) from None
             origin_changed = origin(updated["base_url"]) != origin(entry["base_url"])
@@ -439,7 +447,7 @@ def _delete_secret_quietly(name: str) -> None:
 async def agents_http_profile_delete(request: Request, profile_id: str):
     from localflow.agents.providers.http import secret_name
 
-    _require_local(request)
+    _require_strictly_local(request)
 
     def run():
         manager = get_manager()

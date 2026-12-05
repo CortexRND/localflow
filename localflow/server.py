@@ -675,6 +675,19 @@ def api_config() -> dict:
 
 # These decide what binary an agent runs, where it runs, and who may launch one.
 _LOCAL_ONLY_AGENT_KEYS = ("claude_bin", "repos", "allow_remote")
+_LOCAL_ONLY_LLM_KEYS = {"provider": "llm_provider", "base_url": "llm_base_url"}
+_LOCAL_ONLY_PATH_KEYS = {
+    "meetings": {
+        "vault_path": "vault_path",
+        "notes_folder": "notes_folder",
+        "logs_folder": "logs_folder",
+        "templates_dir": "meeting_templates_dir",
+        "prompts_dir": "prompts_dir",
+    },
+    "dictation": {
+        "skills_dirs": "skills_dirs",
+    },
+}
 
 
 def _changes_local_only_agent_keys(body: dict) -> bool:
@@ -685,6 +698,52 @@ def _changes_local_only_agent_keys(body: dict) -> bool:
         key in values and values[key] != getattr(_config, f"agent_{key}")
         for key in _LOCAL_ONLY_AGENT_KEYS
     )
+
+
+def _changes_local_only_llm_keys(body: dict) -> bool:
+    values = body.get("llm") if isinstance(body, dict) else None
+    if not isinstance(values, dict):
+        return False
+    return any(
+        key in values and values[key] != getattr(_config, field)
+        for key, field in _LOCAL_ONLY_LLM_KEYS.items()
+    )
+
+
+def _changes_local_only_path_keys(body: dict) -> bool:
+    if not isinstance(body, dict):
+        return False
+    for section, key_map in _LOCAL_ONLY_PATH_KEYS.items():
+        values = body.get(section)
+        if not isinstance(values, dict):
+            continue
+        if any(
+            key in values and values[key] != getattr(_config, field)
+            for key, field in key_map.items()
+        ):
+            return True
+    return False
+
+
+def _bind_legacy_llm_key_on_endpoint_change(old_config: Config, new_config: Config) -> None:
+    """Ensure changing the LLM endpoint never lets the new endpoint inherit an
+    unbound legacy `llm_api_key` saved for a previous endpoint."""
+    from localflow import llm_activation
+    from localflow.secrets import SecretsUnavailable, get_secret, set_secret
+
+    old_ep = llm_activation.endpoint(old_config.llm_base_url)
+    new_ep = llm_activation.endpoint(new_config.llm_base_url)
+    if old_config.llm_provider == new_config.llm_provider and old_ep == new_ep:
+        return
+    try:
+        if not get_secret("llm_api_key"):
+            return
+        if get_secret(llm_activation.LEGACY_ENDPOINT_SECRET):
+            return
+        bound = old_ep if old_ep != new_ep else "__unbound__"
+        set_secret(llm_activation.LEGACY_ENDPOINT_SECRET, bound)
+    except SecretsUnavailable:
+        pass
 
 
 @app.put("/api/config")
@@ -698,11 +757,25 @@ def api_config_update(body: dict, request: Request = None) -> dict:
                 detail="agents.claude_bin, agents.repos and agents.allow_remote can only be "
                        "changed on this computer",
             )
+        if (request is not None and _changes_local_only_llm_keys(body)
+                and not _request_is_local(request)):
+            raise HTTPException(
+                status_code=403,
+                detail="llm.provider and llm.base_url can only be changed on this computer",
+            )
+        if (request is not None and _changes_local_only_path_keys(body)
+                and not _request_is_local(request)):
+            raise HTTPException(
+                status_code=403,
+                detail="vault, folder, template, prompt and skills paths can only be "
+                       "changed on this computer",
+            )
         try:
             updated = apply_config_update(_config, body)
             new_llm = api_logic.validate_runtime(updated)
         except ConfigError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        _bind_legacy_llm_key_on_endpoint_change(_config, updated)
         commands_changed = (
             updated.command_names != _config.command_names
             or updated.skills_dirs != _config.skills_dirs
@@ -1304,10 +1377,26 @@ def _chat_transcript_path() -> Path | None:
         last_saved = _last_saved
     if last_saved and last_saved.get("log_path"):
         path = Path(last_saved["log_path"])
-        if path.is_file():
+        if path.is_file() and not path.is_symlink():
             return path
-    # After a restart _last_saved is gone; fall back to the newest log on disk.
-    return latest_transcript_log(Path(_config.vault_path).expanduser() / _config.logs_folder)
+    # After a restart _last_saved is gone; fall back to the newest log on disk,
+    # confined to the configured vault.
+    vault_root = Path(_config.vault_path).expanduser().resolve()
+    logs_dir = Path(_config.vault_path).expanduser() / _config.logs_folder
+    try:
+        if not logs_dir.resolve().is_relative_to(vault_root):
+            return None
+    except OSError:
+        return None
+    candidate = latest_transcript_log(logs_dir)
+    if candidate is None:
+        return None
+    try:
+        if candidate.is_symlink() or not candidate.resolve().is_relative_to(vault_root):
+            return None
+    except OSError:
+        return None
+    return candidate
 
 
 @app.post("/meeting/chat")
