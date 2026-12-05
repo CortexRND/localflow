@@ -261,8 +261,7 @@ pub fn build_corpus(corpus: &Corpus<'_>) -> Result<Vec<Passage>> {
         let vault = expand_user(&corpus.vault_path)?;
         if let Ok(vault_root) = fs::canonicalize(&vault) {
             let inside_vault = |p: &Path| -> bool {
-                fs::symlink_metadata(p)
-                    .is_ok_and(|meta| !meta.file_type().is_symlink())
+                fs::symlink_metadata(p).is_ok_and(|meta| !meta.file_type().is_symlink())
                     && fs::canonicalize(p).is_ok_and(|resolved| resolved.starts_with(&vault_root))
             };
             if !corpus.logs_folder.is_empty() {

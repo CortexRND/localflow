@@ -279,8 +279,7 @@ impl MeetingsBackend {
             .map(PathBuf::from)
             .filter(|p| {
                 p.is_file()
-                    && std::fs::symlink_metadata(p)
-                        .is_ok_and(|meta| !meta.file_type().is_symlink())
+                    && std::fs::symlink_metadata(p).is_ok_and(|meta| !meta.file_type().is_symlink())
             })
         {
             return Some(path);
@@ -288,8 +287,7 @@ impl MeetingsBackend {
         let vault = expanded(config, "vault_path");
         let vault_root = std::fs::canonicalize(&vault).ok()?;
         let logs_dir = vault.join(text(config, "logs_folder"));
-        if !std::fs::canonicalize(&logs_dir)
-            .is_ok_and(|resolved| resolved.starts_with(&vault_root))
+        if !std::fs::canonicalize(&logs_dir).is_ok_and(|resolved| resolved.starts_with(&vault_root))
         {
             return None;
         }

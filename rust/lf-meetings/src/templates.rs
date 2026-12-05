@@ -114,8 +114,7 @@ pub fn load_templates(user_dir: Option<&Path>) -> BTreeMap<String, MeetingTempla
             paths.sort();
         }
         for path in paths {
-            let safe = fs::symlink_metadata(&path)
-                .is_ok_and(|meta| !meta.file_type().is_symlink())
+            let safe = fs::symlink_metadata(&path).is_ok_and(|meta| !meta.file_type().is_symlink())
                 && fs::canonicalize(&path).is_ok_and(|resolved| resolved.starts_with(&root));
             if !safe {
                 continue;

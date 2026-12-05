@@ -1045,9 +1045,14 @@ fn valid_relative_folder(value: &str) -> bool {
     let parts: Vec<&str> = normalized.split('/').filter(|p| !p.is_empty()).collect();
     !parts.is_empty()
         && !parts.contains(&"..")
-        && !Path::new(value)
-            .components()
-            .any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::RootDir | std::path::Component::Prefix(_)))
+        && !Path::new(value).components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::ParentDir
+                    | std::path::Component::RootDir
+                    | std::path::Component::Prefix(_)
+            )
+        })
 }
 
 /// Python `_valid_field_value` for fields listed in `_FIELD_TYPES`.
