@@ -194,8 +194,11 @@ def test_chat_transcript_path_confines_to_vault(h03_env, monkeypatch):
     # Symlinked transcript inside vault is also rejected.
     logs = vault / "notes" / "transcripts"
     logs.mkdir(parents=True)
+    valid = logs / "2026-01-01 0800 Real (transcript).md"
+    valid.write_text("**00:01** real\n", encoding="utf-8")
     (logs / "2026-01-01 0900 Sym (transcript).md").symlink_to(
         outside / "2026-01-01 0900 Leak (transcript).md",
     )
     monkeypatch.setattr(server._config, "logs_folder", "notes/transcripts")
-    assert server._chat_transcript_path() is None
+    # Even when the symlink is newer, the older valid transcript is still picked.
+    assert server._chat_transcript_path() == valid

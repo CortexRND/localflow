@@ -1006,9 +1006,22 @@ def read_transcript_log(path: Path) -> str:
 def latest_transcript_log(logs_root: Path) -> Path | None:
     """Most recently written ``* (transcript).md`` under ``logs_root``."""
     root = Path(logs_root).expanduser()
-    if not root.is_dir():
+    if not root.is_dir() or root.is_symlink():
         return None
-    candidates = [p for p in root.rglob("* (transcript).md") if p.is_file()]
+    try:
+        resolved_root = root.resolve()
+    except OSError:
+        return None
+    candidates: list[Path] = []
+    for p in root.rglob("* (transcript).md"):
+        try:
+            if p.is_symlink() or not p.is_file():
+                continue
+            if not p.resolve().is_relative_to(resolved_root):
+                continue
+        except OSError:
+            continue
+        candidates.append(p)
     return max(candidates, key=lambda p: p.stat().st_mtime, default=None)
 
 
