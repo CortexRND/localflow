@@ -473,6 +473,7 @@ _ENUM_VALUES = {
 _FIELD_TYPES = {
     "dictation_enabled": bool,
     "dictation_toggle_hotkey": str,
+    "llm_base_url": str,
     "llm_key_ref": str,
     "llm_fast_model": str,
     "paste_last_hotkey": str,
@@ -486,6 +487,8 @@ _FIELD_TYPES = {
     "keep_audio_clips": int,
     "capture_system_audio": bool,
     "system_audio_device": str,
+    "notes_folder": str,
+    "logs_folder": str,
     "meeting_default_template": str,
     "meeting_templates_dir": str,
     "speaker_diarization": bool,
@@ -556,6 +559,40 @@ def agent_repo_aliases(repos: list[str]) -> set[str]:
     return {entry.split("=", 1)[0].strip() for entry in repos if "=" in entry}
 
 
+def _valid_llm_base_url(value: str) -> bool:
+    from urllib.parse import urlsplit
+
+    url = value.strip()
+    if not url or any(c in url for c in "\0\n\r"):
+        return False
+    try:
+        parsed = urlsplit(url)
+        parsed.port  # noqa: B018 - raises ValueError on malformed or out-of-range port
+    except ValueError:
+        return False
+    return (
+        parsed.scheme in ("http", "https")
+        and bool(parsed.hostname)
+        and not parsed.username
+        and not parsed.password
+        and not parsed.query
+        and not parsed.fragment
+    )
+
+
+def _valid_relative_folder(value: str) -> bool:
+    if not value or not value.strip() or any(c in value for c in "\0\n\r"):
+        return False
+    normalized = value.replace("\\", "/")
+    if normalized.startswith("/") or (len(normalized) >= 2 and normalized[1] == ":"):
+        return False
+    p = Path(value)
+    if p.is_absolute():
+        return False
+    parts = [part for part in normalized.split("/") if part]
+    return bool(parts) and ".." not in parts and ".." not in p.parts
+
+
 def _valid_field_value(field_name: str, value: object) -> bool:
     expected_type = _FIELD_TYPES.get(field_name)
     if expected_type is not None and type(value) is not expected_type:
@@ -577,6 +614,10 @@ def _valid_field_value(field_name: str, value: object) -> bool:
         return value >= 0
     if field_name == "diarization_max_speakers":
         return 0 <= value <= 10
+    if field_name == "llm_base_url":
+        return _valid_llm_base_url(value)
+    if field_name in {"notes_folder", "logs_folder"}:
+        return isinstance(value, str) and _valid_relative_folder(value)
     if field_name == "llm_key_ref":
         # Only our own activation namespace: a config can never point the
         # LLM client at some other stored secret.

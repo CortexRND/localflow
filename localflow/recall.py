@@ -299,16 +299,27 @@ def build_corpus(
                     ts=float(row["ts"]), ref=str(row["id"]),
                 ))
     if vault_path:
-        vault = Path(vault_path).expanduser()
+        vault = Path(vault_path).expanduser().resolve()
+
+        def _inside_vault(p: Path) -> bool:
+            try:
+                return not p.is_symlink() and p.resolve().is_relative_to(vault)
+            except OSError:
+                return False
+
         logs_root = vault / logs_folder if logs_folder else None
         notes_root = vault / notes_folder if notes_folder else None
-        if logs_root is not None and logs_root.is_dir():
+        if logs_root is not None and _inside_vault(logs_root) and logs_root.is_dir():
             for path in sorted(logs_root.rglob("* (transcript).md")):
-                if path.is_file():
+                if path.is_file() and _inside_vault(path):
                     passages.extend(transcript_passages(path))
-        if notes_root is not None and notes_root.is_dir():
+        if notes_root is not None and _inside_vault(notes_root) and notes_root.is_dir():
             for path in sorted(notes_root.rglob("*.md")):
-                if path.is_file() and not path.name.endswith(" (transcript).md"):
+                if (
+                    path.is_file()
+                    and not path.name.endswith(" (transcript).md")
+                    and _inside_vault(path)
+                ):
                     passages.extend(notes_passages(path))
     return passages
 

@@ -17,11 +17,20 @@ def llm_api_key(config: Config) -> str:
 
     A config activated on Models & keys names an endpoint-bound snapshot
     (`llm_key_ref`) and gets that key only for that endpoint, never a
-    fallback; a legacy config without one uses the generic `llm_api_key`.
+    fallback; a legacy config without one uses the generic `llm_api_key`,
+    withheld whenever `llm_api_key_endpoint` records a different endpoint.
     """
     ref = getattr(config, "llm_key_ref", "")
     if ref:
         return llm_activation.resolve(ref, config.llm_base_url, get_secret)
+    bound = get_secret(llm_activation.LEGACY_ENDPOINT_SECRET)
+    bound_lower = bound.lower()
+    if (
+        bound
+        and (bound == "__unbound__" or bound_lower.startswith(("http://", "https://")))
+        and bound != llm_activation.endpoint(config.llm_base_url)
+    ):
+        return ""
     return get_secret("llm_api_key")
 
 
@@ -67,7 +76,7 @@ def build_llm(
                 initial_key = client.api_key
 
                 def legacy_key_source() -> str:
-                    current = get_secret("llm_api_key")
+                    current = llm_api_key(config)
                     return current if current == initial_key else ""
 
                 client.api_key_source = legacy_key_source

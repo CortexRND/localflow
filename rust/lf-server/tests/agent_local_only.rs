@@ -243,3 +243,75 @@ async fn served_from_the_saved_file_agent_keys_follow_a_revoked_remote_grant() {
     );
     assert_eq!(put(Loopback).await, not_a_string);
 }
+
+#[tokio::test]
+async fn non_local_requests_cannot_change_llm_provider_or_base_url() {
+    let (app, saved) = app(Config::default());
+    let detail = "llm.provider and llm.base_url can only be changed on this computer";
+    for peer in NOT_LOCAL {
+        for update in [
+            json!({"llm": {"base_url": "https://attacker.example/v1"}}),
+            json!({"llm": {"provider": "openai-compatible"}}),
+        ] {
+            let (status, body) = send(&app, "PUT", peer, "/api/config", Some(update)).await;
+            assert_eq!((status, body), (403, json!({"detail": detail})), "{peer:?}");
+        }
+    }
+    assert!(saved.lock().unwrap().is_empty());
+
+    // Local changes with a valid URL succeed; invalid URLs return 400.
+    let (status, _) = send(
+        &app,
+        "PUT",
+        Loopback,
+        "/api/config",
+        Some(json!({"llm": {"base_url": "file:///etc/passwd"}})),
+    )
+    .await;
+    assert_eq!(status, 400);
+
+    let (status, _) = send(
+        &app,
+        "PUT",
+        Loopback,
+        "/api/config",
+        Some(json!({"llm": {"base_url": "https://api.openai.com/v1"}})),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(saved.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn non_local_requests_cannot_change_path_settings() {
+    let (app, saved) = app(Config::default());
+    let detail =
+        "vault, folder, template, prompt and skills paths can only be changed on this computer";
+    for peer in NOT_LOCAL {
+        for update in [
+            json!({"meetings": {"vault_path": "/"}}),
+            json!({"meetings": {"notes_folder": "other"}}),
+            json!({"meetings": {"logs_folder": "other_logs"}}),
+            json!({"meetings": {"templates_dir": "/tmp/evil"}}),
+            json!({"meetings": {"prompts_dir": "/tmp/evil"}}),
+            json!({"dictation": {"skills_dirs": ["/tmp/evil"]}}),
+        ] {
+            let (status, body) = send(&app, "PUT", peer, "/api/config", Some(update)).await;
+            assert_eq!((status, body), (403, json!({"detail": detail})), "{peer:?}");
+        }
+    }
+    assert!(saved.lock().unwrap().is_empty());
+
+    // Traversal in notes_folder / logs_folder is rejected even locally.
+    for bad in ["../outside", "/etc", "a/../b", ""] {
+        let (status, _) = send(
+            &app,
+            "PUT",
+            Loopback,
+            "/api/config",
+            Some(json!({"meetings": {"notes_folder": bad}})),
+        )
+        .await;
+        assert_eq!(status, 400, "bad folder: {bad:?}");
+    }
+}

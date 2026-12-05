@@ -467,6 +467,20 @@ async fn handle(State(state): State<Arc<ServerState>>, request: Request) -> Resp
 /// where it runs, and who may launch one.
 const LOCAL_ONLY_AGENT_KEYS: [&str; 3] = ["claude_bin", "repos", "allow_remote"];
 
+/// Python `_LOCAL_ONLY_LLM_KEYS`: changing where transcripts and keys are sent.
+const LOCAL_ONLY_LLM_KEYS: [(&str, &str); 2] =
+    [("provider", "llm_provider"), ("base_url", "llm_base_url")];
+
+/// Python `_LOCAL_ONLY_PATH_KEYS`: filesystem paths read or written by LocalFlow.
+const LOCAL_ONLY_PATH_KEYS: [(&str, &str, &str); 6] = [
+    ("meetings", "vault_path", "vault_path"),
+    ("meetings", "notes_folder", "notes_folder"),
+    ("meetings", "logs_folder", "logs_folder"),
+    ("meetings", "templates_dir", "meeting_templates_dir"),
+    ("meetings", "prompts_dir", "prompts_dir"),
+    ("dictation", "skills_dirs", "skills_dirs"),
+];
+
 /// Python `_changes_local_only_agent_keys`: the update gives one of those
 /// `agents` keys a value other than the current one.
 fn changes_local_only_agent_keys(update: &Value, current: &Config) -> bool {
@@ -478,6 +492,58 @@ fn changes_local_only_agent_keys(update: &Value, current: &Config) -> bool {
             .get(*key)
             .is_some_and(|value| Some(value) != current.field(&format!("agent_{key}")))
     })
+}
+
+/// Python `_changes_local_only_llm_keys`: the update changes `llm.provider`
+/// or `llm.base_url`.
+fn changes_local_only_llm_keys(update: &Value, current: &Config) -> bool {
+    let Some(values) = update.get("llm").and_then(Value::as_object) else {
+        return false;
+    };
+    LOCAL_ONLY_LLM_KEYS.iter().any(|(key, field)| {
+        values
+            .get(*key)
+            .is_some_and(|value| Some(value) != current.field(field))
+    })
+}
+
+/// Python `_changes_local_only_path_keys`: the update changes vault, folder,
+/// template, prompt, or skills paths.
+fn changes_local_only_path_keys(update: &Value, current: &Config) -> bool {
+    LOCAL_ONLY_PATH_KEYS.iter().any(|(section, key, field)| {
+        update
+            .get(*section)
+            .and_then(Value::as_object)
+            .and_then(|values| values.get(*key))
+            .is_some_and(|value| Some(value) != current.field(field))
+    })
+}
+
+fn bind_legacy_llm_key_on_endpoint_change(
+    old_config: &Config,
+    new_config: &Config,
+) -> Result<bool, String> {
+    let old_provider = old_config.field_str("llm_provider").unwrap_or_default();
+    let new_provider = new_config.field_str("llm_provider").unwrap_or_default();
+    let old_ep = config::llm_endpoint(old_config.field("llm_base_url").unwrap_or(&Value::Null));
+    let new_ep = config::llm_endpoint(new_config.field("llm_base_url").unwrap_or(&Value::Null));
+    if old_provider == new_provider && old_ep == new_ep {
+        return Ok(false);
+    }
+    if lf_core::secrets::get_secret("llm_api_key").is_empty() {
+        return Ok(false);
+    }
+    if !lf_core::secrets::get_secret("llm_api_key_endpoint").is_empty() {
+        return Ok(false);
+    }
+    let bound = if old_ep != new_ep {
+        old_ep
+    } else {
+        format!("{old_ep}#provider={old_provider}")
+    };
+    lf_core::secrets::set_secret("llm_api_key_endpoint", &bound)
+        .map_err(|_| "could not bind existing llm_api_key to previous endpoint".to_string())?;
+    Ok(true)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -546,6 +612,19 @@ fn dispatch(
                  this computer",
             );
         }
+        if !local && changes_local_only_llm_keys(&update, &base) {
+            return error(
+                403,
+                "llm.provider and llm.base_url can only be changed on this computer",
+            );
+        }
+        if !local && changes_local_only_path_keys(&update, &base) {
+            return error(
+                403,
+                "vault, folder, template, prompt and skills paths can only be changed on this \
+                 computer",
+            );
+        }
         let updated = match config::apply_config_update(&base, &update) {
             Ok(updated) => updated,
             Err(err) => return error(400, err.to_string()),
@@ -553,13 +632,25 @@ fn dispatch(
         if let Err(err) = api::validate_runtime(&updated) {
             return error(400, err);
         }
+        let bound_legacy_key = match bind_legacy_llm_key_on_endpoint_change(&base, &updated) {
+            Ok(bound) => bound,
+            Err(err) => return error(503, err),
+        };
         let updated = if let Some(updater) = state.config_updater.as_ref() {
             match updater(&update) {
                 Ok(updated) => updated,
-                Err(_) => return error(500, "could not save config"),
+                Err(_) => {
+                    if bound_legacy_key {
+                        let _ = lf_core::secrets::delete_secret("llm_api_key_endpoint");
+                    }
+                    return error(500, "could not save config");
+                }
             }
         } else {
             if config::save_config(&updated, None).is_err() {
+                if bound_legacy_key {
+                    let _ = lf_core::secrets::delete_secret("llm_api_key_endpoint");
+                }
                 return error(500, "could not save config");
             }
             updated

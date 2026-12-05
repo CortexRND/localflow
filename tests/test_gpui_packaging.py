@@ -247,9 +247,16 @@ elif name == "codesign":
         seal = Path(a[-1]) / "Contents/_CodeSignature/CodeResources"
         seal.parent.mkdir(parents=True, exist_ok=True)
         seal.write_text(a[a.index("--requirements") + 1].lstrip("="))
+    elif "--force" in a and "--identifier" in a:
+        seal = Path(a[-1]) / "Contents/_CodeSignature/CodeResources"
+        seal.parent.mkdir(parents=True, exist_ok=True)
+        seal.write_text('# designated => cdhash H"0123456789abcdef0123456789abcdef01234567"')
     if a[:2] == ["-d", "-r-"]:
         print("Executable=" + a[-1], file=sys.stderr)
-        print((Path(a[-1]) / "Contents/_CodeSignature/CodeResources").read_text())
+        if "BARE_REQ" in fault:
+            print('designated => identifier "com.cortexrnd.localflow.desktop-preview"')
+        else:
+            print((Path(a[-1]) / "Contents/_CodeSignature/CodeResources").read_text())
 elif name == "plutil":
     p = Path(a[-1])
     if a[0] == "-create":
@@ -608,7 +615,9 @@ def test_macos_builder_relocates_signs_and_keeps_a_separate_identity(fake, tmp_p
     assert lib["id"] == "@rpath/libsherpa-onnx-c-api.dylib" and lib["rpaths"] == ["@loader_path"]
     calls = _calls(env)
     signs = [c for c in calls if c[:5] == ["codesign", "--force", "-s", "-", "--identifier"]]
-    assert len(signs) == 1 and signs[0][5:8] == [PREVIEW_ID, "--requirements", f'=designated => identifier "{PREVIEW_ID}"']
+    assert len(signs) == 1 and signs[0][5] == PREVIEW_ID and "--requirements" not in signs[0]
+    bare = _run("verify_gpui_package.sh", dict(env, FAULTS="BARE_REQ"), out / _asset(f"macos-{arch}"))
+    assert bare.returncode != 0 and "bare bundle identifier" in bare.stderr, bare.stderr
     lib_signs = [c for c in calls if c[:4] == ["codesign", "--force", "-s", "-"] and c[-1].endswith(".dylib")]
     assert len(lib_signs) == 2
     assert calls.index(lib_signs[-1]) < calls.index(signs[0]), "nested libraries are signed before the bundle"

@@ -132,8 +132,10 @@ def http_request(ctx: ProviderContext, method: str, url: str, *, headers: dict |
         session.trust_env = trust_env
     except AttributeError:
         pass
+    req_headers = {k: v for k, v in (headers or {}).items() if k.lower() != "via"}
+    req_headers["Via"] = "1.1 localflow-agent"
     try:
-        response = session.request(method, url, headers=headers or {}, json=json_body,
+        response = session.request(method, url, headers=req_headers, json=json_body,
                                    timeout=HTTP_TIMEOUT_SECONDS, allow_redirects=False,
                                    stream=True)
     except Exception as exc:  # noqa: BLE001 - requests' many transport errors

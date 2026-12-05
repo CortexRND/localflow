@@ -536,9 +536,12 @@ pub fn read_transcript_log(path: &Path) -> std::io::Result<String> {
     .into())
 }
 pub fn latest_transcript_log(root: &Path) -> std::io::Result<Option<PathBuf>> {
-    fn visit(root: &Path, paths: &mut Vec<PathBuf>) -> std::io::Result<()> {
-        for entry in fs::read_dir(root)? {
+    fn visit(dir: &Path, canon_root: &Path, paths: &mut Vec<PathBuf>) -> std::io::Result<()> {
+        for entry in fs::read_dir(dir)? {
             let path = entry?.path();
+            if fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+                continue;
+            }
             if path.is_file()
                 && path.file_name().is_some_and(|s| {
                     if cfg!(windows) {
@@ -550,19 +553,27 @@ pub fn latest_transcript_log(root: &Path) -> std::io::Result<Option<PathBuf>> {
                     }
                 })
             {
-                paths.push(path);
-            } else if path.is_dir() && !path.is_symlink() {
-                visit(&path, paths)?;
+                if fs::canonicalize(&path).is_ok_and(|resolved| resolved.starts_with(canon_root)) {
+                    paths.push(path);
+                }
+            } else if path.is_dir()
+                && fs::canonicalize(&path).is_ok_and(|resolved| resolved.starts_with(canon_root))
+            {
+                visit(&path, canon_root, paths)?;
             }
         }
         Ok(())
     }
     let root = expand(root);
-    if !root.is_dir() {
+    if !root.is_dir() || fs::symlink_metadata(&root).is_ok_and(|meta| meta.file_type().is_symlink())
+    {
         return Ok(None);
     }
+    let Ok(canon_root) = fs::canonicalize(&root) else {
+        return Ok(None);
+    };
     let mut paths = Vec::new();
-    visit(&root, &mut paths)?;
+    visit(&root, &canon_root, &mut paths)?;
     let mut best = None;
     let mut stamp = None;
     for path in paths {

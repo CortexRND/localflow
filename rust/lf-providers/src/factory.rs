@@ -22,6 +22,16 @@ pub fn llm_api_key<C: LlmConfig>(config: &C, secrets: &dyn SecretStore) -> Strin
             secrets.get(name)
         });
     }
+    let bound = secrets.get(activation::LEGACY_ENDPOINT_SECRET);
+    let bound_lower = bound.to_ascii_lowercase();
+    if !bound.is_empty()
+        && (bound == "__unbound__"
+            || bound_lower.starts_with("http://")
+            || bound_lower.starts_with("https://"))
+        && bound != activation::endpoint(&config.get_str("llm_base_url"))
+    {
+        return String::new();
+    }
     secrets.get("llm_api_key")
 }
 

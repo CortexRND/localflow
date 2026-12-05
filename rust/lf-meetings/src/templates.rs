@@ -90,7 +90,10 @@ pub fn load_templates(user_dir: Option<&Path>) -> BTreeMap<String, MeetingTempla
     }
     if let Some(dir) = user_dir {
         let dir = crate::expand(dir);
-        let mut paths: Vec<_> = fs::read_dir(dir)
+        let Ok(root) = fs::canonicalize(&dir) else {
+            return templates;
+        };
+        let mut paths: Vec<_> = fs::read_dir(&dir)
             .into_iter()
             .flatten()
             .flatten()
@@ -111,6 +114,11 @@ pub fn load_templates(user_dir: Option<&Path>) -> BTreeMap<String, MeetingTempla
             paths.sort();
         }
         for path in paths {
+            let safe = fs::symlink_metadata(&path).is_ok_and(|meta| !meta.file_type().is_symlink())
+                && fs::canonicalize(&path).is_ok_and(|resolved| resolved.starts_with(&root));
+            if !safe {
+                continue;
+            }
             if path.metadata().is_ok_and(|m| m.len() <= MAX_TEMPLATE_BYTES) {
                 if let Ok(text) = crate::read_text(&path) {
                     let id = path

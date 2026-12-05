@@ -454,8 +454,13 @@ verify_macos() {
         [[ "$file" == */MacOS/lf-desktop ]] || codesign --verify --strict "$file" || die "invalid signature on ${file##*/}"
     done < <(macho_files "$app")
     codesign --verify --deep --strict --verbose=2 "$app" || die "bundle signature does not verify"
-    codesign -d -r- "$app" 2>&1 | grep -F "designated => identifier \"$PREVIEW_ID\"" >/dev/null \
-        || die "designated requirement is not the stable preview identifier"
+    local req
+    req="$(codesign -d -r- "$app" 2>&1)" || die "could not read designated requirement"
+    if printf '%s\n' "$req" | grep -Eq 'designated => identifier "[^"]+"[[:space:]]*$'; then
+        die "designated requirement must not be a bare bundle identifier"
+    fi
+    printf '%s\n' "$req" | grep -Eq 'cdhash|anchor' \
+        || die "designated requirement must be cdhash-pinned or certificate-anchored"
     smoke "$app/Contents/MacOS/lf-desktop" "$version"
     echo "Verified macOS bundle (ad-hoc signed; minimum macOS $(macos_minos "$app"))"
 }

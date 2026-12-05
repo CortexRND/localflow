@@ -10,11 +10,11 @@ ROOT = Path(__file__).resolve().parents[1]
 BASH = shutil.which("bash") if os.name != "nt" else None
 
 
-def test_rust_bundle_uses_stable_designated_requirement_and_icon() -> None:
+def test_rust_bundle_uses_cdhash_ad_hoc_signing_and_icon() -> None:
     script = (ROOT / "scripts/build_rust_app.sh").read_text(encoding="utf-8")
     assert 'bundle_id="$(plutil -extract CFBundleIdentifier raw -o - "$plist")"' in script
-    assert r'requirement="designated => identifier \"$bundle_id\""' in script
-    assert '--identifier "$bundle_id" --requirements "=$requirement" "$bundle"' in script
+    assert "--requirements" not in script
+    assert 'codesign --force -s - --identifier "$bundle_id" "$bundle"' in script
     assert 'codesign --verify --deep --strict' in script
     assert '"$ROOT/packaging/macos/LocalFlow.icns" "$resources/LocalFlow.icns"' in script
     assert 'plutil -insert CFBundleIconFile -string LocalFlow.icns "$plist"' in script

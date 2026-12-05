@@ -90,6 +90,50 @@ pub struct WriteNote<'a> {
     pub template: &'a str,
     pub generated_title: bool,
 }
+fn resolve_maybe_missing(path: &Path) -> Option<PathBuf> {
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().ok()?.join(path)
+    };
+    if let Ok(canon) = fs::canonicalize(&abs) {
+        return Some(canon);
+    }
+    let mut cur = abs;
+    let mut tail = Vec::new();
+    while !cur.exists() {
+        let name = cur.file_name()?.to_os_string();
+        tail.push(name);
+        cur = cur.parent()?.to_path_buf();
+    }
+    let mut base = fs::canonicalize(&cur).ok()?;
+    for part in tail.into_iter().rev() {
+        base.push(part);
+    }
+    Some(base)
+}
+
+fn path_stays_in_vault(vault: &Path, folder: &Path, target: &Path) -> bool {
+    use std::path::Component;
+    if folder.is_absolute()
+        || folder.components().any(|c| {
+            matches!(
+                c,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+            )
+        })
+    {
+        return false;
+    }
+    let Some(vault_root) = resolve_maybe_missing(vault) else {
+        return false;
+    };
+    let Some(resolved) = resolve_maybe_missing(target) else {
+        return false;
+    };
+    resolved.starts_with(&vault_root)
+}
+
 impl ObsidianWriter {
     pub fn new(vault: &Path, notes_folder: &Path, logs_folder: &Path) -> Self {
         Self {
@@ -109,8 +153,25 @@ impl ObsidianWriter {
         let stamp = n.started_at.format("%Y-%m-%d %H%M");
         let notes_dir = self.vault.join(&self.notes_folder).join(&category);
         let logs_dir = self.vault.join(&self.logs_folder).join(&category);
+        if !path_stays_in_vault(&self.vault, &self.notes_folder, &notes_dir)
+            || !path_stays_in_vault(&self.vault, &self.logs_folder, &logs_dir)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "meeting note path escapes vault",
+            ));
+        }
         fs::create_dir_all(&notes_dir)?;
         fs::create_dir_all(&logs_dir)?;
+        let vault_root = fs::canonicalize(&self.vault)?;
+        let resolved_notes = fs::canonicalize(&notes_dir)?;
+        let resolved_logs = fs::canonicalize(&logs_dir)?;
+        if !resolved_notes.starts_with(&vault_root) || !resolved_logs.starts_with(&vault_root) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "meeting note path escapes vault",
+            ));
+        }
         let (notes_path, log_path) = reserve(&notes_dir, &logs_dir, &format!("{stamp} {title}"))?;
         let minutes = (n.duration_seconds / 60.0).floor() as i64;
         let speakers = diarized_speakers(n.segments);
@@ -181,5 +242,25 @@ impl ObsidianWriter {
             title: heading,
             meeting_id,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn path_stays_in_vault_accepts_nonexistent_relative_vault() {
+        let vault = Path::new("nonexistent-relative-vault-test");
+        let folder = Path::new("Meetings/2026");
+        let target = vault.join(folder);
+        assert!(path_stays_in_vault(vault, folder, &target));
+
+        let escape_folder = Path::new("../outside");
+        assert!(!path_stays_in_vault(
+            vault,
+            escape_folder,
+            &vault.join(escape_folder)
+        ));
     }
 }

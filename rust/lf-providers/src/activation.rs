@@ -16,6 +16,7 @@ use std::sync::OnceLock;
 
 pub const PREFIX: &str = "llm_activation_";
 pub const INDEX_NAME: &str = "llm_activation_index";
+pub const LEGACY_ENDPOINT_SECRET: &str = "llm_api_key_endpoint";
 
 fn ref_pattern() -> &'static Regex {
     static PATTERN: OnceLock<Regex> = OnceLock::new();

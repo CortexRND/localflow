@@ -518,3 +518,95 @@ def test_secret_source_is_not_exposed(env):
     assert env.manager.profiles.get(pid)["secret_source"] == "keyring"
     listed = validate_response(env.client.get(route), "GET", route)["profiles"]
     assert "secret_source" not in listed[0] and "secret_origin" not in listed[0]
+
+
+# -- H-01 regressions (loopback SSRF via HTTP agent profiles) -----------------------
+
+
+def test_http_profiles_and_provider_secrets_stay_local_even_with_allow_remote(env):
+    route = "/api/agents/http-profiles"
+    body = {"label": "Agent", "base_url": "https://agents.example.com",
+            "headers": {"Authorization": "Bearer {secret}"},
+            "start": {"method": "POST", "path": "/runs"}}
+    pid = validate_response(env.client.post(route, json=body), "POST", route)["id"]
+    env.set_config(agent_allow_remote=True)
+    remote = _remote_client()
+    for method, path, payload in [
+        ("POST", route, body),
+        ("PUT", f"{route}/{pid}", {"label": "Renamed"}),
+        ("DELETE", f"{route}/{pid}", None),
+        ("PUT", "/api/agents/providers/http/secret", {"profile": pid, "value": "secret-val"}),
+        ("PUT", "/api/agents/providers/devin/secret", {"value": "secret-val"}),
+    ]:
+        response = remote.request(method, path, json=payload)
+        assert response.status_code == 403, f"{method} {path}: {response.text}"
+        assert response.json()["code"] == "local_only"
+        validate(response.json(), "Error")
+
+
+def test_http_profile_rejects_own_server_loopback_port(env):
+    route = "/api/agents/http-profiles"
+    own_port = server._config.server_port
+    for base in (
+        f"http://127.0.0.1:{own_port}",
+        f"http://localhost:{own_port}",
+        f"http://[::1]:{own_port}",
+    ):
+        body = {"label": "Self", "base_url": base, "start": {"method": "POST", "path": "/api/config"}}
+        response = env.client.post(route, json=body)
+        assert response.status_code == 400, f"{base}: {response.text}"
+        assert "LocalFlow server" in response.text
+        validate_response(response, "POST", route)
+    # Updates moving an existing profile onto the server's own port are also rejected.
+    ok_body = {"label": "Other", "base_url": f"http://127.0.0.1:{own_port + 1}",
+               "start": {"method": "POST", "path": "/runs"}}
+    pid = validate_response(env.client.post(route, json=ok_body), "POST", route)["id"]
+    moved = env.client.put(f"{route}/{pid}", json={"base_url": f"http://127.0.0.1:{own_port}"})
+    assert moved.status_code == 400
+    assert "LocalFlow server" in moved.text
+
+
+def test_outbound_agent_http_request_sets_via_header_and_blocks_local_gate(env):
+    from localflow.agents.models import AgentSession, ProviderError
+    from localflow.agents.providers.base import ProviderContext, http_request
+    from localflow.agents.providers.http import HttpProvider
+
+    captured: list[dict] = []
+
+    class FakeResponse:
+        status_code = 200
+        headers = {}
+
+        def iter_content(self, _size):
+            yield b'{"ok": true}'
+
+        def close(self):
+            pass
+
+    class FakeSession:
+        def request(self, method, url, *, headers, json, timeout, allow_redirects, stream):
+            captured.append(dict(headers))
+            return FakeResponse()
+
+    ctx = ProviderContext(http=FakeSession)
+    status, _, _ = http_request(ctx, "GET", "http://127.0.0.1:9999/test", headers={"via": "spoofed"})
+    assert status == 200
+    assert captured == [{"Via": "1.1 localflow-agent"}]
+    # A loopback request carrying that Via header is never treated as local.
+    via_client = TestClient(server.app, base_url="http://127.0.0.1:8756", client=("127.0.0.1", 1),
+                            headers={"X-Localflow-Token": TOKEN, "Via": "1.1 localflow-agent"})
+    res = via_client.put("/api/config", json={"agents": {"allow_remote": True}})
+    assert res.status_code == 403
+    # Defense in depth: HttpProvider._send refuses own loopback port even if loaded from disk.
+    provider = HttpProvider(server._config, ctx, {
+        "id": "p1",
+        "label": "Disk",
+        "base_url": f"http://127.0.0.1:{server._config.server_port}",
+        "headers": {},
+        "start": {"method": "PUT", "path": "/api/config"},
+    })
+    session = AgentSession(id="s1", provider="http", profile="p1", prompt="x")
+    with pytest.raises(ProviderError) as exc_info:
+        provider._send("start", session)
+    assert exc_info.value.code == "internal"
+    assert "LocalFlow server" in exc_info.value.message

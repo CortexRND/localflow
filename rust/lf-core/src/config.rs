@@ -208,6 +208,7 @@ enum FieldType {
 const FIELD_TYPES: &[(&str, FieldType)] = &[
     ("dictation_enabled", FieldType::Bool),
     ("dictation_toggle_hotkey", FieldType::Str),
+    ("llm_base_url", FieldType::Str),
     ("llm_key_ref", FieldType::Str),
     ("llm_fast_model", FieldType::Str),
     ("paste_last_hotkey", FieldType::Str),
@@ -221,6 +222,8 @@ const FIELD_TYPES: &[(&str, FieldType)] = &[
     ("keep_audio_clips", FieldType::Int),
     ("capture_system_audio", FieldType::Bool),
     ("system_audio_device", FieldType::Str),
+    ("notes_folder", FieldType::Str),
+    ("logs_folder", FieldType::Str),
     ("meeting_default_template", FieldType::Str),
     ("meeting_templates_dir", FieldType::Str),
     ("speaker_diarization", FieldType::Bool),
@@ -970,6 +973,88 @@ fn enum_rejects(field: &str, value: &Value) -> bool {
     }
 }
 
+/// Python `_valid_llm_base_url`: http(s) URL with a hostname and valid port,
+/// no credentials, query, or fragment.
+fn valid_llm_base_url(value: &str) -> bool {
+    let url = py_strip(value);
+    if url.is_empty() || url.chars().any(|c| matches!(c, '\0' | '\n' | '\r')) {
+        return false;
+    }
+    if url.contains('?') || url.contains('#') {
+        return false;
+    }
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return false;
+    };
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return false;
+    }
+    let authority = rest.split('/').next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    let (host, port_opt) = if let Some(after_open) = authority.strip_prefix('[') {
+        let Some((ipv6, tail)) = after_open.split_once(']') else {
+            return false;
+        };
+        if ipv6.is_empty() {
+            return false;
+        }
+        if tail.is_empty() {
+            (ipv6, None)
+        } else if let Some(port) = tail.strip_prefix(':') {
+            (ipv6, Some(port))
+        } else {
+            return false;
+        }
+    } else if let Some((h, p)) = authority.split_once(':') {
+        (h, Some(p))
+    } else {
+        (authority, None)
+    };
+    if host.is_empty() || host.chars().any(char::is_whitespace) {
+        return false;
+    }
+    if let Some(port) = port_opt {
+        if port.is_empty()
+            || !port.bytes().all(|b| b.is_ascii_digit())
+            || port.parse::<u16>().is_err()
+        {
+            return false;
+        }
+    }
+    true
+}
+
+/// Python `_valid_relative_folder`: non-empty relative path without `..`,
+/// absolute roots, drive prefixes, or control characters.
+fn valid_relative_folder(value: &str) -> bool {
+    if value.is_empty()
+        || py_strip(value).is_empty()
+        || value.chars().any(|c| matches!(c, '\0' | '\n' | '\r'))
+    {
+        return false;
+    }
+    let normalized = value.replace('\\', "/");
+    if normalized.starts_with('/')
+        || (normalized.len() >= 2 && normalized.as_bytes()[1] == b':')
+        || py_isabs(value)
+    {
+        return false;
+    }
+    let parts: Vec<&str> = normalized.split('/').filter(|p| !p.is_empty()).collect();
+    !parts.is_empty()
+        && !parts.contains(&"..")
+        && !Path::new(value).components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::ParentDir
+                    | std::path::Component::RootDir
+                    | std::path::Component::Prefix(_)
+            )
+        })
+}
+
 /// Python `_valid_field_value` for fields listed in `_FIELD_TYPES`.
 fn valid_field_value(field: &str, value: &Value) -> bool {
     let Some(kind) = field_type(field) else {
@@ -1010,6 +1095,12 @@ fn valid_field_value(field: &str, value: &Value) -> bool {
             value,
             Value::Number(number) if number.as_i64().is_some_and(|n| (0..=10).contains(&n))
         );
+    }
+    if field == "notes_folder" || field == "logs_folder" {
+        return matches!(value, Value::String(text) if valid_relative_folder(text));
+    }
+    if field == "llm_base_url" {
+        return matches!(value, Value::String(text) if valid_llm_base_url(text));
     }
     if field == "llm_key_ref" {
         return matches!(value, Value::String(text) if text.is_empty() || is_llm_activation_ref(text));

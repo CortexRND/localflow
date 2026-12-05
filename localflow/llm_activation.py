@@ -31,6 +31,7 @@ log = logging.getLogger("localflow.llm_activation")
 
 PREFIX = "llm_activation_"
 INDEX_NAME = "llm_activation_index"
+LEGACY_ENDPOINT_SECRET = "llm_api_key_endpoint"
 _REF = re.compile(r"llm_activation_([a-z][a-z0-9]{0,31})_([0-9a-f]{32})")
 
 
