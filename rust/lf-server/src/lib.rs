@@ -537,11 +537,11 @@ fn bind_legacy_llm_key_on_endpoint_change(
         return Ok(false);
     }
     let bound = if old_ep != new_ep {
-        old_ep.as_str()
+        old_ep
     } else {
-        "__unbound__"
+        format!("{old_ep}#provider={old_provider}")
     };
-    lf_core::secrets::set_secret("llm_api_key_endpoint", bound)
+    lf_core::secrets::set_secret("llm_api_key_endpoint", &bound)
         .map_err(|_| "could not bind existing llm_api_key to previous endpoint".to_string())?;
     Ok(true)
 }

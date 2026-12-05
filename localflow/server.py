@@ -739,7 +739,7 @@ def _bind_legacy_llm_key_on_endpoint_change(old_config: Config, new_config: Conf
         return False
     if get_secret(llm_activation.LEGACY_ENDPOINT_SECRET):
         return False
-    bound = old_ep if old_ep != new_ep else "__unbound__"
+    bound = old_ep if old_ep != new_ep else f"{old_ep}#provider={old_config.llm_provider}"
     try:
         set_secret(llm_activation.LEGACY_ENDPOINT_SECRET, bound)
     except SecretsUnavailable as exc:
