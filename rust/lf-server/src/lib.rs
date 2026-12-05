@@ -523,8 +523,8 @@ fn bind_legacy_llm_key_on_endpoint_change(
     old_config: &Config,
     new_config: &Config,
 ) -> Result<bool, String> {
-    let old_provider = old_config.field_str("llm_provider").unwrap_or("");
-    let new_provider = new_config.field_str("llm_provider").unwrap_or("");
+    let old_provider = old_config.field_str("llm_provider").unwrap_or_default();
+    let new_provider = new_config.field_str("llm_provider").unwrap_or_default();
     let old_ep = config::llm_endpoint(old_config.field("llm_base_url").unwrap_or(&Value::Null));
     let new_ep = config::llm_endpoint(new_config.field("llm_base_url").unwrap_or(&Value::Null));
     if old_provider == new_provider && old_ep == new_ep {
