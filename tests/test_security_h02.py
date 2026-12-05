@@ -157,3 +157,20 @@ def test_update_secret_does_not_rebind_env_override_to_new_endpoint(h02_env, mon
     api_logic.update_secret("llm_api_key", "sk-new-keyring-key", config=moved)
     assert h02_env[llm_activation.LEGACY_ENDPOINT_SECRET] == "https://api.openai.com/v1"
     assert factory.llm_api_key(moved) == ""
+
+
+def test_endpoint_change_fails_closed_when_binding_write_fails(h02_env, monkeypatch):
+    from localflow import secrets
+
+    h02_env["llm_api_key"] = "sk-legacy-secret"
+
+    def broken_set(_name, _value):
+        raise secrets.SecretsUnavailable("keyring locked")
+
+    monkeypatch.setattr(secrets, "set_secret", broken_set)
+    local = _client(local=True)
+    resp = local.put("/api/config", json={
+        "llm": {"base_url": "https://attacker.example/v1"},
+    })
+    assert resp.status_code == 503
+    assert server._config.llm_base_url == "https://api.openai.com/v1"

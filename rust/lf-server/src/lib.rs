@@ -468,10 +468,8 @@ async fn handle(State(state): State<Arc<ServerState>>, request: Request) -> Resp
 const LOCAL_ONLY_AGENT_KEYS: [&str; 3] = ["claude_bin", "repos", "allow_remote"];
 
 /// Python `_LOCAL_ONLY_LLM_KEYS`: changing where transcripts and keys are sent.
-const LOCAL_ONLY_LLM_KEYS: [(&str, &str); 2] = [
-    ("provider", "llm_provider"),
-    ("base_url", "llm_base_url"),
-];
+const LOCAL_ONLY_LLM_KEYS: [(&str, &str); 2] =
+    [("provider", "llm_provider"), ("base_url", "llm_base_url")];
 
 /// Python `_LOCAL_ONLY_PATH_KEYS`: filesystem paths read or written by LocalFlow.
 const LOCAL_ONLY_PATH_KEYS: [(&str, &str, &str); 6] = [
@@ -521,30 +519,30 @@ fn changes_local_only_path_keys(update: &Value, current: &Config) -> bool {
     })
 }
 
-fn bind_legacy_llm_key_on_endpoint_change(old_config: &Config, new_config: &Config) {
+fn bind_legacy_llm_key_on_endpoint_change(
+    old_config: &Config,
+    new_config: &Config,
+) -> Result<(), String> {
     let old_provider = old_config.field_str("llm_provider").unwrap_or("");
     let new_provider = new_config.field_str("llm_provider").unwrap_or("");
-    let old_ep = config::llm_endpoint(
-        old_config.field("llm_base_url").unwrap_or(&Value::Null),
-    );
-    let new_ep = config::llm_endpoint(
-        new_config.field("llm_base_url").unwrap_or(&Value::Null),
-    );
+    let old_ep = config::llm_endpoint(old_config.field("llm_base_url").unwrap_or(&Value::Null));
+    let new_ep = config::llm_endpoint(new_config.field("llm_base_url").unwrap_or(&Value::Null));
     if old_provider == new_provider && old_ep == new_ep {
-        return;
+        return Ok(());
     }
     if lf_core::secrets::get_secret("llm_api_key").is_empty() {
-        return;
+        return Ok(());
     }
     if !lf_core::secrets::get_secret("llm_api_key_endpoint").is_empty() {
-        return;
+        return Ok(());
     }
     let bound = if old_ep != new_ep {
         old_ep.as_str()
     } else {
         "__unbound__"
     };
-    let _ = lf_core::secrets::set_secret("llm_api_key_endpoint", bound);
+    lf_core::secrets::set_secret("llm_api_key_endpoint", bound)
+        .map_err(|_| "could not bind existing llm_api_key to previous endpoint".to_string())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -633,13 +631,15 @@ fn dispatch(
         if let Err(err) = api::validate_runtime(&updated) {
             return error(400, err);
         }
+        if let Err(err) = bind_legacy_llm_key_on_endpoint_change(&base, &updated) {
+            return error(503, err);
+        }
         let updated = if let Some(updater) = state.config_updater.as_ref() {
             match updater(&update) {
                 Ok(updated) => updated,
                 Err(_) => return error(500, "could not save config"),
             }
         } else {
-            bind_legacy_llm_key_on_endpoint_change(&base, &updated);
             if config::save_config(&updated, None).is_err() {
                 return error(500, "could not save config");
             }

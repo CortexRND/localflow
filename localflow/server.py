@@ -735,15 +735,18 @@ def _bind_legacy_llm_key_on_endpoint_change(old_config: Config, new_config: Conf
     new_ep = llm_activation.endpoint(new_config.llm_base_url)
     if old_config.llm_provider == new_config.llm_provider and old_ep == new_ep:
         return
+    if not get_secret("llm_api_key"):
+        return
+    if get_secret(llm_activation.LEGACY_ENDPOINT_SECRET):
+        return
+    bound = old_ep if old_ep != new_ep else "__unbound__"
     try:
-        if not get_secret("llm_api_key"):
-            return
-        if get_secret(llm_activation.LEGACY_ENDPOINT_SECRET):
-            return
-        bound = old_ep if old_ep != new_ep else "__unbound__"
         set_secret(llm_activation.LEGACY_ENDPOINT_SECRET, bound)
-    except SecretsUnavailable:
-        pass
+    except SecretsUnavailable as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="could not bind existing llm_api_key to previous endpoint",
+        ) from exc
 
 
 @app.put("/api/config")
