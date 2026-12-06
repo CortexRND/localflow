@@ -271,6 +271,11 @@ pub struct SetupFlow {
     /// choice is shown, can be changed on Review and is applied after the
     /// config was saved ([`sync_login`]).
     pub manages_login: bool,
+    /// Whether the login agent was installed when setup opened (or as of the
+    /// last successful Apply); `None` when its status couldn't be read.
+    /// [`sync_login`] changes start at login only when the choice differs,
+    /// so a change made in Settings meanwhile is not reversed.
+    login_baseline: Option<bool>,
     /// The config this draft started from: Apply writes only what the user
     /// changed relative to it (see [`apply`]).
     pub opened: Config,
@@ -346,6 +351,10 @@ impl SetupFlow {
         } else {
             CleanupMode::Off
         };
+        let login_baseline = (manages_login && platform.is_darwin())
+            .then(|| launch_agent.status().ok())
+            .flatten()
+            .map(|status| status != "not installed");
         let mut visited = [false; 7];
         visited[0] = true;
         let mut flow = SetupFlow {
@@ -377,6 +386,7 @@ impl SetupFlow {
             simulated,
             darwin: platform.is_darwin(),
             manages_login,
+            login_baseline,
             opened: config.clone(),
             acknowledged: None,
             speech_selected: !speech_saved,
@@ -1020,6 +1030,7 @@ impl SetupFlow {
             opened: self.opened.clone(),
             acknowledged: self.acknowledged.clone(),
             speech_selected: self.speech_selected,
+            login_baseline: self.login_baseline,
         })
     }
 
@@ -1028,6 +1039,7 @@ impl SetupFlow {
             Ok(path) => {
                 self.initial = self.choices.clone();
                 self.initial_speech_selected = self.speech_selected;
+                self.login_baseline = Some(self.choices.start_on_login);
                 Applying::Done(path)
             }
             Err(ApplyFailure::Conflict { fields, latest }) => {
@@ -1358,6 +1370,8 @@ pub struct ApplyJob {
     /// The speech model is the user's intent (see `SetupFlow::speech_kept`);
     /// when false the speech group is never written.
     pub speech_selected: bool,
+    /// `SetupFlow::login_baseline`: start at login as setup found it.
+    pub login_baseline: Option<bool>,
 }
 
 /// Fields that only make sense together. When the user changes any member,
@@ -1466,7 +1480,10 @@ pub fn legacy_speech_saved(root: &crate::data::DataRoot) -> bool {
 
 /// After a successful [`apply`], in the app that manages start at login:
 /// make the login agent match the choice, with `lf-ui`'s setup rule
-/// (`lf_ui::launch_agent::sync_start_on_login`). A failure never undoes the
+/// (`lf_ui::launch_agent::sync_start_on_login`). Like the config fields, it
+/// is written only when the draft changes it: a choice equal to the state
+/// setup found (`job.login_baseline`) leaves the agent alone, so a newer
+/// change made in Settings while setup was paused stands. A failure never undoes the
 /// saved setup; it comes back as the message to show. Blocking (it may run
 /// the bundled helper); call off the UI thread.
 pub fn sync_login(
@@ -1475,7 +1492,7 @@ pub fn sync_login(
     darwin: bool,
     launch_agent: &dyn LaunchAgent,
 ) -> Option<String> {
-    if !manages_login || !darwin {
+    if !manages_login || !darwin || job.login_baseline == Some(job.choices.start_on_login) {
         return None;
     }
     lf_ui::launch_agent::sync_start_on_login(job.choices.start_on_login, launch_agent)
@@ -3633,7 +3650,10 @@ mod login_tests {
             .unwrap();
         let agent = FakeLaunchAgent::new("not installed");
         assert_eq!(sync_login(&job, true, true, &agent), None);
-        assert_eq!(agent.calls(), vec!["status"], "nothing to opt out of");
+        assert!(
+            agent.calls().is_empty(),
+            "an unchanged choice never touches the agent"
+        );
 
         let mut on = flow(&configured(), "not installed", true);
         on.set_start_on_login(true);
@@ -3651,5 +3671,77 @@ mod login_tests {
         );
         // Off macOS nothing is synced, whatever the flag says.
         assert_eq!(sync_login(&job, true, false, &Refusing("running")), None);
+    }
+
+    /// Status unreadable when setup opened.
+    struct Unreadable;
+
+    impl LaunchAgent for Unreadable {
+        fn status(&self) -> Result<String, String> {
+            Err("launchctl print failed".into())
+        }
+        fn install(&self) -> Result<(), String> {
+            Ok(())
+        }
+        fn uninstall(&self) -> Result<(), String> {
+            Ok(())
+        }
+        fn disable_autostart(&self) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_resumed_setup_keeps_a_login_change_made_in_settings() {
+        // Setup opened with start at login on; the user paused it, turned
+        // start at login off in Settings, resumed and applied an unrelated
+        // change: the newer Settings choice stands.
+        let mut flow = flow(&configured(), "running (com.cortexrnd.localflow)", true);
+        assert!(flow.choices.start_on_login);
+        flow.choices.hotkey = "f13".into();
+        let job = flow.begin_apply().unwrap();
+        let agent = FakeLaunchAgent::new("not installed");
+        assert_eq!(sync_login(&job, true, true, &agent), None);
+        assert!(agent.calls().is_empty(), "Settings' choice is not reversed");
+        // ...and the other way round.
+        let mut flow = self::flow(&configured(), "not installed", true);
+        let job = flow.begin_apply().unwrap();
+        let agent = FakeLaunchAgent::new("running (com.cortexrnd.localflow)");
+        assert_eq!(sync_login(&job, true, true, &agent), None);
+        assert!(agent.calls().is_empty());
+        flow.apply_done(Ok("config.toml".into()));
+
+        // Changed in setup and applied: the applied value is the new
+        // baseline, so a later Settings change survives the next Apply.
+        let mut flow = self::flow(&configured(), "not installed", true);
+        flow.set_start_on_login(true);
+        let job = flow.begin_apply().unwrap();
+        let agent = FakeLaunchAgent::new("not installed");
+        assert_eq!(sync_login(&job, true, true, &agent), None);
+        assert_eq!(agent.calls(), vec!["install"]);
+        flow.apply_done(Ok("config.toml".into()));
+        flow.choices.hotkey = "f14".into();
+        let job = flow.begin_apply().unwrap();
+        let agent = FakeLaunchAgent::new("not installed"); // turned off in Settings
+        assert_eq!(sync_login(&job, true, true, &agent), None);
+        assert!(agent.calls().is_empty());
+
+        // A first run still installs the default-on agent.
+        let job = self::flow(&Config::defaults_for(true), "not installed", true)
+            .begin_apply()
+            .unwrap();
+        let agent = FakeLaunchAgent::new("not installed");
+        assert_eq!(sync_login(&job, true, true, &agent), None);
+        assert_eq!(agent.calls(), vec!["install"]);
+
+        // Status unknown when setup opened: the choice is synced as before.
+        let (platform, hw) = darwin();
+        let job = SetupFlow::new(&configured(), &hw, &platform, &Unreadable, true, true, true)
+            .unwrap()
+            .begin_apply()
+            .unwrap();
+        let agent = FakeLaunchAgent::new("running (com.cortexrnd.localflow)");
+        assert_eq!(sync_login(&job, true, true, &agent), None);
+        assert_eq!(agent.calls(), vec!["status", "disable_autostart"]);
     }
 }
