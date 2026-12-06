@@ -985,6 +985,54 @@ def test_install_sh_python_switch_back_stops_the_native_app_before_loading_pytho
 
 
 @pytest.mark.skipif(BASH is None, reason="requires bash")
+def test_install_sh_python_switch_back_to_an_old_ref_uses_the_live_apps_helper(tmp_path: Path) -> None:
+    """LOCALFLOW_REF=<pre-v0.2.6>: that release's helper has no stop-app and
+    its restore-python recognises only an lf-hub agent, so an lf-desktop
+    agent would be left pointing at the deleted app. The live app's newer
+    helper stops the app and restores the Python agent instead."""
+    sandbox = Sandbox(tmp_path)
+    sandbox.stub_tool.write_text(
+        f"{STUB_TOOL}\nREPO = {str(ROOT)!r}\n{REAL_LF_TOOLS}", encoding="utf-8"
+    )
+    src = tmp_path / "src-v1" / "localflow-main"
+    old_helper = src / "scripts" / "macos_launchagent.sh"
+    old_helper.parent.mkdir(parents=True)
+    old_helper.write_text(
+        '#!/bin/bash\n'
+        'case "${1:-}" in\n'
+        '    restore-python|install-rust|restart-rust|disable-autostart|uninstall) echo "old-helper $1" >> "$STUB_LOG" ;;\n'
+        '    *) exit 2 ;;\n'
+        'esac\n'
+    )
+    sandbox.make_tarball("v1")
+    (sandbox.tools / "bash").symlink_to(BASH)
+    grep = shutil.which("grep")
+    assert grep is not None
+    (sandbox.tools / "grep").symlink_to(grep)  # tells the helpers apart
+    apps = sandbox.home / "Applications"
+    app = apps / appbundle.MAIN_APP_NAME
+    _native_bundle(app, native_exe="lf-desktop")
+    new_helper = app / "Contents" / "Resources" / "macos_launchagent.sh"
+    new_helper.parent.mkdir(parents=True)
+    new_helper.write_text(
+        '#!/bin/bash\n'
+        'state=gone; [[ -d "$HOME/Applications/LocalFlow.app" ]] && state=present\n'
+        'case "${1:-}" in\n'
+        '    stop-app) echo "new-helper stop-app app-$state" >> "$STUB_LOG" ;;\n'
+        '    restore-python) echo "new-helper restore-python app-$state" >> "$STUB_LOG" ;;\n'
+        'esac\n'
+    )
+
+    result = sandbox.run()
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    helper_calls = [call for call in sandbox.calls() if "-helper " in call]
+    assert helper_calls == ["new-helper stop-app app-present", "new-helper restore-python app-present"]
+    info = plistlib.loads((app / "Contents" / "Info.plist").read_bytes())
+    assert info["CFBundleExecutable"] == "launcher"
+
+
+@pytest.mark.skipif(BASH is None, reason="requires bash")
 @pytest.mark.parametrize("native", [True, False], ids=["native", "python"])
 def test_install_sh_deletes_nothing_when_the_native_probe_fails(tmp_path: Path, native: bool) -> None:
     """A probe that crashes answers nothing: under `set -euo pipefail` the

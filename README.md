@@ -135,7 +135,7 @@ speech recognition stay local.
 Download the installer for the pinned release, check its SHA-256, then run it:
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/CortexRND/localflow/v0.2.6/install.sh && echo "e7f7c5bda3494acb464058eb357e46fee70d5818badd91300952c5ce4892876f  install.sh" | sh -c 'if command -v sha256sum >/dev/null 2>&1; then sha256sum -c -; else shasum -a 256 -c -; fi' && bash install.sh
+curl -fsSLO https://raw.githubusercontent.com/CortexRND/localflow/v0.2.6/install.sh && echo "b0207fa166a89dd8970a407be76fcc46abee68a54817360b9b3fb99638bf7c61  install.sh" | sh -c 'if command -v sha256sum >/dev/null 2>&1; then sha256sum -c -; else shasum -a 256 -c -; fi' && bash install.sh
 ```
 
 (The check uses `sha256sum -c -` when available and falls back to
@@ -144,7 +144,7 @@ transcript cleanup, use the same chain with `bash install.sh --with-ollama` as
 the final command:
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/CortexRND/localflow/v0.2.6/install.sh && echo "e7f7c5bda3494acb464058eb357e46fee70d5818badd91300952c5ce4892876f  install.sh" | sh -c 'if command -v sha256sum >/dev/null 2>&1; then sha256sum -c -; else shasum -a 256 -c -; fi' && bash install.sh --with-ollama
+curl -fsSLO https://raw.githubusercontent.com/CortexRND/localflow/v0.2.6/install.sh && echo "b0207fa166a89dd8970a407be76fcc46abee68a54817360b9b3fb99638bf7c61  install.sh" | sh -c 'if command -v sha256sum >/dev/null 2>&1; then sha256sum -c -; else shasum -a 256 -c -; fi' && bash install.sh --with-ollama
 ```
 
 The installer is pinned to release `v0.2.6`. Whether or not git is installed,

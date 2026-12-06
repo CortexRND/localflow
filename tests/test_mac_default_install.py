@@ -694,6 +694,30 @@ def test_rollback_swaps_both_ways_and_restores_login(mac):
     assert not mac.leftovers()
 
 
+def test_rollback_to_a_native_app_saved_without_an_agent_keeps_login_off(mac):
+    # The backed-up lf-hub had start at login turned off (no agent file): the
+    # rollback starts it, then removes and disables its login agent again.
+    mac.seed_hub()
+    mac.agent.unlink()
+    assert mac.run("--no-launch").returncode == 0
+    assert not (mac.backup / f"{LABEL}.plist").exists()
+    mac.calls_log.unlink()
+    result = mac.run("--rollback", launchctl=True)
+    assert result.returncode == 0, result.stderr
+    assert mac.exe() == "lf-hub"
+    assert not mac.agent.exists()
+    launchctl = [c[1:-1] for c in mac.calls() if c[0] == "launchctl"]
+    names = [c[0] for c in launchctl]
+    assert names[-1] == "disable" and "kickstart" in names, launchctl
+    assert "Restarted Rust LocalFlow (PID 4242)" in result.stdout
+    assert launchctl[-1][1] == f"gui/{os.getuid()}/{LABEL}"
+    # The live lf-desktop's agent went to the backup; rolling back again
+    # restores it.
+    assert mac.agent_args(mac.backup / f"{LABEL}.plist")[1:] == ["--background"]
+    assert mac.run("--rollback").returncode == 0
+    _assert_default_app(mac)
+
+
 def test_rollback_to_a_python_app_restores_its_saved_agent(mac):
     _bundle(mac.app, "launcher", runtime=None)
     mac.agent.parent.mkdir(parents=True)

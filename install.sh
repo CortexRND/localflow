@@ -496,6 +496,11 @@ rollback_app() {
                 fi
                 restore_previous_app "$work"
             fi
+            # Saved without a login agent (start at login was off): keep the
+            # restored app running, but do not start it at login.
+            if [[ ! -f "$work/saved-agent.plist" ]]; then
+                bash "$helper" disable-autostart >/dev/null
+            fi
             ;;
         *)
             # A Python app: restore the login agent saved with it, if any.
@@ -1368,6 +1373,13 @@ elif [[ "$OS" == "Linux" ]]; then
 elif [[ "$OS" == "Darwin" ]]; then
     app="$HOME/Applications/LocalFlow.app"
     native_app=0
+    # A release before v0.2.6 (LOCALFLOW_REF) ships a helper without stop-app
+    # whose restore-python ignores an lf-desktop agent, which would be left
+    # pointing at the deleted app: then use the newest helper available.
+    launch_helper=scripts/macos_launchagent.sh
+    if [[ -f "$launch_helper" ]] && ! grep -q 'stop-app)' "$launch_helper"; then
+        launch_helper="$(newest_helper)" || launch_helper=scripts/macos_launchagent.sh
+    fi
     # Switching back to Python replaces a native app. The probe uses only the
     # standard library and mirrors localflow.appbundle.is_native_app, because
     # LOCALFLOW_REF can install an older Python release without that helper; a
@@ -1378,13 +1390,13 @@ elif [[ "$OS" == "Darwin" ]]; then
         # exit before its bundle is deleted, and before the Python login
         # agent starts: a native app still holding the dictation lock would
         # make Python exit at once, and launchd does not restart a clean exit.
-        if [[ -f scripts/macos_launchagent.sh ]] && ! bash scripts/macos_launchagent.sh stop-app "$app"; then
+        if [[ -f "$launch_helper" ]] && ! bash "$launch_helper" stop-app "$app"; then
             echo "Warning: could not stop the running LocalFlow app; quit it if it is still open." >&2
         fi
         native_app=1
     fi
-    if [[ -f scripts/macos_launchagent.sh ]]; then
-        bash scripts/macos_launchagent.sh restore-python "$REPO/.venv/bin/localflow"
+    if [[ -f "$launch_helper" ]]; then
+        bash "$launch_helper" restore-python "$REPO/.venv/bin/localflow"
     fi
     if [[ "$native_app" == 1 ]]; then
         rm -rf "$app"
