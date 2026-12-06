@@ -3524,7 +3524,7 @@ def _rust_consts(source: str) -> dict:
     import re
 
     dotall = re.DOTALL
-    lit = r'"((?:[^"\\]|\\.|\\\n)*)"'
+    lit = r'"((?:[^"\\]|\\.)*)"'
     found = {name: _rust_str(value)
              for name, value in re.findall(rf"pub const (\w+): &str =\s*{lit};", source, dotall)}
     for name, body in re.findall(r"pub const (\w+): \[&str; \d+\] = \[(.*?)\];", source, dotall):

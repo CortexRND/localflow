@@ -940,7 +940,9 @@ def test_macos_11_without_plutil_raw_still_reads_bundles_through_plistbuddy(mac)
     assert "bundle identifier" not in result.stderr
     assert mac.exe() == "lf-hub"
     assert (mac.backup / f"{LABEL}.plist").read_bytes() == old_agent
-    assert any(c[0] == "PlistBuddy" for c in mac.calls())
+    # install.sh prefers the system PlistBuddy, which bypasses the fake on a real Mac.
+    if not Path("/usr/libexec/PlistBuddy").exists():
+        assert any(c[0] == "PlistBuddy" for c in mac.calls())
     # ...and a foreign bundle is still refused on that path.
     shutil.rmtree(mac.app)
     _bundle(mac.app, "lf-hub", "org.example.other")
