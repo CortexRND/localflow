@@ -54,6 +54,47 @@ pub fn sandbox_with(
     }
 }
 
+/// `--handoff` in real mode: `Ok(true)` when the open window got the
+/// request, `Ok(false)` when no window is open (nothing was started).
+pub fn handoff(root: &DataRoot, request: &Request) -> Result<bool, String> {
+    instance::handoff_only(&instance::instance_dir(root), request).map_err(|e| e.to_string())
+}
+
+/// `--background` (the login agent) in real mode: become the window, or
+/// `Ok(None)` when one is already open. Nothing is handed over then, so the
+/// open window is not raised by a login start.
+///
+/// A `--handoff` probe holds the lock for a moment to test it; a login start
+/// that met it would exit 0 and launchd would not retry. So `Busy` is
+/// retried for [`BACKGROUND_RETRY`] before concluding a window is open.
+pub fn background(root: DataRoot) -> Result<Option<Launched>, String> {
+    let dir = instance::instance_dir(&root);
+    match claim_background(&dir, BACKGROUND_RETRY, BACKGROUND_RETRY_STEP)? {
+        Some(owner) => Ok(Some(Launched::Window(Box::new(root), owner))),
+        None => Ok(None),
+    }
+}
+
+/// How long a `--background` start keeps retrying a held window lock.
+pub const BACKGROUND_RETRY: std::time::Duration = std::time::Duration::from_millis(300);
+const BACKGROUND_RETRY_STEP: std::time::Duration = std::time::Duration::from_millis(25);
+
+fn claim_background(
+    dir: &Path,
+    retry_for: std::time::Duration,
+    step: std::time::Duration,
+) -> Result<Option<Instance>, String> {
+    let deadline = std::time::Instant::now() + retry_for;
+    loop {
+        match instance::claim(dir, None).map_err(|e| e.to_string())? {
+            Claim::Owner(owner) => return Ok(Some(owner)),
+            Claim::HandedOff => return Ok(None),
+            Claim::Busy if std::time::Instant::now() >= deadline => return Ok(None),
+            Claim::Busy => std::thread::sleep(step),
+        }
+    }
+}
+
 /// Real mode for an already-resolved root.
 pub fn real(root: DataRoot, request: Request) -> Result<Launched, String> {
     match instance::claim(&instance::instance_dir(&root), Some(request))
@@ -188,6 +229,37 @@ mod tests {
         .unwrap();
         assert!(sandbox(&b, false, Some(Route::Page(Page::Home).into())).is_err());
         assert_eq!(real_owner.take_request(), None);
+    }
+
+    #[test]
+    fn a_background_start_outlasts_a_brief_probe_lock_but_not_a_window() {
+        use std::time::Duration;
+        let base = tempfile::tempdir().unwrap();
+        let dir = base.path().join(instance::REAL_DIR);
+        // A lock held only briefly (a `--handoff` probe): the background
+        // start retries and becomes the window.
+        let Claim::Owner(probe) = instance::claim(&dir, None).unwrap() else {
+            panic!("first claim owns the lock")
+        };
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(60));
+            drop(probe);
+        });
+        let owner = claim_background(&dir, Duration::from_secs(5), Duration::from_millis(5))
+            .unwrap()
+            .expect("the brief holder let go; the login start owns the window");
+        release.join().unwrap();
+        // A window that stays open: the start gives up (exit 0, no second
+        // window) after the bounded retry.
+        let started = std::time::Instant::now();
+        assert!(
+            claim_background(&dir, Duration::from_millis(80), Duration::from_millis(5))
+                .unwrap()
+                .is_none()
+        );
+        assert!(started.elapsed() >= Duration::from_millis(80));
+        assert_eq!(owner.take_request(), None, "nothing was handed over");
+        assert!(BACKGROUND_RETRY >= Duration::from_millis(300));
     }
 
     #[test]

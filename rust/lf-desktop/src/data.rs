@@ -281,10 +281,13 @@ impl Services {
     /// Open with explicit launch capabilities (`--engine`). The sandbox
     /// always gets fakes, whatever `caps` asks for.
     pub fn open_with(root: DataRoot, caps: Capabilities) -> Result<Self> {
+        // The owner flag is re-derived for the root actually opened (never
+        // in the sandbox).
         let caps = Capabilities {
             sandbox: root.is_sandbox(),
             ..caps
-        };
+        }
+        .with_owner(caps.owner);
         if root.is_sandbox() {
             // Belt and braces: any code path reaching lf_core::secrets uses memory.
             lf_core::secrets::set_keyring_backend(Some(Arc::new(
@@ -322,6 +325,7 @@ impl Services {
                     launch_agent: Arc::new(lf_ui::setup_flow::FakeLaunchAgent::new(
                         "not installed",
                     )),
+                    manages_login: false,
                     simulated: true,
                     native_speech: true,
                     speech_reason: None,
@@ -340,7 +344,8 @@ impl Services {
                     platform: Arc::new(crate::controllers::setup_flow::DesktopPlatform::new()),
                     models: Arc::new(lf_ui::setup_backend::FlowModelBackend::default()),
                     meter: Arc::new(crate::controllers::setup_flow::AudioMeterInput),
-                    launch_agent: Arc::new(lf_ui::setup_flow::UnavailableLaunchAgent),
+                    launch_agent: real_launch_agent(&caps),
+                    manages_login: caps.manages_login(),
                     simulated: false,
                     native_speech: caps.native_speech(),
                     speech_reason: caps.native_speech_reason(),
@@ -448,6 +453,17 @@ fn real_storage(caps: &Capabilities) -> Arc<dyn SpeechStorage> {
     })
 }
 
+/// The owner (default macOS app) manages the real login agent through its
+/// bundled helper; any other window leaves start at login to `lf agent`.
+fn real_launch_agent(caps: &Capabilities) -> Arc<dyn lf_ui::setup_flow::LaunchAgent + Send + Sync> {
+    #[cfg(target_os = "macos")]
+    if caps.manages_login() {
+        return Arc::new(lf_ui::launch_agent::NativeLaunchAgent);
+    }
+    let _ = caps;
+    Arc::new(lf_ui::setup_flow::UnavailableLaunchAgent)
+}
+
 #[cfg(feature = "runtime")]
 fn real_retry(secrets: &Arc<dyn SecretStore + Send + Sync>) -> Arc<dyn RetryBackend> {
     Arc::new(crate::controllers::retry::NativeRetry {
@@ -537,10 +553,13 @@ mod tests {
             sandbox: false,
             runtime_compiled: true,
             engine_requested: true,
+            owner: true,
         };
         let services = Services::open_with(root.clone(), caps).unwrap();
         assert!(services.caps.sandbox);
+        assert!(!services.caps.owner, "the sandbox never owns dictation");
         assert!(!services.caps.engine_allowed());
+        assert!(!services.setup.manages_login);
         assert!(!services.caps.real_microphone());
         assert!(services.setup.simulated);
         assert!(services.setup.platform.input_devices().unwrap()[0].contains("example"));

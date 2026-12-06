@@ -388,12 +388,15 @@ def _tree(root: Path) -> dict[str, object]:
     }
 
 
-def _native_bundle(app: Path, *, executable: bool = True, marker: bool = True) -> None:
-    """A LocalFlow.app as scripts/build_rust_app.sh builds it."""
+def _native_bundle(
+    app: Path, *, executable: bool = True, marker: bool = True, native_exe: str = "lf-hub"
+) -> None:
+    """A LocalFlow.app as scripts/build_rust_app.sh (``lf-hub``) or
+    scripts/build_gpui_package.sh (``native_exe="lf-desktop"``) builds it."""
     macos = app / "Contents" / "MacOS"
     macos.mkdir(parents=True)
-    name = "lf-hub" if executable else "launcher"
-    (macos / name).write_bytes(b"\xcf\xfa\xed\xfe native lf-hub")
+    name = native_exe if executable else "launcher"
+    (macos / name).write_bytes(f"\xcf\xfa\xed\xfe native {native_exe}".encode())
     info = {"CFBundleIdentifier": "com.cortexrnd.localflow.app", "CFBundleExecutable": name}
     if marker:
         info["LocalFlowRuntime"] = "rust"
@@ -429,38 +432,50 @@ def test_is_native_app_rule_matches_lf_rs(tmp_path: Path) -> None:
     contents = app / "Contents"
     info = contents / "Info.plist"
     hub = contents / "MacOS" / "lf-hub"
+    desktop = contents / "MacOS" / "lf-desktop"
     hub.parent.mkdir(parents=True)
     assert appbundle.is_native_app(app) is False
+    assert appbundle.NATIVE_EXECUTABLES == ("lf-hub", "lf-desktop")
 
-    def write(plist: object = None, *, raw: bytes | None = None, file: bool = False) -> None:
+    def write(
+        plist: object = None, *, raw: bytes | None = None, file: bool = False, left: Path = hub
+    ) -> None:
         info.unlink(missing_ok=True)
         hub.unlink(missing_ok=True)
+        desktop.unlink(missing_ok=True)
         if raw is not None:
             info.write_bytes(raw)
         elif plist is not None:
             info.write_bytes(plistlib.dumps(plist))
         if file:
-            hub.write_bytes(b"")
+            left.write_bytes(b"")
 
-    # (CFBundleExecutable, LocalFlowRuntime, lf-hub file) -> native
-    for executable, runtime, file, native in [
-        ("launcher", None, False, False),
-        ("launcher", "python", False, False),
-        ("launcher", "rust", False, True),
-        ("lf-hub", None, False, True),
-        ("lf-hub", "python", False, True),
-        # A Python bundle written over a native one, lf-hub left behind.
-        ("launcher", None, True, False),
-        (None, None, True, True),
-        (None, None, False, False),
+    # (CFBundleExecutable, LocalFlowRuntime, native file left) -> native
+    for executable, runtime, left, native in [
+        ("launcher", None, None, False),
+        ("launcher", "python", None, False),
+        ("launcher", "rust", None, True),
+        ("lf-hub", None, None, True),
+        ("lf-hub", "python", None, True),
+        ("lf-desktop", None, None, True),
+        ("lf-desktop", "python", None, True),
+        ("lf-desktop", "rust", None, True),
+        ("lf-desktop-x", None, None, False),
+        ("LF-DESKTOP", None, None, False),
+        # A Python bundle written over a native one, a native file left behind.
+        ("launcher", None, hub, False),
+        ("launcher", None, desktop, False),
+        (None, None, hub, True),
+        (None, None, desktop, True),
+        (None, None, None, False),
     ]:
         plist = {"CFBundleIdentifier": "com.cortexrnd.localflow.app"}
         if executable is not None:
             plist["CFBundleExecutable"] = executable
         if runtime is not None:
             plist["LocalFlowRuntime"] = runtime
-        write(plist, file=file)
-        assert appbundle.is_native_app(app) is native, (executable, runtime, file)
+        write(plist, file=left is not None, left=left or hub)
+        assert appbundle.is_native_app(app) is native, (executable, runtime, left)
 
     # A binary Info.plist (`plutil -convert binary1`) is read too.
     for runtime, native in (("python", False), ("rust", True)):
@@ -474,10 +489,11 @@ def test_is_native_app_rule_matches_lf_rs(tmp_path: Path) -> None:
         for file in (False, True):
             write(raw=raw, file=file)
             assert appbundle.is_native_app(app) is file, (raw, file)
-    for root in (["rust"], "lf-hub"):
+    for root in (["rust"], "lf-hub", "lf-desktop"):
         for file in (False, True):
-            write(root, file=file)
-            assert appbundle.is_native_app(app) is file, (root, file)
+            for left in (hub, desktop):
+                write(root, file=file, left=left)
+                assert appbundle.is_native_app(app) is file, (root, file, left)
     # Only a str marker or executable counts; anything else falls through to lf-hub.
     for plist in ({"CFBundleExecutable": 5}, {"CFBundleExecutable": ["lf-hub"]},
                   {"LocalFlowRuntime": ["rust"], "CFBundleExecutable": b"lf-hub"}):
@@ -487,9 +503,11 @@ def test_is_native_app_rule_matches_lf_rs(tmp_path: Path) -> None:
     write({"LocalFlowRuntime": ["rust"], "CFBundleExecutable": "launcher"}, file=True)
     assert appbundle.is_native_app(app) is False
 
-    # No Info.plist at all: an lf-hub file, or a dangling lf-hub link, decides.
+    # No Info.plist at all: a native file, or a dangling native link, decides.
     write(None)
     assert appbundle.is_native_app(app) is False
+    write(None, file=True, left=desktop)
+    assert appbundle.is_native_app(app) is True
     write(None, file=True)
     assert appbundle.is_native_app(app) is True
     hub.unlink()
@@ -517,8 +535,18 @@ def test_is_native_agent_rule_matches_lf_rs(tmp_path: Path) -> None:
         )
 
     hub = "/Users/a/Applications/LocalFlow.app/Contents/MacOS/lf-hub"
+    desktop = "/Users/a/Applications/LocalFlow.app/Contents/MacOS/lf-desktop"
+    assert launchagent.NATIVE_AGENT_SUFFIXES == (
+        "/Contents/MacOS/lf-hub",
+        "/Contents/MacOS/lf-desktop",
+    )
     for xml, native in [
         (heredoc(hub), True),
+        # The default GPUI app's agent: `[EXE, --background]` (C4).
+        (heredoc(f"{desktop}</string><string>--background"), True),
+        (heredoc(f"{desktop}-x"), False),
+        (heredoc("/Users/a/bin/lf-desktop"), False),
+        (launchagent.plist_content(desktop), True),
         (heredoc("/Users/a &amp; b/LocalFlow.app/Contents/MacOS/lf-hub"), True),
         (heredoc("/Users/a/LocalFlow.app/Contents/MacOS/lf-hub &lt;x&gt;"), False),
         (heredoc("/Users/a/.venv/bin/localflow"), False),
@@ -532,7 +560,7 @@ def test_is_native_agent_rule_matches_lf_rs(tmp_path: Path) -> None:
     ]:
         plist.write_text(xml, encoding="utf-8")
         assert launchagent.is_native_agent(plist) is native, xml
-    for program, native in ((hub, True), ("/Users/a/.venv/bin/localflow", False)):
+    for program, native in ((hub, True), (desktop, True), ("/Users/a/.venv/bin/localflow", False)):
         plist.write_bytes(plistlib.dumps(
             {"Label": "com.cortexrnd.localflow", "ProgramArguments": [program]}, fmt=plistlib.FMT_BINARY
         ))
@@ -592,14 +620,33 @@ def test_install_app_refuses_native_bundle(tmp_path: Path) -> None:
         if key.startswith(f"{appbundle.MAIN_APP_NAME}/")
     }
 
-    # Over a Python bundle, also one with an lf-hub left behind, both install.
-    python_apps = tmp_path / "python-apps"
-    for leftover in (False, True):
-        for name in ("LocalFlow Setup.app", appbundle.MAIN_APP_NAME):
-            bundle = appbundle.install_app(dest_dir=python_apps, python="/usr/bin/python3", name=name)
-            assert (bundle / "Contents" / "MacOS" / "launcher").is_file()
-        if not leftover:
-            (python_apps / appbundle.MAIN_APP_NAME / "Contents" / "MacOS" / "lf-hub").write_bytes(b"old")
+    # Over a Python bundle, also one with an lf-hub or lf-desktop left behind, both install.
+    for left in ("lf-hub", "lf-desktop"):
+        python_apps = tmp_path / f"python-apps-{left}"
+        for leftover in (False, True):
+            for name in ("LocalFlow Setup.app", appbundle.MAIN_APP_NAME):
+                bundle = appbundle.install_app(dest_dir=python_apps, python="/usr/bin/python3", name=name)
+                assert (bundle / "Contents" / "MacOS" / "launcher").is_file()
+            if not leftover:
+                (python_apps / appbundle.MAIN_APP_NAME / "Contents" / "MacOS" / left).write_bytes(b"old")
+
+
+@pytest.mark.parametrize("marker", [True, False], ids=["marker", "executable-only"])
+def test_install_app_refuses_the_default_gpui_bundle(tmp_path: Path, marker: bool) -> None:
+    """The default macOS app (`lf-desktop`, C2) is native to `setup install-app` too."""
+    apps = tmp_path / "Applications"
+    _native_bundle(apps / appbundle.MAIN_APP_NAME, marker=marker, native_exe="lf-desktop")
+    before = _tree(apps)
+    for name, bundle_id, module in (
+        ("LocalFlow Setup.app", "com.cortexrnd.localflow.setup", "localflow.setup_window"),
+        (appbundle.MAIN_APP_NAME, appbundle.MAIN_BUNDLE_ID, appbundle.MAIN_MODULE),
+    ):
+        error = _install_error(
+            dest_dir=apps, python="/usr/bin/python3", name=name, bundle_id=bundle_id, module=module
+        )
+        assert type(error) is appbundle.NativeInstallError
+        assert str(error) == NATIVE_APP_MESSAGE
+    assert _tree(apps) == before
 
 
 def test_appbundle_loads_stdlib_only_for_the_mac_installer_icon() -> None:
@@ -738,6 +785,20 @@ def test_launchagent_install_refuses_native_agent_or_app(tmp_path: Path, monkeyp
     assert type(error) is RuntimeError and str(error) == NATIVE_AGENT_MESSAGE
     assert not plist.exists()
     assert not (tmp_path / ".localflow").exists()
+
+    # The default GPUI app's agent and bundle (`lf-desktop`) own the label too.
+    desktop = app / "Contents" / "MacOS" / "lf-desktop"
+    _native_agent_plist(plist, desktop, tmp_path / ".localflow")
+    agent = plist.read_bytes()
+    error = _agent_install_error()
+    assert plist.read_bytes() == agent
+    assert type(error) is RuntimeError and str(error) == NATIVE_AGENT_MESSAGE
+    plist.unlink()
+    shutil.rmtree(app)
+    _native_bundle(app, marker=False, native_exe="lf-desktop")
+    error = _agent_install_error()
+    assert type(error) is RuntimeError and str(error) == NATIVE_AGENT_MESSAGE
+    assert not plist.exists()
 
     # Control: a Python bundle (lf-hub left behind) and a Python agent are rewritten.
     shutil.rmtree(app)
@@ -878,6 +939,49 @@ def test_install_sh_python_runtime_replaces_any_app_lf_refuses(tmp_path: Path, s
     assert len(probes) == 1 and probes[0].endswith(f" {app}"), probes
     assert calls.index(probes[0]) < calls.index("venv-lf setup install-app")
     assert not [call for call in calls if call.startswith("plutil ")]
+
+
+@pytest.mark.skipif(BASH is None, reason="requires bash")
+@pytest.mark.parametrize("native", [True, False], ids=["native", "python"])
+def test_install_sh_python_switch_back_stops_the_native_app_before_loading_python(
+    tmp_path: Path, native: bool
+) -> None:
+    """The native app (holding the dictation lock) is stopped before
+    `restore-python` loads the Python agent: a Python started while the lock
+    is still held exits at once, and launchd does not restart a clean exit.
+    The bundle is deleted only after both."""
+    sandbox = Sandbox(tmp_path)
+    sandbox.stub_tool.write_text(
+        f"{STUB_TOOL}\nREPO = {str(ROOT)!r}\n{REAL_LF_TOOLS}", encoding="utf-8"
+    )
+    src = tmp_path / "src-v1" / "localflow-main"
+    helper = src / "scripts" / "macos_launchagent.sh"
+    helper.parent.mkdir(parents=True)
+    # Records each call and whether the app bundle still existed then.
+    helper.write_text(
+        '#!/bin/bash\n'
+        'state=gone; [[ -d "$HOME/Applications/LocalFlow.app" ]] && state=present\n'
+        'echo "helper $1 app-$state" >> "$STUB_LOG"\n'
+    )
+    sandbox.make_tarball("v1")
+    (sandbox.tools / "bash").symlink_to(BASH)  # install.sh runs the helper with bash
+    apps = sandbox.home / "Applications"
+    app = apps / appbundle.MAIN_APP_NAME
+    if native:
+        _native_bundle(app, native_exe="lf-desktop")
+    else:
+        appbundle.install_app(dest_dir=apps, python="/usr/bin/python3", name=appbundle.MAIN_APP_NAME)
+
+    result = sandbox.run()
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    helper_calls = [call for call in sandbox.calls() if call.startswith("helper ")]
+    if native:
+        assert helper_calls == ["helper stop-app app-present", "helper restore-python app-present"]
+    else:
+        assert helper_calls == ["helper restore-python app-present"]
+    info = plistlib.loads((app / "Contents" / "Info.plist").read_bytes())
+    assert info["CFBundleExecutable"] == "launcher"
 
 
 @pytest.mark.skipif(BASH is None, reason="requires bash")

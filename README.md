@@ -4,7 +4,7 @@ Local push-to-talk dictation for macOS, with best-effort Linux and Windows suppo
 
 See the [Wispr Flow feature parity comparison](docs/wispr-parity.md) for a feature-by-feature overview.
 
-Release maintainers: [v0.2.5 asset build and publishing](docs/releasing.md).
+Release maintainers: [v0.2.6 asset build and publishing](docs/releasing.md).
 
 ## Easiest install (no Terminal needed)
 
@@ -31,12 +31,44 @@ can't be opened", with only **Cancel** and **Move to Trash**. There is no
   installs everything, which takes several minutes, and LocalFlow opens when it
   is done.
 
-Whichever installation method you use (Terminal or DMG), since v0.2.0 macOS
-installs the native **Rust LocalFlow.app** by default. Rust
-is installed automatically; accept Apple's Command Line Tools installation
-dialog if prompted. Python and
-its virtual environment are not needed. Missing CMake is installed with Homebrew;
-without Homebrew, install CMake first (https://cmake.org/download/).
+Whichever installation method you use (Terminal or DMG), macOS installs the
+native **LocalFlow.app** (the GPUI app, `lf-desktop`) by default since v0.2.6.
+The installer downloads the prebuilt app for your Mac (Apple silicon or Intel)
+from the same release and checks its SHA-256 against the release's
+`SHA256SUMS` before replacing anything. It needs **macOS 13 or later** (higher
+if a bundled library needs it; the installer checks before replacing anything) and no
+developer tools: no Command Line Tools, Rust, CMake, Python or virtual
+environment. The app is ad-hoc signed, not notarized, so the checksum proves the
+download matches the release, not who published it.
+
+macOS may ask again for **Microphone**, **Accessibility** and **Input
+Monitoring** after the install (and after each upgrade), because the app's
+signature changed (expected for an ad-hoc signed app; not yet observed with
+this release). If the hotkey or paste still fails after you allowed them,
+open System Settings > Privacy & Security, remove the old LocalFlow entry from
+the list in question and add LocalFlow again.
+
+The previous app (for example the v0.2.5 app) and its login agent are kept in
+`~/.localflow/app-backup`. To go back to it, run:
+
+```sh
+bash ~/.localflow/app/install.sh --rollback
+```
+
+Running `--rollback` again swaps back; it works offline. A LocalFlow Preview
+app installed earlier (`~/Applications/LocalFlow Preview.app`) is moved into the
+same backup folder, since LocalFlow.app replaces it.
+
+The GPUI app has no screen-reader support yet. For VoiceOver, or on macOS older
+than 13, install the previous AppKit app (`lf-hub`), built on your Mac:
+
+```sh
+LOCALFLOW_UI=legacy bash install.sh
+```
+
+That build needs Apple's Command Line Tools (accept the installation dialog if
+prompted), installs Rust automatically, and installs missing CMake with
+Homebrew; without Homebrew, install CMake first (https://cmake.org/download/).
 
 Linux and Windows continue to use Python. To choose the Python app on macOS:
 
@@ -44,23 +76,32 @@ Linux and Windows continue to use Python. To choose the Python app on macOS:
 LOCALFLOW_RUNTIME=python bash install.sh
 ```
 
-The Python fallback provisions Python with uv when needed. Both runtimes share
+The Python fallback provisions Python with uv when needed. All apps share
 settings, history and notes. Speech models are downloaded by the selected app's
-setup wizard on first launch, not redundantly by the Rust installer. Ollama is
+setup wizard on first launch, not redundantly by the installer. Ollama is
 optional (`--with-ollama` requires Homebrew on macOS).
 
-The installer puts **LocalFlow** in `~/Applications` (Applications → LocalFlow).
-Double-click it: the first time it opens the native setup window; after setup
-it starts dictation and the menu bar in the background (reusing the login agent
-if installed, never twice) and opens the native Hub. Opening it again just
-brings the Hub to the front.
+The installer puts **LocalFlow** in `~/Applications` (Applications → LocalFlow)
+and starts it at login (a login agent runs it in the background). The first
+time you open it, it shows the setup window; after setup it keeps dictation and
+the menu bar running even when you close the window. Opening it again (Dock,
+Finder or Applications) brings the window back; quit it from the menu bar item
+or with Cmd+Q. To remove the app, its login agent and the backup (your
+settings, history and models stay):
 
-Once the DMG opens, **Install LocalFlow** and the app are still unsigned, so
-Gatekeeper blocks each the first time you open it. Close the warning, go to System
-Settings > Privacy & Security, scroll down to Security, click **Open Anyway**
-next to the message about the app, and confirm with **Open Anyway** and your
-password or Touch ID. (On macOS 15 and later, right-click > **Open** no longer
-offers this bypass.) The DMG's `Read Me.txt` gives the same steps.
+```sh
+bash ~/.localflow/app/install.sh --uninstall
+```
+
+Once the DMG's quarantine is removed as above, **Install LocalFlow** opens
+without a further warning (seen on macOS 26). If macOS still blocks it the first
+time you open it, close the warning, go to System Settings > Privacy & Security,
+scroll down to Security, click **Open Anyway** next to the message about the
+app, and confirm with **Open Anyway** and your password or Touch ID. (On macOS
+15 and later, right-click > **Open** no longer offers this bypass.) The DMG's
+`Read Me.txt` gives the same steps. LocalFlow.app itself is downloaded by the
+installer, not by your browser, so it does not carry the quarantine flag and
+opens without this step.
 
 **Windows:** download `Install LocalFlow.cmd` from the same release (or the
 Actions artifact) and double-click it.
@@ -94,7 +135,7 @@ speech recognition stay local.
 Download the installer for the pinned release, check its SHA-256, then run it:
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/CortexRND/localflow/v0.2.5/install.sh && echo "2069a6c3ceb7c3b647e6b4fd7caae5797b402ae9af7b834ead66d37d9a565651  install.sh" | sh -c 'if command -v sha256sum >/dev/null 2>&1; then sha256sum -c -; else shasum -a 256 -c -; fi' && bash install.sh
+curl -fsSLO https://raw.githubusercontent.com/CortexRND/localflow/v0.2.6/install.sh && echo "e7f7c5bda3494acb464058eb357e46fee70d5818badd91300952c5ce4892876f  install.sh" | sh -c 'if command -v sha256sum >/dev/null 2>&1; then sha256sum -c -; else shasum -a 256 -c -; fi' && bash install.sh
 ```
 
 (The check uses `sha256sum -c -` when available and falls back to
@@ -103,13 +144,20 @@ transcript cleanup, use the same chain with `bash install.sh --with-ollama` as
 the final command:
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/CortexRND/localflow/v0.2.5/install.sh && echo "2069a6c3ceb7c3b647e6b4fd7caae5797b402ae9af7b834ead66d37d9a565651  install.sh" | sh -c 'if command -v sha256sum >/dev/null 2>&1; then sha256sum -c -; else shasum -a 256 -c -; fi' && bash install.sh --with-ollama
+curl -fsSLO https://raw.githubusercontent.com/CortexRND/localflow/v0.2.6/install.sh && echo "e7f7c5bda3494acb464058eb357e46fee70d5818badd91300952c5ce4892876f  install.sh" | sh -c 'if command -v sha256sum >/dev/null 2>&1; then sha256sum -c -; else shasum -a 256 -c -; fi' && bash install.sh --with-ollama
 ```
 
-The installer is pinned to release `v0.2.5`. Whether or not git is installed,
-it downloads `localflow-0.2.5.tar.gz` from that release and verifies it against
+The installer is pinned to release `v0.2.6`. Whether or not git is installed,
+it downloads `localflow-0.2.6.tar.gz` from that release and verifies it against
 the release's `SHA256SUMS` before unpacking; it stops and deletes the download
-if the checksum file or hash is missing or does not match. An existing install
+if the checksum file or hash is missing or does not match. On macOS it then
+downloads `LocalFlow-0.2.6-macos-arm64.tar.gz` or
+`LocalFlow-0.2.6-macos-x86_64.tar.gz` (the app, matching your Mac; Apple
+silicon gets arm64 even from a Rosetta Terminal), checks it against the same
+`SHA256SUMS`, checks every file in the archive and the app itself (identity,
+version, signature, minimum macOS, and that it starts), and only then replaces
+`~/Applications/LocalFlow.app`. If anything fails, including a missing download
+when offline, your current app and login agent stay as they were. An existing install
 in `~/.localflow/app` (including an older git checkout made by a previous
 installer) is replaced by the verified archive only after verification
 succeeds, keeping its `.venv`; a destination that is not a LocalFlow install is
@@ -132,10 +180,18 @@ cd localflow
 ./install.sh
 ```
 
-The installer creates a Python environment and installs LocalFlow. On macOS,
-Homebrew, git and a supported Python are optional (the installer falls back to
-a uv-managed Python 3.12, and default installs use the release archive rather
-than git); its setup app is placed in
+On macOS a checkout (or a `LOCALFLOW_REF` install) never downloads the
+release's app: it builds LocalFlow.app from that source, which needs full Xcode
+(the GPUI app compiles Metal shaders; the Command Line Tools alone are not
+enough), Rust and CMake. Without them the installer stops and names the
+alternatives: `LOCALFLOW_UI=legacy`, or `LOCALFLOW_APP_ARCHIVE=/absolute/path/LocalFlow-<ver>-macos-<arch>.tar.gz`
+with its `.sha256` file beside it, which installs an app archive you built
+(checked against that file, not against a release).
+
+On Linux, and on macOS with `LOCALFLOW_RUNTIME=python`, the installer creates
+a Python environment and installs LocalFlow. On macOS, Homebrew, git and a supported Python are optional
+(the installer falls back to a uv-managed Python 3.12, and default installs use
+the release archive rather than git); its setup app is placed in
 `~/Applications`. Linux installs
 system dependencies and creates `~/.local/bin/lf` plus desktop launchers. When
 run outside a checkout, the app is installed to `~/.localflow/app`; override
@@ -164,15 +220,15 @@ installer prints a warning saying so.
 Download the installer for the pinned release, check its SHA-256, then run it:
 
 ```powershell
-Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/CortexRND/localflow/v0.2.5/install.ps1 -OutFile install.ps1; if ((Get-FileHash install.ps1 -Algorithm SHA256).Hash -eq '167E366657CCE340F9582055A91AEACB16A270D61ADA8BB2494BC24B3521F175') { powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 } else { Write-Error 'install.ps1 checksum mismatch; not running it' }
+Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/CortexRND/localflow/v0.2.6/install.ps1 -OutFile install.ps1; if ((Get-FileHash install.ps1 -Algorithm SHA256).Hash -eq '5C37AD86FDCAE1926022BFDE2BD71B163374414E10A2E62E6528A3165404B7B5') { powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 } else { Write-Error 'install.ps1 checksum mismatch; not running it' }
 ```
 
 To install and start Ollama for optional transcript cleanup, add
 `-WithOllama` to the `powershell` command inside the success branch.
 
-Without git, the installer downloads `localflow-0.2.5.zip` from the `v0.2.5`
+Without git, the installer downloads `localflow-0.2.6.zip` from the `v0.2.6`
 release and verifies it against the release's `SHA256SUMS`
-(`Get-FileHash -Algorithm SHA256`); with git it checks out the `v0.2.5` tag.
+(`Get-FileHash -Algorithm SHA256`); with git it checks out the `v0.2.6` tag.
 As on macOS and Linux, `LOCALFLOW_REF` is an unverified override.
 
 Or run from a checkout:
@@ -595,11 +651,12 @@ lf phrases                  # open the Hub on Hot Phrases
 lf hub --page "Hot Phrases" # the same, through the Hub command
 ```
 
-On macOS the Hub is one native window owned by the main LocalFlow app. The
-menu bar's "Hot Phrases…" always opens that window. `lf phrases` and `lf hub`
-reach it too (bringing it forward if it is already open), unless the separate
-LocalFlow Preview is installed and LocalFlow is set up; then they open the
-preview instead, and `--legacy` opens the Hub window (see
+On macOS the Hub is one native window owned by the main LocalFlow app. With
+the Python app, the menu bar's "Hot Phrases…" opens that window. `lf phrases` and `lf hub`
+reach it too (bringing it forward if it is already open): with the default
+LocalFlow.app they hand the page to the running app, or start it; with an older
+separate LocalFlow Preview installed and LocalFlow set up, they open the
+preview; `--legacy` opens the usual window (see
 [History & insights](#history--insights)). The Hot Phrases page has a searchable list on the left (one row per
 phrase with an on/off dot) and an editor on the right: "When I say", "Type
 this", an Enabled switch, Delete with Undo, and a "Try it" preview that shows
@@ -656,22 +713,26 @@ many successful clips to retain. History is enabled by default. Agents can
 search it read-only through the [MCP server](#mcp-server-for-agents).
 
 Open the native hub with `lf hub` to browse history, edit the dictionary and
-cleanup styles, or review the selected models. If you installed the separate
-LocalFlow Preview (native GPUI app, [`rust/lf-desktop`](rust/lf-desktop/README.md)),
-`lf hub` and `lf phrases` open it instead on Linux, macOS and Windows once
-LocalFlow is set up; if something is wrong with it, they say so once and open the
-usual window. On Windows, `lf` finds the preview in
+cleanup styles, or review the selected models. The native GPUI app
+([`rust/lf-desktop`](rust/lf-desktop/README.md)) is the default macOS
+LocalFlow.app since v0.2.6. When `~/Applications/LocalFlow.app` is that app,
+`lf hub`, `lf phrases`, `lf setup` and first run open it (handing the request
+to the running app, or starting it), because that app runs dictation itself.
+On Linux and Windows the GPUI app is still the separate LocalFlow Preview: if
+you installed it, `lf hub` and `lf phrases` open it once LocalFlow is set up,
+while `lf setup` and any window on a machine that hasn't been set up yet keep
+the usual setup wizard and windows. On Windows, `lf` finds the preview in
 `%LOCALAPPDATA%\Programs\LocalFlow Preview` (unzip the `LocalFlow Preview` folder
-there). `lf setup`, and any window on a machine that hasn't been set up yet,
-keep the usual setup wizard and windows even with the preview installed.
-Without the preview (it isn't part of the standard install), nothing changes.
+there). An older `LocalFlow Preview.app` on macOS is still found when the main
+app is not the GPUI app. If something is wrong with the GPUI app, they say so
+once and open the usual window. Without it, nothing changes.
 `--legacy`, `LOCALFLOW_RUNTIME=python` or `LOCALFLOW_UI=legacy` always opens the
-usual window. `--gpui` asks for the preview explicitly. `lf setup --gpui` opens the
-preview's own setup wizard; that wizard offers the native app's speech models, which the Python
-runtime that handles dictation may not be able to run. This needs `lf` v0.2.3 or later
-(the standard install or a source install); v0.2.2 and earlier don't have this
-choice and always open the usual window. The CLI can search and manage
-history without opening the hub:
+usual window. `--gpui` asks for the GPUI app explicitly. On Linux and Windows,
+`lf setup --gpui` opens the preview's own setup wizard; that wizard offers the
+native app's speech models, which the Python runtime that handles dictation may
+not be able to run. This needs `lf` v0.2.3 or later (the standard install or a
+source install); v0.2.2 and earlier don't have this choice and always open the
+usual window. The CLI can search and manage history without opening the hub:
 
 ```bash
 lf history list

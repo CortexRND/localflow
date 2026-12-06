@@ -1,11 +1,11 @@
 #!/bin/bash
-# Build the ready-to-run LocalFlow Preview package: a release lf-desktop (the
-# native GPUI app) with the runtime feature and its bundled Sherpa-ONNX/ONNX
-# Runtime libraries, for the platform this runs on (native builds only):
+# Build the ready-to-run lf-desktop package (the native GPUI app) with the
+# runtime feature and its bundled Sherpa-ONNX/ONNX Runtime libraries, for the
+# platform this runs on (native builds only):
 #
 #   LocalFlow-Preview-<ver>-linux-x86_64.tar.gz   localflow-preview/{bin,lib,share}, MANIFEST.json
-#   LocalFlow-Preview-<ver>-macos-arm64.tar.gz    LocalFlow Preview.app (ad-hoc signed)
-#   LocalFlow-Preview-<ver>-macos-x86_64.tar.gz   LocalFlow Preview.app (ad-hoc signed)
+#   LocalFlow-<ver>-macos-arm64.tar.gz            LocalFlow.app (the default macOS app, ad-hoc signed)
+#   LocalFlow-<ver>-macos-x86_64.tar.gz           LocalFlow.app (the default macOS app, ad-hoc signed)
 #   LocalFlow-Preview-<ver>-windows-x86_64.zip    LocalFlow Preview/ (lf-desktop.exe, DLLs, MANIFEST.json)
 #
 # plus <archive>.sha256. <ver> is rust/lf-desktop/Cargo.toml's version. The
@@ -14,24 +14,28 @@
 #
 # Usage: scripts/build_gpui_package.sh [<absolute output dir>]   (default dist/gpui-preview)
 #
-# This is additive: it does not touch scripts/build_rust_app.sh, the legacy
-# LocalFlow.app (com.cortexrnd.localflow.app), its login agent, install.sh or
-# install.ps1. On Windows it runs under Git Bash (MSYS2) with the MSVC toolchain.
-# The preview bundle has its own identity and never carries LocalFlowRuntime.
+# On macOS this builds the main app install.sh installs into
+# ~/Applications/LocalFlow.app: identity com.cortexrnd.localflow.app,
+# LocalFlowRuntime=rust and the login-agent helper in Resources, so the app
+# owns dictation and start at login. It never installs anything itself and
+# does not touch scripts/build_rust_app.sh (the legacy AppKit lf-hub, built by
+# LOCALFLOW_UI=legacy). The Linux and Windows packages remain previews with
+# their own identity. On Windows it runs under Git Bash (MSYS2) with the MSVC
+# toolchain.
 set -euo pipefail
 
-PREVIEW_ID="com.cortexrnd.localflow.desktop-preview"
+APP_ID="com.cortexrnd.localflow.app"
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 MANIFEST="$ROOT/rust/lf-desktop/Cargo.toml"
 
-command -v cargo >/dev/null || { echo "Install Rust/Cargo to build the LocalFlow Preview package." >&2; exit 1; }
+command -v cargo >/dev/null || { echo "Install Rust/Cargo to build the LocalFlow app package." >&2; exit 1; }
 [[ -z "${CARGO_BUILD_TARGET:-}" ]] || { echo "Unset CARGO_BUILD_TARGET; this builds a native package only." >&2; exit 1; }
 case "$(uname -s)-$(uname -m)" in
     Linux-x86_64) os=linux arch=x86_64 ext=so ;;
     Darwin-arm64) os=macos arch=arm64 ext=dylib ;;
     Darwin-x86_64) os=macos arch=x86_64 ext=dylib ;;
     MINGW*-x86_64|MSYS*-x86_64) os=windows arch=x86_64 ext=dll ;;
-    *) echo "LocalFlow Preview packages are built for Linux x86_64, macOS arm64/x86_64 and Windows x86_64 only." >&2; exit 1 ;;
+    *) echo "LocalFlow lf-desktop packages are built for Linux x86_64, macOS arm64/x86_64 and Windows x86_64 only." >&2; exit 1 ;;
 esac
 OUT="${1:-$ROOT/dist/gpui-preview}"
 # Git Bash hands Windows paths (D:\a\_temp) through unchanged; normalise them.
@@ -39,7 +43,11 @@ if [[ "$os" == windows ]] && command -v cygpath >/dev/null 2>&1; then OUT="$(cyg
 [[ $# -le 1 && "$OUT" == /* ]] || { echo "Supply an absolute output directory." >&2; exit 2; }
 version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$MANIFEST" | head -n 1)"
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Cannot read the lf-desktop version from $MANIFEST." >&2; exit 1; }
-if [[ "$os" == windows ]]; then asset="LocalFlow-Preview-$version-$os-$arch.zip"; else asset="LocalFlow-Preview-$version-$os-$arch.tar.gz"; fi
+case "$os" in
+    windows) asset="LocalFlow-Preview-$version-$os-$arch.zip" ;;
+    macos) asset="LocalFlow-$version-$os-$arch.tar.gz" ;;
+    *) asset="LocalFlow-Preview-$version-$os-$arch.tar.gz" ;;
+esac
 
 # macOS: build for at least 13.0, the API minimum of what the binary uses, so
 # the executable's own recorded minimum is honest. lf-desktop strongly links
@@ -192,12 +200,17 @@ EOF
 }
 
 build_macos() {
-    local bundle="$stage/pkg/LocalFlow Preview.app"
+    local bundle="$stage/pkg/LocalFlow.app"
     local macos="$bundle/Contents/MacOS" frameworks="$bundle/Contents/Frameworks" resources="$bundle/Contents/Resources"
     local image lib load_commands rpath dependencies dependency name
     mkdir -p "$macos" "$frameworks" "$resources"
     cp "$release/lf-desktop" "$macos/lf-desktop"
     cp "$ROOT/packaging/macos/LocalFlow.icns" "$resources/LocalFlow.icns"
+    # The login-agent helper, byte-identical to the checkout's script (as
+    # scripts/build_rust_app.sh bundles it): lf-desktop uses it to manage start
+    # at login, and its presence is what makes the app own dictation.
+    cp "$ROOT/scripts/macos_launchagent.sh" "$resources/macos_launchagent.sh"
+    chmod 755 "$resources/macos_launchagent.sh"
     chmod +x "$macos/lf-desktop"
     for lib in "$release"/*.dylib; do cp -L "$lib" "$frameworks/"; done
     [[ -f "$frameworks/libsherpa-onnx-c-api.dylib" && -f "$frameworks/libonnxruntime.dylib" ]] || { echo "Sherpa/ORT dylibs are missing." >&2; exit 1; }
@@ -232,9 +245,9 @@ build_macos() {
     local plist="$bundle/Contents/Info.plist" minos
     minos="$(bash "$ROOT/scripts/verify_gpui_package.sh" --macos-minos "$bundle")"
     plutil -create xml1 "$plist"
-    plutil -insert CFBundleIdentifier -string "$PREVIEW_ID" "$plist"
-    plutil -insert CFBundleName -string 'LocalFlow Preview' "$plist"
-    plutil -insert CFBundleDisplayName -string 'LocalFlow Preview' "$plist"
+    plutil -insert CFBundleIdentifier -string "$APP_ID" "$plist"
+    plutil -insert CFBundleName -string LocalFlow "$plist"
+    plutil -insert CFBundleDisplayName -string LocalFlow "$plist"
     plutil -insert CFBundleExecutable -string lf-desktop "$plist"
     plutil -insert CFBundleIconFile -string LocalFlow.icns "$plist"
     plutil -insert CFBundlePackageType -string APPL "$plist"
@@ -243,6 +256,9 @@ build_macos() {
     plutil -insert LSMinimumSystemVersion -string "$minos" "$plist"
     plutil -insert LSUIElement -bool NO "$plist"
     plutil -insert NSHighResolutionCapable -bool YES "$plist"
+    # Marks the bundle as the native Rust runtime (lf native detection, the
+    # installers and the launchers rely on it).
+    plutil -insert LocalFlowRuntime -string rust "$plist"
     plutil -insert NSMicrophoneUsageDescription -string 'LocalFlow uses the microphone for dictation and meeting recording.' "$plist"
     plutil -insert NSAccessibilityUsageDescription -string 'LocalFlow uses Accessibility to paste dictated text into the active application.' "$plist"
     plutil -insert NSInputMonitoringUsageDescription -string 'LocalFlow monitors the keyboard for the dictation hotkey.' "$plist"
@@ -250,9 +266,9 @@ build_macos() {
     # Signatures must not depend on extended attributes the archive drops.
     xattr -cr "$bundle"
     for lib in "$frameworks"/*.dylib; do codesign --force -s - "$lib"; done
-    codesign --force -s - --identifier "$PREVIEW_ID" "$bundle"
+    codesign --force -s - --identifier "$APP_ID" "$bundle"
     codesign --verify --deep --strict --verbose=2 "$bundle"
-    COPYFILE_DISABLE=1 tar -C "$stage/pkg" -czf "$stage/$asset" "LocalFlow Preview.app"
+    COPYFILE_DISABLE=1 tar -C "$stage/pkg" -czf "$stage/$asset" LocalFlow.app
 }
 
 build_windows() {

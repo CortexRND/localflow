@@ -52,6 +52,72 @@ pub struct SettingsPage {
     /// The page column's scroll position (Settings → Agents can bring its
     /// Voice triggers section into view).
     scroll: ScrollHandle,
+    /// Launch at login, where this app manages it (the default macOS app);
+    /// `None` everywhere else.
+    login: Option<Login>,
+}
+
+/// Settings → Launch at login in the app that manages it. The agent's status
+/// is read, and a change is made, on the background executor only.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Login {
+    /// The first status read hasn't answered yet.
+    Checking,
+    Known(bool),
+    /// A change to this value is running.
+    Changing(bool),
+    /// The status couldn't be read, or the change failed (`on` is the
+    /// state as last known, if any).
+    Failed {
+        on: Option<bool>,
+        error: String,
+    },
+}
+
+impl Login {
+    /// The state a status read reports (any installed agent, loaded or
+    /// not, starts LocalFlow at the next login).
+    pub(crate) fn from_status(status: Result<String, String>) -> Login {
+        match status {
+            Ok(status) => Login::Known(status != "not installed"),
+            Err(error) => Login::Failed { on: None, error },
+        }
+    }
+
+    /// A re-read after the page refreshes (Setup may have changed the
+    /// agent): the fresh status, except while a change from this page is
+    /// running (its own completion reports the result).
+    pub(crate) fn refreshed(current: Option<Login>, status: Result<String, String>) -> Login {
+        match current {
+            Some(changing @ Login::Changing(_)) => changing,
+            _ => Login::from_status(status),
+        }
+    }
+
+    /// What the switch shows.
+    pub(crate) fn on(&self) -> bool {
+        match self {
+            Login::Checking => false,
+            Login::Known(on) | Login::Changing(on) => *on,
+            Login::Failed { on, .. } => on.unwrap_or(false),
+        }
+    }
+
+    /// The switch can be flipped now.
+    pub(crate) fn ready(&self) -> bool {
+        matches!(self, Login::Known(_) | Login::Failed { on: Some(_), .. })
+    }
+
+    pub(crate) fn note(&self) -> Option<String> {
+        match self {
+            Login::Checking => Some("Checking…".into()),
+            Login::Changing(_) => Some("Saving…".into()),
+            Login::Failed { error, .. } => {
+                Some(format!("Start at login couldn't be changed: {error}"))
+            }
+            Login::Known(_) => None,
+        }
+    }
 }
 
 /// Extra rows and sections of a tab, beside its `[section] key` rows.
@@ -119,6 +185,7 @@ impl SettingsPage {
             speaker_status_generation: 0,
             agents: None,
             scroll: ScrollHandle::new(),
+            login: None,
         };
         for (i, spec) in SPECS.iter().enumerate() {
             match spec.control {
@@ -152,8 +219,88 @@ impl SettingsPage {
         }
         page.load_mics(cx);
         page.load_assistant_state(cx);
+        page.load_login(cx);
         page.sync(cx);
         page
+    }
+
+    /// Read the login agent's status (only where this app manages it).
+    fn load_login(&mut self, cx: &mut Context<Self>) {
+        if !self.pcx.services.setup.manages_login {
+            return;
+        }
+        self.login = Some(Login::Checking);
+        let agent = self.pcx.services.setup.launch_agent.clone();
+        cx.spawn(async move |this, cx| {
+            let status = cx
+                .background_executor()
+                .spawn(async move { agent.status() })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.login = Some(Login::from_status(status));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Re-read the agent's status without blanking the switch (it keeps
+    /// what it shows until the answer arrives); skipped while a change runs.
+    fn reload_login(&mut self, cx: &mut Context<Self>) {
+        if !self.pcx.services.setup.manages_login {
+            return;
+        }
+        if matches!(self.login, None | Some(Login::Changing(_))) {
+            return;
+        }
+        let agent = self.pcx.services.setup.launch_agent.clone();
+        cx.spawn(async move |this, cx| {
+            let status = cx
+                .background_executor()
+                .spawn(async move { agent.status() })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.login = Some(Login::refreshed(this.login.take(), status));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The switch was flipped: install or opt out off the UI thread, then
+    /// show the agent's real state.
+    fn set_login(&mut self, on: bool, cx: &mut Context<Self>) {
+        let before = match &self.login {
+            Some(login) if login.ready() => login.on(),
+            _ => return,
+        };
+        self.login = Some(Login::Changing(on));
+        let agent = self.pcx.services.setup.launch_agent.clone();
+        cx.spawn(async move |this, cx| {
+            let (changed, status) = cx
+                .background_executor()
+                .spawn(async move {
+                    let changed = lf_ui::launch_agent::sync_start_on_login(on, agent.as_ref());
+                    (changed, agent.status())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.login = Some(match (changed, Login::from_status(status)) {
+                    (Ok(()), now) => now,
+                    (Err(error), Login::Known(now)) => Login::Failed {
+                        on: Some(now),
+                        error,
+                    },
+                    (Err(error), _) => Login::Failed {
+                        on: Some(before),
+                        error,
+                    },
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     /// The assistant's undo summary, via `Request::Refresh` on the settings
@@ -182,6 +329,8 @@ impl SettingsPage {
         self.note_config(cx);
         self.sync(cx);
         self.load_speaker_status(cx);
+        // Setup's "Start at login" may have changed the agent meanwhile.
+        self.reload_login(cx);
         if let Some(agents) = self.shown_agents() {
             agents.update(cx, |a, cx| a.refresh(cx));
         }
@@ -913,25 +1062,51 @@ impl SettingsPage {
                     },
                     None,
                 ).into_any_element());
-                out.rows.push(
-                    ui::setting_row(
-                        &t,
-                        "Launch at login",
-                        launch_at_login_description(std::env::consts::OS),
-                        ui::token(
+                if let Some(login) = &self.login {
+                    let this = cx.entity().downgrade();
+                    out.rows.push(
+                        ui::setting_row(
                             &t,
-                            Tone::Neutral,
-                            if cfg!(target_os = "macos") {
-                                "CLI"
-                            } else {
-                                "Unavailable"
-                            },
+                            "Launch at login",
+                            launch_at_login_description(std::env::consts::OS, true),
+                            Switch::new("launch-at-login", login.on(), "Launch at login")
+                                .disabled(!login.ready())
+                                .on_toggle(move |on, _, cx| {
+                                    let _ = this.update(cx, |p, cx| p.set_login(on, cx));
+                                })
+                                .into_any_element(),
+                            login.note().map(|note| {
+                                let tone = if matches!(login, Login::Failed { .. }) {
+                                    Tone::Error
+                                } else {
+                                    Tone::Neutral
+                                };
+                                (tone, note.into())
+                            }),
                         )
                         .into_any_element(),
-                        None,
-                    )
-                    .into_any_element(),
-                );
+                    );
+                } else {
+                    out.rows.push(
+                        ui::setting_row(
+                            &t,
+                            "Launch at login",
+                            launch_at_login_description(std::env::consts::OS, false),
+                            ui::token(
+                                &t,
+                                Tone::Neutral,
+                                if cfg!(target_os = "macos") {
+                                    "CLI"
+                                } else {
+                                    "Unavailable"
+                                },
+                            )
+                            .into_any_element(),
+                            None,
+                        )
+                        .into_any_element(),
+                    );
+                }
             }
             Tab::Shortcuts => {
                 out.top.push(ui::banner(
@@ -1377,8 +1552,12 @@ mod speaker_switch_tests {
     }
 }
 
-pub(crate) fn launch_at_login_description(os: &str) -> &'static str {
+/// `manages`: this app manages start at login (the default macOS app).
+pub(crate) fn launch_at_login_description(os: &str, manages: bool) -> &'static str {
     match os {
+        "macos" if manages => {
+            "Start LocalFlow in the background when you log in, so dictation is ready."
+        }
         "macos" => "Managed with `lf agent install` / `lf agent uninstall`.",
         "windows" => "Not available on Windows yet. Start LocalFlow manually when you sign in.",
         _ => "Not available on Linux yet. Start LocalFlow from your session's autostart if you want it at login.",
@@ -1392,15 +1571,84 @@ mod tests {
 
     #[test]
     fn launch_at_login_copy_names_the_right_platform() {
-        let windows = launch_at_login_description("windows");
+        let windows = launch_at_login_description("windows", false);
         assert!(windows.contains("Windows") && !windows.contains("Linux"));
         assert_eq!(
-            launch_at_login_description("linux"),
+            launch_at_login_description("linux", false),
             "Not available on Linux yet. Start LocalFlow from your session's autostart if you want it at login."
         );
         assert_eq!(
-            launch_at_login_description("macos"),
+            launch_at_login_description("macos", false),
             "Managed with `lf agent install` / `lf agent uninstall`."
+        );
+        // The app that manages login (the default macOS app) says what the
+        // switch does; elsewhere the flag changes nothing.
+        assert_eq!(
+            launch_at_login_description("macos", true),
+            "Start LocalFlow in the background when you log in, so dictation is ready."
+        );
+        for os in ["windows", "linux"] {
+            assert_eq!(
+                launch_at_login_description(os, true),
+                launch_at_login_description(os, false)
+            );
+        }
+    }
+
+    #[test]
+    fn the_login_switch_follows_the_agent_status_and_failures() {
+        assert_eq!(
+            Login::from_status(Ok("not installed".into())),
+            Login::Known(false)
+        );
+        for status in [
+            "running (com.cortexrnd.localflow)",
+            "loaded, not running (com.cortexrnd.localflow)",
+            "not loaded (com.cortexrnd.localflow)",
+        ] {
+            assert_eq!(Login::from_status(Ok(status.into())), Login::Known(true));
+        }
+        let unknown = Login::from_status(Err("launchctl missing".into()));
+        assert!(!unknown.ready() && !unknown.on());
+        assert_eq!(
+            unknown.note().as_deref(),
+            Some("Start at login couldn't be changed: launchctl missing")
+        );
+        assert!(!Login::Checking.ready());
+        assert!(!Login::Changing(true).ready() && Login::Changing(true).on());
+        assert!(Login::Known(true).ready() && Login::Known(true).note().is_none());
+        let failed = Login::Failed {
+            on: Some(true),
+            error: "helper exited 1".into(),
+        };
+        assert!(
+            failed.ready() && failed.on(),
+            "a failed change can be retried"
+        );
+    }
+
+    #[test]
+    fn a_refresh_shows_the_agent_state_setup_left_behind() {
+        // Settings showed Off; Setup turned start at login on.
+        let shown = Some(Login::Known(false));
+        assert_eq!(
+            Login::refreshed(shown, Ok("loaded, not running (x)".into())),
+            Login::Known(true)
+        );
+        // ...and off again, also over an earlier failure.
+        let failed = Some(Login::Failed {
+            on: Some(true),
+            error: "helper exited 1".into(),
+        });
+        assert_eq!(
+            Login::refreshed(failed, Ok("not installed".into())),
+            Login::Known(false)
+        );
+        // A change started from this page is never overwritten by a read
+        // that raced it; its own completion reports the result.
+        assert_eq!(
+            Login::refreshed(Some(Login::Changing(true)), Ok("not installed".into())),
+            Login::Changing(true)
         );
     }
 

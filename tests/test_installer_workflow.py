@@ -73,7 +73,10 @@ def test_rust_opt_in_job_checks_signature_agent_and_migration_round_trip() -> No
     job = workflow.split("\n  rust-macos:\n", 1)[1].split("\n  #", 1)[0]
     assert "runs-on: macos-latest" in job
     assert "LOCALFLOW_SKIP_LAUNCHCTL: '1'" in job
-    assert job.count("          ./install.sh --no-launch") == 2
+    # This job covers the legacy AppKit app (lf-hub), now the LOCALFLOW_UI=legacy
+    # opt-in; the default GPUI app is smoke-tested in gpui-package.yml.
+    assert job.count("          LOCALFLOW_UI=legacy ./install.sh --no-launch") == 2
+    assert job.count("          ./install.sh --no-launch") == 0
     assert "LOCALFLOW_RUNTIME=python ./install.sh --no-launch" in job
     assert "codesign --verify --deep --strict" in job
     assert "plutil -extract ProgramArguments.0" in job
@@ -102,6 +105,17 @@ def test_installer_runtime_defaults_by_platform_and_rejects_unknown_values() -> 
     assert 'if [[ "$RUNTIME" == python ]]; then' in script
     assert "bash scripts/build_rust_app.sh" in script
     assert "rust (macOS default)" in script
+    # LOCALFLOW_UI picks the Rust runtime's macOS app (contract C5).
+    assert 'UI="${LOCALFLOW_UI-gpui}"' in script
+    assert "gpui|legacy) ;;" in script
+    assert "Invalid LOCALFLOW_UI: $UI (expected gpui or legacy)." in script
+    # The legacy app is built only under LOCALFLOW_UI=legacy, into a staging
+    # directory (never over the live bundle).
+    build = script.index("bash scripts/build_rust_app.sh")
+    branch = script.rindex('if [[ "$UI" == legacy ]]; then', 0, build)
+    assert script[branch:build].count("\n") <= 2
+    assert 'bash scripts/build_rust_app.sh "$work/LocalFlow.app"' in script
+    assert script.count("build_rust_app.sh") == 1
 
 
 @pytest.mark.skipif(BASH is None, reason="Bash is not installed")
@@ -137,6 +151,8 @@ def test_rust_macos_cmake_preflight(
             "PATH": str(tools),
             "HOME": str(tmp_path),
             "LOCALFLOW_RUNTIME": "rust",
+            # CMake is needed only to build the legacy app on the Mac.
+            "LOCALFLOW_UI": "legacy",
             "BREW_LOG": str(brew_log),
         },
         capture_output=True,

@@ -10,6 +10,7 @@ use gpui::{
     WindowBounds, WindowOptions,
 };
 
+use crate::controllers::capabilities::{close_action, resident, CloseAction};
 use crate::controllers::engine::Engine;
 use crate::controllers::instance::{Instance, Request, Route};
 use crate::controllers::runtime_state::{self, OwnEngine, RuntimeView, Signal};
@@ -78,6 +79,15 @@ pub struct Launch {
     /// `--page agents/settings` (with `agents_request`): Settings → Agents
     /// once the service has answered.
     pub agents_settings: bool,
+    /// `--background`: the window is created hidden and the app is not
+    /// activated (it appears on reopen, a hand-off or the menu bar's Open).
+    pub background: bool,
+    /// Start dictation once the shell exists
+    /// (`capabilities::autostart`: the configured owner, not opening setup).
+    pub autostart: bool,
+    /// Start dictation when the setup wizard this launch opened closes
+    /// without Apply (`capabilities::autostart_after_setup`).
+    pub autostart_after_setup: bool,
 }
 
 /// A request for the `agents` page (an unknown name: it has no Hub route).
@@ -238,12 +248,20 @@ impl PageCx {
     pub fn close_setup(&self, cx: &mut App) {
         self.with_shell(cx, |shell, cx| shell.hide_setup(cx));
     }
-    /// Apply finished: drop the draft and show Home.
+    /// Apply finished: drop the draft and show Home. The app that owns
+    /// dictation starts it now (once; a failure shows on Home with Start).
     pub fn setup_applied(&self, cx: &mut App) {
         self.with_shell(cx, |shell, cx| {
             shell.setup_view = None;
+            // Apply starts the owner's engine below; not a second time.
+            shell.autostart_pending = false;
             shell.hide_setup(cx);
             shell.navigate(Page::Home, None, cx);
+            if shell.cx.services.caps.owner {
+                if let Some(engine) = shell.engine.as_ref().filter(|e| !e.active()) {
+                    engine.start();
+                }
+            }
             shell.probe_runtime(cx);
         });
     }
@@ -369,6 +387,14 @@ pub struct Shell {
     pub engine: Option<Engine>,
     /// A background stop (close/quit) is running.
     stopping: bool,
+    /// A termination signal (SIGTERM/SIGINT) asked the app to quit: the
+    /// stop finishes without asking, whatever it confirms.
+    terminating: bool,
+    /// The configured owner opened on setup: start dictation once the
+    /// wizard closes (Apply clears it and starts dictation itself).
+    autostart_pending: bool,
+    /// Started with `--background` (the window was created hidden).
+    background: bool,
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     tray: Option<(tray::Tray, tray::View)>,
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
@@ -425,8 +451,9 @@ fn initial_runtime(services: &Services) -> RuntimeView {
     view
 }
 
-/// The engine exists only for `--features runtime` + `--engine` outside the
-/// sandbox; it never starts by itself.
+/// The engine exists only for `--features runtime` + `--engine` (or the
+/// owner, the default macOS app) outside the sandbox. Only the owner's
+/// starts by itself (`Launch::autostart`, after setup's Apply).
 fn spawn_engine(services: &Services) -> Option<Engine> {
     if !services.caps.engine_allowed() {
         return None;
@@ -522,6 +549,9 @@ impl Shell {
             probing: false,
             engine,
             stopping: false,
+            terminating: false,
+            autostart_pending: launch.autostart_after_setup,
+            background: launch.background,
             #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
             tray: None,
             #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
@@ -544,6 +574,20 @@ impl Shell {
                 }
             }
         }
+        if launch.autostart {
+            // Once; `OwnedElsewhere` or a failure shows on Home with Start.
+            if let Some(engine) = &shell.engine {
+                engine.start();
+            }
+        }
+        // Dock > Quit, logout and a quit that bypassed the stop path: GPUI
+        // quits without asking (no applicationShouldTerminate:), so stop the
+        // engine and flush pending writes here, bounded.
+        cx.on_app_quit(|shell, _cx| {
+            shell.stop_on_app_quit();
+            async {}
+        })
+        .detach();
         shell.probe_agents(cx);
         shell.probe_runtime(cx);
         shell.start_timers(cx);
@@ -947,11 +991,22 @@ impl Shell {
         if let Some(view) = &self.setup_view {
             view.update(cx, |v, cx| v.release_audio(cx));
         }
+        self.start_pending_autostart();
         self.setup_visible = false;
         self.cx.setup_draft.set(self.setup_dirty(cx));
         self.refresh_views(cx);
         self.apply_queued(cx);
         cx.notify();
+    }
+
+    /// The configured owner launched into setup and left it without Apply
+    /// (closed the wizard, or hid the app over it): it still dictates.
+    fn start_pending_autostart(&mut self) {
+        if std::mem::take(&mut self.autostart_pending) {
+            if let Some(engine) = self.engine.as_ref().filter(|e| !e.active()) {
+                engine.start();
+            }
+        }
     }
 
     fn setup_dirty(&self, cx: &App) -> bool {
@@ -974,6 +1029,11 @@ impl Shell {
             return;
         };
         window.activate_window();
+        if cfg!(target_os = "macos") && resident(self.cx.services.caps.owner, self.background) {
+            // The app may be hidden (the owner's closed window, a
+            // `--background` start).
+            cx.activate(true);
+        }
         self.route(request, cx);
     }
 
@@ -2142,6 +2202,7 @@ impl Shell {
                 })
                 .await;
             let _ = this.update(cx, |shell, cx| {
+                use crate::controllers::capabilities::{stop_end, StopEnd};
                 use crate::controllers::engine::Stopped;
                 shell.stopping = false;
                 // A cancelled close: the needs-input watcher stopped while
@@ -2154,11 +2215,17 @@ impl Shell {
                     &shell.cx.services.retry_jobs,
                     lf_ui::shutdown::wait_for_pending_writes(Duration::ZERO),
                 );
-                if jobs_stopped && engine_outcome == Stopped::Done && !late.is_empty() {
-                    shell.show_stop_problem(quit, handle, late.join(" "), cx);
-                    return;
-                }
-                if jobs_stopped && engine_outcome == Stopped::Done {
+                let end = stop_end(
+                    shell.terminating,
+                    jobs_stopped,
+                    engine_outcome == Stopped::Done,
+                    !late.is_empty(),
+                );
+                // A termination signal quits even when something didn't
+                // confirm it stopped (the engine is dropped, which asks
+                // its thread to stop); nobody is there to answer a dialog.
+                let quit = quit || shell.terminating;
+                if end == StopEnd::Finish {
                     shell.force_close = true;
                     cx.defer(move |cx| {
                         if quit {
@@ -2167,6 +2234,11 @@ impl Shell {
                             let _ = handle.update(cx, |_, window, _| window.remove_window());
                         }
                     });
+                    return;
+                }
+                if jobs_stopped && engine_outcome == Stopped::Done {
+                    // Only work that started after the drain is left.
+                    shell.show_stop_problem(quit, handle, late.join(" "), cx);
                     return;
                 }
                 // Keep ownership of whatever didn't confirm it stopped
@@ -2229,8 +2301,57 @@ impl Shell {
         cx.notify();
     }
 
+    /// SIGTERM / SIGINT (an upgrade, `launchctl bootout`, logout): the
+    /// same bounded, non-interactive stop as Quit, then quit whatever it
+    /// confirms. A stop already running finishes the same way.
+    fn terminate(&mut self, handle: gpui::AnyWindowHandle, cx: &mut Context<Self>) {
+        if self.terminating {
+            return;
+        }
+        self.terminating = true;
+        // A pending question (unsaved setup, a failed stop) can't be
+        // answered; the stop below discards and quits.
+        self.confirm = None;
+        self.dialog_armed = false;
+        if !self.stopping {
+            self.begin_stop(true, handle, cx);
+        }
+        cx.notify();
+    }
+
+    /// The last chance at quit (GPUI's `on_app_quit`): stop an engine the
+    /// stop path didn't take and wait briefly for pending writes. Blocks
+    /// the main thread, bounded; the process is ending either way.
+    fn stop_on_app_quit(&mut self) {
+        self.cx.services.downloads.cancel_all();
+        if let Some(mut engine) = self.engine.take() {
+            let _ = engine.shutdown(crate::controllers::engine::STOP_WAIT);
+        }
+        lf_ui::shutdown::wait_for_pending_writes(Duration::from_secs(3));
+    }
+
+    /// The owner's window close: hide the app and keep everything running
+    /// (window, menu bar item, engine). A setup microphone test is released
+    /// as on any deactivation. Hiding over a setup this launch opened counts
+    /// as leaving it without Apply: dictation starts, as on closing setup
+    /// (the wizard and its draft stay for when the window is shown again).
+    fn hide_app(&mut self, cx: &mut Context<Self>) {
+        self.before_hide(cx);
+        cx.hide();
+    }
+
+    /// [`Shell::hide_app`] up to the platform hide.
+    fn before_hide(&mut self, cx: &mut Context<Self>) {
+        self.release_setup_audio(cx);
+        self.start_pending_autostart();
+    }
+
     /// Ctrl+Q / Ctrl+W.
     fn request_close(&mut self, quit: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if close_action(self.cx.services.caps.owner, quit, self.stopping) == CloseAction::Hide {
+            self.hide_app(cx);
+            return;
+        }
         if self.should_close(quit, window, cx) {
             if quit {
                 cx.quit();
@@ -2573,115 +2694,189 @@ fn window_failed(error: &dyn std::fmt::Display, status: &std::cell::Cell<RunStat
 pub fn run(launch: Launch) -> RunStatus {
     let status = Rc::new(std::cell::Cell::new(RunStatus::Closed));
     let seen = status.clone();
-    Application::new()
-        .with_assets(Assets)
-        .run(move |cx: &mut App| {
-            // The stored appearance choice decides the very first frame:
-            // native chrome first (no window exists yet, so no appearance
-            // handler can re-enter), then the palette, so System resolves
-            // against what the chrome will show.
-            let mode = crate::appearance::load(&launch.services.root);
-            crate::native_appearance::set(mode);
-            let mut base = Theme::for_mode(mode, cx.window_appearance());
-            base.font_family = pick_font(cx);
-            cx.set_global(base);
-            bind_keys(cx);
-            // Quit with nothing focused in the shell: ask the shell window.
-            cx.on_action(|_: &Quit, cx| {
-                let shells: Vec<_> = cx
-                    .windows()
-                    .into_iter()
-                    .filter_map(|w| w.downcast::<Shell>())
-                    .collect();
-                if shells.is_empty() {
-                    lf_ui::shutdown::wait_for_pending_writes(Duration::from_secs(5));
-                    cx.quit();
-                }
-                for shell in shells {
-                    let _ = shell.update(cx, |s, window, cx| s.request_close(true, window, cx));
-                }
-            });
-            let sandbox = launch.services.is_sandbox();
-            let bounds = Bounds::centered(None, size(px(1280.), px(850.)), cx);
-            let window = cx.open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    window_min_size: Some(size(px(960.), px(640.))),
-                    titlebar: Some(TitlebarOptions {
-                        title: Some(
-                            if sandbox {
-                                "LocalFlow (Sandbox)"
-                            } else {
-                                "LocalFlow"
-                            }
-                            .into(),
-                        ),
-                        ..Default::default()
-                    }),
-                    app_id: Some("localflow-desktop".into()),
-                    ..Default::default()
-                },
-                |_, cx| cx.new(|cx| Shell::new(launch, cx)),
-            );
-            match window {
-                Ok(window) => {
-                    crate::console::detach();
-                    let _ = window.update(cx, |shell, window, cx| {
-                        window.focus(&shell.focus_handle(cx));
-                        Shell::install_focus_recovery(window, cx);
-                        cx.activate(true);
-                        // Titlebar close: flush first; keep the window open
-                        // (with an explanation) when something wasn't saved.
-                        let weak = cx.weak_entity();
-                        window.on_window_should_close(cx, move |window, cx| {
-                            weak.update(cx, |s, cx| s.should_close(false, window, cx))
-                                .unwrap_or(true)
-                        });
-                        Shell::start_instance_poll(window, cx);
-                        #[cfg(any(
-                            target_os = "linux",
-                            target_os = "windows",
-                            target_os = "macos"
-                        ))]
-                        shell.start_tray(window, cx);
-                        // Losing the window releases a setup microphone test
-                        // (also one still opening) and cancels a trial;
-                        // nothing captures in the background. After a system
-                        // permission prompt the user presses Test again.
-                        // Regaining it re-checks speaker readiness on Settings.
-                        cx.observe_window_activation(window, |shell, window, cx| {
-                            shell.window_activation_changed(window.is_window_active(), cx);
-                        })
-                        .detach();
-                        // Follow the system light/dark setting live, in
-                        // System mode only (Light/Dark ignore the OS).
-                        cx.observe_window_appearance(window, |_, window, cx| {
-                            if let Some(next) = theme(cx).after_system_change(window.appearance()) {
-                                cx.set_global(next);
-                                cx.refresh_windows();
-                                cx.notify();
-                            }
-                        })
-                        .detach();
-                    });
-                }
-                Err(err) => {
-                    window_failed(&err, &seen);
-                    cx.quit();
+    let owner = launch.services.caps.owner;
+    let background = launch.background;
+    let app = Application::new().with_assets(Assets);
+    if resident(owner, background) {
+        // Dock click, `open` or a second Finder launch with no visible
+        // window (closed = hidden, or a hidden `--background` start): show it.
+        app.on_reopen(|cx| {
+            for window in cx.windows() {
+                if let Some(shell) = window.downcast::<Shell>() {
+                    let _ = shell.update(cx, |_, window, _| window.activate_window());
                 }
             }
-            // A window-manager close reaches this from inside the platform's
-            // event handler (X11 still holds its client state), so the quit
-            // runs on the next turn of the event loop.
-            cx.on_window_closed(|cx| {
-                if cx.windows().is_empty() {
-                    lf_ui::shutdown::wait_for_pending_writes(Duration::from_secs(5));
-                    cx.spawn(async |cx| cx.update(|cx| cx.quit())).detach();
-                }
-            })
-            .detach();
+            cx.activate(true);
         });
+    }
+    app.run(move |cx: &mut App| {
+        // The stored appearance choice decides the very first frame:
+        // native chrome first (no window exists yet, so no appearance
+        // handler can re-enter), then the palette, so System resolves
+        // against what the chrome will show.
+        let mode = crate::appearance::load(&launch.services.root);
+        crate::native_appearance::set(mode);
+        let mut base = Theme::for_mode(mode, cx.window_appearance());
+        base.font_family = pick_font(cx);
+        cx.set_global(base);
+        bind_keys(cx);
+        // Quit with nothing focused in the shell: ask the shell window.
+        cx.on_action(|_: &Quit, cx| {
+            let shells: Vec<_> = cx
+                .windows()
+                .into_iter()
+                .filter_map(|w| w.downcast::<Shell>())
+                .collect();
+            if shells.is_empty() {
+                lf_ui::shutdown::wait_for_pending_writes(Duration::from_secs(5));
+                cx.quit();
+            }
+            for shell in shells {
+                let _ = shell.update(cx, |s, window, cx| s.request_close(true, window, cx));
+            }
+        });
+        let sandbox = launch.services.is_sandbox();
+        let bounds = Bounds::centered(None, size(px(1280.), px(850.)), cx);
+        let window = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(960.), px(640.))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some(
+                        if sandbox {
+                            "LocalFlow (Sandbox)"
+                        } else {
+                            "LocalFlow"
+                        }
+                        .into(),
+                    ),
+                    ..Default::default()
+                }),
+                app_id: Some("localflow-desktop".into()),
+                show: !background,
+                focus: !background,
+                ..Default::default()
+            },
+            |_, cx| cx.new(|cx| Shell::new(launch, cx)),
+        );
+        match window {
+            Ok(window) => {
+                crate::console::detach();
+                let _ = window.update(cx, |shell, window, cx| {
+                    window.focus(&shell.focus_handle(cx));
+                    Shell::install_focus_recovery(window, cx);
+                    if !background {
+                        cx.activate(true);
+                    }
+                    // Titlebar close: flush first; keep the window open
+                    // (with an explanation) when something wasn't saved.
+                    // The owner hides instead (Quit still stops).
+                    let weak = cx.weak_entity();
+                    window.on_window_should_close(cx, move |window, cx| {
+                        weak.update(cx, |s, cx| {
+                            if !s.force_close
+                                && close_action(s.cx.services.caps.owner, false, s.stopping)
+                                    == CloseAction::Hide
+                            {
+                                s.hide_app(cx);
+                                return false;
+                            }
+                            s.should_close(false, window, cx)
+                        })
+                        .unwrap_or(true)
+                    });
+                    Shell::start_instance_poll(window, cx);
+                    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+                    shell.start_tray(window, cx);
+                    // Losing the window releases a setup microphone test
+                    // (also one still opening) and cancels a trial;
+                    // nothing captures in the background. After a system
+                    // permission prompt the user presses Test again.
+                    // Regaining it re-checks speaker readiness on Settings.
+                    cx.observe_window_activation(window, |shell, window, cx| {
+                        shell.window_activation_changed(window.is_window_active(), cx);
+                    })
+                    .detach();
+                    // Follow the system light/dark setting live, in
+                    // System mode only (Light/Dark ignore the OS).
+                    cx.observe_window_appearance(window, |_, window, cx| {
+                        if let Some(next) = theme(cx).after_system_change(window.appearance()) {
+                            cx.set_global(next);
+                            cx.refresh_windows();
+                            cx.notify();
+                        }
+                    })
+                    .detach();
+                });
+            }
+            Err(err) => {
+                window_failed(&err, &seen);
+                cx.quit();
+            }
+        }
+        // The owner is stopped by launchd and the installer with SIGTERM:
+        // route it (and SIGINT) to the graceful, bounded stop.
+        #[cfg(unix)]
+        if owner {
+            watch_termination_signals(cx);
+        }
+        // A window-manager close reaches this from inside the platform's
+        // event handler (X11 still holds its client state), so the quit
+        // runs on the next turn of the event loop.
+        cx.on_window_closed(|cx| {
+            if cx.windows().is_empty() {
+                lf_ui::shutdown::wait_for_pending_writes(Duration::from_secs(5));
+                cx.spawn(async |cx| cx.update(|cx| cx.quit())).detach();
+            }
+        })
+        .detach();
+    });
     status.get()
+}
+
+/// Poll for SIGTERM/SIGINT (the handler only sets a flag) and hand each one
+/// to every shell's [`Shell::terminate`].
+#[cfg(unix)]
+fn watch_termination_signals(cx: &mut App) {
+    let handlers = match lf_ui::termination::SignalHandlers::install() {
+        Ok(handlers) => handlers,
+        Err(error) => {
+            eprintln!("lf-desktop: couldn't install graceful termination handlers: {error}");
+            return;
+        }
+    };
+    cx.spawn(async move |cx| {
+        // Restored when the app (and this task) ends.
+        let _handlers = handlers;
+        loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(200))
+                .await;
+            let mut requested = false;
+            lf_ui::termination::poll(|| requested = true);
+            if requested && cx.update(terminate_all).is_err() {
+                break;
+            }
+        }
+    })
+    .detach();
+}
+
+#[cfg(unix)]
+fn terminate_all(cx: &mut App) {
+    let shells: Vec<_> = cx
+        .windows()
+        .into_iter()
+        .filter_map(|w| w.downcast::<Shell>())
+        .collect();
+    if shells.is_empty() {
+        lf_ui::shutdown::wait_for_pending_writes(Duration::from_secs(5));
+        cx.quit();
+        return;
+    }
+    for shell in shells {
+        let _ = shell.update(cx, |s, window, cx| s.terminate(window.window_handle(), cx));
+    }
 }
 
 /// Next index in a focus trap of `len` stops (wraps; starts at the first
@@ -2796,6 +2991,9 @@ pub(crate) mod focus_tests {
             agents_request,
             agent_session: None,
             agents_settings: false,
+            background: false,
+            autostart: false,
+            autostart_after_setup: false,
         };
         let (shell, cx) = cx.add_window_view(|_, cx| Shell::new(launch, cx));
         cx.update(|window, cx| {
@@ -4421,6 +4619,38 @@ pub(crate) mod focus_tests {
         assert!(!setup_visible(&shell, cx));
         assert_eq!(page(&shell, cx), Page::Home);
         assert_eq!(toast(&shell, cx).as_deref(), Some(NOTICE));
+    }
+
+    #[gpui::test]
+    fn hiding_the_app_over_setup_settles_the_pending_autostart(cx: &mut TestAppContext) {
+        // The configured owner launched into setup, then the window closed
+        // (hidden) without Apply: the pending start is taken then, not left
+        // for a wizard nobody sees. The wizard and its draft stay.
+        let (shell, cx, _dir) = open(Page::Home, cx);
+        set_setup(&shell, true, cx);
+        shell.update(cx, |shell, cx| {
+            shell.autostart_pending = true;
+            shell.before_hide(cx);
+        });
+        cx.run_until_parked();
+        assert!(!shell.read_with(cx, |shell, _| shell.autostart_pending));
+        assert!(setup_visible(&shell, cx));
+        assert!(shell.read_with(cx, |shell, _| shell.setup_view.is_some()));
+    }
+
+    #[gpui::test]
+    fn a_close_during_a_stop_neither_hides_nor_closes(cx: &mut TestAppContext) {
+        // Cmd+W while Quit's stop runs: the window (and a later "hasn't
+        // finished stopping" dialog) stays; the stop decides.
+        let (shell, cx, _dir) = open(Page::Home, cx);
+        shell.update(cx, |shell, _| shell.stopping = true);
+        let closed = cx.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                close_action(true, false, shell.stopping) == CloseAction::Hide
+                    || shell.should_close(false, window, cx)
+            })
+        });
+        assert!(!closed);
     }
 
     #[gpui::test]

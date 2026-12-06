@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use crate::page::Page;
 
 pub const USAGE: &str = "\
-lf-desktop — LocalFlow native desktop app (GPUI preview)
+lf-desktop — LocalFlow desktop app (GPUI)
 
 USAGE:
     lf-desktop [OPTIONS]
@@ -17,7 +17,14 @@ OPTIONS:
     --setup            Open the setup wizard (or hand it to the open window)
     --engine           Allow this window to run dictation itself (Start on Home).
                        Needs a build with `--features runtime`; never with --sandbox.
-                       Nothing starts until you press Start.
+                       Nothing starts until you press Start. (The macOS app
+                       installed by install.sh owns dictation without it.)
+    --background       Start without showing or activating the window (the macOS
+                       login agent uses it); the window appears when LocalFlow is
+                       opened. Never with --sandbox*, --agents-launcher or --handoff.
+    --handoff          Only hand the request to the open window; start nothing and
+                       exit 3 when none is open. Never with --sandbox*,
+                       --agents-launcher or --background.
     --sandbox          Use an isolated example data directory and in-process fake
                        services (never touches your real LocalFlow data or keyring)
     --data-dir <DIR>   Sandbox directory (only with --sandbox; default
@@ -56,14 +63,18 @@ EXIT STATUS (launch-status: 1):
     0   The window closed, or the request was handed to the open window
     1   No window could be opened (display, lock or data error)
     2   Invalid arguments
+    3   --handoff: no LocalFlow window is open; nothing was started
 
 One window runs per data folder: a second launch sends its page to it.
-This app runs beside the existing LocalFlow windows. On Linux and macOS,
-`lf hub` and `lf phrases` open it by default once it is installed and
-LocalFlow is set up; `lf setup` opens it only with `--gpui` or
-LOCALFLOW_UI=gpui, and nothing opens it from `lf hub` / `lf phrases` before
-LocalFlow is set up (`--legacy` or LOCALFLOW_UI=legacy opens the legacy window).
-On Linux, `lf-hub` opens it. It does not replace the Python runtime.";
+On macOS, install.sh installs this app as ~/Applications/LocalFlow.app. That
+app owns dictation: it starts dictation by itself once LocalFlow is set up,
+closing its window keeps it running in the menu bar (Quit ends it), and setup
+and Settings manage start at login. Any other build (Linux, Windows, the
+LocalFlow Preview package, `cargo run`) runs beside the existing LocalFlow
+runtime and starts nothing on its own. `lf hub` and `lf phrases` open it once
+it is installed and LocalFlow is set up; `lf setup` opens it with `--gpui` or
+LOCALFLOW_UI=gpui, or by default with the macOS app (`--legacy` or
+LOCALFLOW_UI=legacy opens the legacy window). On Linux, `lf-hub` opens it.";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Args {
@@ -71,6 +82,11 @@ pub struct Args {
     pub unknown_page: Option<String>,
     pub setup: bool,
     pub engine: bool,
+    /// `--background`: no window is shown or activated at start.
+    pub background: bool,
+    /// `--handoff`: only hand the request to an open window (exit 3 when
+    /// none is open).
+    pub handoff: bool,
     pub sandbox: bool,
     pub sandbox_reset: bool,
     pub sandbox_exercise: bool,
@@ -118,6 +134,8 @@ pub fn parse(args: impl IntoIterator<Item = String>, env_sandbox: bool) -> Resul
             "--sandbox-exercise" => out.sandbox_exercise = true,
             "--setup" => out.setup = true,
             "--engine" => out.engine = true,
+            "--background" => out.background = true,
+            "--handoff" => out.handoff = true,
             "--page" => {
                 let name = value("--page")?;
                 if lf_ui::hub_route::canonical_page(&name) == Some("Setup") {
@@ -155,6 +173,7 @@ pub fn parse(args: impl IntoIterator<Item = String>, env_sandbox: bool) -> Resul
         }
     }
     check_agents(&mut out)?;
+    check_launch_mode(&out)?;
     // Never the default sandbox directory: the fixture seeds only where asked.
     if out.sandbox_fixture.is_some()
         && (!out.sandbox || out.data_dir.is_none() || out.sandbox_exercise)
@@ -220,6 +239,37 @@ fn check_agents(out: &mut Args) -> Result<(), ArgError> {
             return Err(ArgError(
                 "--agent-session needs --page agents and a 12-character session id".into(),
             ));
+        }
+    }
+    Ok(())
+}
+
+/// `--background` and `--handoff` are for the real app only, and exclusive:
+/// a hidden start opens a window, a hand-off never does.
+fn check_launch_mode(out: &Args) -> Result<(), ArgError> {
+    if out.background && out.handoff {
+        return Err(ArgError(
+            "--background and --handoff can't be combined".into(),
+        ));
+    }
+    for (set, flag) in [(out.background, "--background"), (out.handoff, "--handoff")] {
+        if !set {
+            continue;
+        }
+        let sandbox = out.sandbox
+            || out.sandbox_reset
+            || out.sandbox_exercise
+            || out.sandbox_fixture.is_some()
+            || out.data_dir.is_some();
+        if sandbox {
+            return Err(ArgError(format!(
+                "{flag} can't be used with the sandbox (--sandbox, LOCALFLOW_SANDBOX or a --sandbox-* option)"
+            )));
+        }
+        if out.agents_launcher || out.agent_prefill {
+            return Err(ArgError(format!(
+                "{flag} can't be used with --agents-launcher"
+            )));
         }
     }
     Ok(())
@@ -409,6 +459,62 @@ mod tests {
         let env = parse(vec!["--engine".to_string()], true).unwrap();
         assert!(check_engine(&env, true).is_err());
         assert!(check_engine(&p(&[]).unwrap(), false).is_ok());
+    }
+
+    #[test]
+    fn background_and_handoff_are_real_app_only_and_exclusive() {
+        let a = p(&["--background"]).unwrap();
+        assert!(a.background && !a.handoff);
+        let a = p(&["--handoff", "--page", "settings"]).unwrap();
+        assert!(a.handoff && !a.background);
+        assert_eq!(a.page, Some(Page::Settings));
+        assert!(p(&["--handoff", "--setup"]).unwrap().setup);
+        assert!(p(&["--background", "--engine"]).unwrap().engine);
+        for bad in [
+            &["--background", "--handoff"][..],
+            &["--handoff", "--background"],
+            &["--sandbox", "--background"],
+            &["--sandbox", "--handoff"],
+            &["--sandbox", "--data-dir", "/tmp/x", "--background"],
+            &["--sandbox", "--sandbox-reset", "--handoff"],
+            &["--sandbox", "--sandbox-exercise", "--background"],
+            &[
+                "--sandbox",
+                "--data-dir",
+                "/tmp/x",
+                "--sandbox-fixture",
+                "speakers-saved",
+                "--handoff",
+            ],
+            &["--agents-launcher", "--background"],
+            &["--agents-launcher", "--handoff"],
+        ] {
+            let err = p(bad).unwrap_err();
+            assert!(
+                err.0.contains("--background") || err.0.contains("--handoff"),
+                "{bad:?}: {}",
+                err.0
+            );
+        }
+        // LOCALFLOW_SANDBOX counts as the sandbox too.
+        for flag in ["--background", "--handoff"] {
+            assert!(parse(vec![flag.to_string()], true).is_err(), "{flag}");
+        }
+        // Neither is ever implied.
+        let plain = p(&[]).unwrap();
+        assert!(!plain.background && !plain.handoff);
+    }
+
+    #[test]
+    fn help_keeps_the_probed_lines_and_documents_the_new_flags() {
+        assert!(USAGE.starts_with("lf-desktop "));
+        let lines: Vec<&str> = USAGE.lines().map(str::trim).collect();
+        assert!(lines.iter().any(|l| l.starts_with("--page <PAGE> ")));
+        assert!(lines.iter().any(|l| l.starts_with("--setup ")));
+        assert!(lines.iter().any(|l| l.starts_with("--background ")));
+        assert!(lines.iter().any(|l| l.starts_with("--handoff ")));
+        assert!(lines.contains(&"EXIT STATUS (launch-status: 1):"));
+        assert!(lines.iter().any(|l| l.starts_with("3 ")), "exit 3 row");
     }
 
     #[test]

@@ -82,6 +82,10 @@ pub struct SetupDeps {
     pub models: Arc<dyn SetupModelBackend>,
     pub meter: Arc<dyn MeterInput>,
     pub launch_agent: Arc<dyn LaunchAgent + Send + Sync>,
+    /// This app manages start at login (the default macOS app, which owns
+    /// dictation): setup keeps and applies the choice. Otherwise it is
+    /// left to `lf agent` and `launch_agent` is unavailable.
+    pub manages_login: bool,
     /// Sandbox: results are simulated and flagged as such.
     pub simulated: bool,
     /// Speech inspection, download and the trial really work in this build
@@ -263,6 +267,10 @@ pub struct SetupFlow {
     pub hotkey_error: Option<String>,
     pub simulated: bool,
     pub darwin: bool,
+    /// This app manages start at login ([`SetupDeps::manages_login`]): the
+    /// choice is shown, can be changed on Review and is applied after the
+    /// config was saved ([`sync_login`]).
+    pub manages_login: bool,
     /// The config this draft started from: Apply writes only what the user
     /// changed relative to it (see [`apply`]).
     pub opened: Config,
@@ -310,12 +318,17 @@ impl SetupFlow {
         launch_agent: &dyn LaunchAgent,
         simulated: bool,
         speech_saved: bool,
+        manages_login: bool,
     ) -> Result<Self, String> {
         let mut choices =
             flow::initial_choices(config, hw, platform, launch_agent).map_err(|e| e.0)?;
-        // Start at login is managed by `lf agent install/uninstall`; this
-        // window has no launch agent of its own and never changes it.
-        choices.start_on_login = false;
+        if !manages_login {
+            // Start at login is managed by `lf agent install/uninstall`; this
+            // window has no launch agent of its own and never changes it.
+            choices.start_on_login = false;
+        }
+        // The owner (default macOS app) keeps `initial_choices`' value: on
+        // when an agent is installed, and on by default on a first run.
         let models = flow::available_stt_models(hw, platform);
         let (recommended, recommended_llm) = flow::recommend(hw, platform);
         let provider = config
@@ -363,6 +376,7 @@ impl SetupFlow {
             hotkey_error: None,
             simulated,
             darwin: platform.is_darwin(),
+            manages_login,
             opened: config.clone(),
             acknowledged: None,
             speech_selected: !speech_saved,
@@ -947,11 +961,25 @@ impl SetupFlow {
         if self.darwin {
             rows.push(ReviewRow {
                 label: "Start at login",
-                value: "Unchanged — managed with `lf agent install`".into(),
+                value: if !self.manages_login {
+                    "Unchanged — managed with `lf agent install`"
+                } else if self.choices.start_on_login {
+                    "On"
+                } else {
+                    "Off"
+                }
+                .into(),
                 step: Step::Review,
             });
         }
         rows
+    }
+
+    /// Review's start-at-login switch (only where this app manages it).
+    pub fn set_start_on_login(&mut self, on: bool) {
+        if self.manages_login && self.darwin {
+            self.choices.start_on_login = on;
+        }
     }
 
     /// Things to know before applying (listed first on Review).
@@ -1436,6 +1464,25 @@ pub fn legacy_speech_saved(root: &crate::data::DataRoot) -> bool {
         .is_ok_and(|legacy| legacy_speech_saved_at(&root.config_path, &legacy))
 }
 
+/// After a successful [`apply`], in the app that manages start at login:
+/// make the login agent match the choice, with `lf-ui`'s setup rule
+/// (`lf_ui::launch_agent::sync_start_on_login`). A failure never undoes the
+/// saved setup; it comes back as the message to show. Blocking (it may run
+/// the bundled helper); call off the UI thread.
+pub fn sync_login(
+    job: &ApplyJob,
+    manages_login: bool,
+    darwin: bool,
+    launch_agent: &dyn LaunchAgent,
+) -> Option<String> {
+    if !manages_login || !darwin {
+        return None;
+    }
+    lf_ui::launch_agent::sync_start_on_login(job.choices.start_on_login, launch_agent)
+        .err()
+        .map(|error| format!("Setup saved, but start at login couldn't be changed: {error}"))
+}
+
 /// Write the draft to the explicit config file. Blocking; call off the UI
 /// thread.
 ///
@@ -1449,7 +1496,8 @@ pub fn legacy_speech_saved(root: &crate::data::DataRoot) -> bool {
 /// acknowledged conflict, else the baseline) is a conflict. The merged
 /// result's changed shortcuts are checked against every other shortcut
 /// with `lf_core::shortcuts` before anything is saved. Start at login is
-/// never touched (macOS: `lf agent`).
+/// never touched here (macOS: `lf agent`, or [`sync_login`] afterwards in
+/// the app that manages it).
 pub fn apply(
     job: &ApplyJob,
     config_path: &std::path::Path,
@@ -2350,6 +2398,7 @@ mod tests {
             &FakeLaunchAgent::new("not installed"),
             true,
             speech_saved,
+            false,
         )
         .unwrap()
     }
@@ -3444,5 +3493,163 @@ mod tests {
             fix_tooltip(&CheckAction::Copy("ollama serve".into())),
             "Copies “ollama serve”"
         );
+    }
+}
+
+#[cfg(test)]
+mod login_tests {
+    use super::*;
+    use flow::{FakeLaunchAgent, FakeSetupPlatform};
+
+    fn darwin() -> (FakeSetupPlatform, HardwareInfo) {
+        (
+            FakeSetupPlatform {
+                system: "Darwin".into(),
+                machine: "arm64".into(),
+                ..FakeSetupPlatform::default()
+            },
+            HardwareInfo::new("Darwin", "arm64", 16.0, false, 100.0),
+        )
+    }
+
+    fn configured() -> Config {
+        let mut config = Config::defaults_for(true);
+        config.set_field("setup_version", serde_json::json!(1));
+        config
+    }
+
+    fn flow(config: &Config, agent: &str, manages_login: bool) -> SetupFlow {
+        let (platform, hw) = darwin();
+        SetupFlow::new(
+            config,
+            &hw,
+            &platform,
+            &FakeLaunchAgent::new(agent),
+            true,
+            true,
+            manages_login,
+        )
+        .unwrap()
+    }
+
+    fn login_row(flow: &SetupFlow) -> String {
+        flow.review_rows()
+            .into_iter()
+            .find(|row| row.label == "Start at login")
+            .expect("a Start at login row on macOS")
+            .value
+    }
+
+    /// Install and opt-out always fail; status is fixed.
+    struct Refusing(&'static str);
+
+    impl LaunchAgent for Refusing {
+        fn status(&self) -> Result<String, String> {
+            Ok(self.0.into())
+        }
+        fn install(&self) -> Result<(), String> {
+            Err("helper exited 1".into())
+        }
+        fn uninstall(&self) -> Result<(), String> {
+            Err("not used".into())
+        }
+        fn disable_autostart(&self) -> Result<(), String> {
+            Err("launchctl denied".into())
+        }
+    }
+
+    #[test]
+    fn a_window_that_does_not_manage_login_keeps_it_off_and_unchanged() {
+        for agent in ["not installed", "running (com.cortexrnd.localflow)"] {
+            let mut flow = flow(&configured(), agent, false);
+            assert!(!flow.choices.start_on_login);
+            assert_eq!(
+                login_row(&flow),
+                "Unchanged — managed with `lf agent install`"
+            );
+            flow.set_start_on_login(true);
+            assert!(!flow.choices.start_on_login, "no switch to flip");
+            let job = flow.begin_apply().unwrap();
+            let agent = FakeLaunchAgent::new(agent);
+            assert_eq!(sync_login(&job, false, true, &agent), None);
+            assert!(agent.calls().is_empty(), "never touched");
+        }
+        // First run: still off.
+        assert!(
+            !flow(&Config::defaults_for(true), "not installed", false)
+                .choices
+                .start_on_login
+        );
+    }
+
+    #[test]
+    fn the_owner_keeps_the_agent_state_and_shows_on_or_off() {
+        let on = flow(&configured(), "running (com.cortexrnd.localflow)", true);
+        assert!(on.choices.start_on_login);
+        assert_eq!(login_row(&on), "On");
+        // Installed but not loaded yet still starts at the next login.
+        assert!(
+            flow(&configured(), "not loaded (com.cortexrnd.localflow)", true)
+                .choices
+                .start_on_login
+        );
+        let mut off = flow(&configured(), "not installed", true);
+        assert!(!off.choices.start_on_login);
+        assert_eq!(login_row(&off), "Off");
+        assert!(!off.dirty());
+        off.set_start_on_login(true);
+        assert_eq!(login_row(&off), "On");
+        assert!(off.dirty(), "a changed login choice is a draft to apply");
+        // A first run starts at login by default on macOS.
+        assert!(
+            flow(&Config::defaults_for(true), "not installed", true)
+                .choices
+                .start_on_login
+        );
+    }
+
+    #[test]
+    fn after_apply_the_owner_syncs_login_and_reports_failures_without_failing() {
+        let mut on = flow(&configured(), "not installed", true);
+        on.set_start_on_login(true);
+        let job = on.begin_apply().unwrap();
+        let agent = FakeLaunchAgent::new("not installed");
+        assert_eq!(sync_login(&job, true, true, &agent), None);
+        assert_eq!(agent.calls(), vec!["install"]);
+
+        let mut off = flow(&configured(), "running (com.cortexrnd.localflow)", true);
+        off.set_start_on_login(false);
+        let job = off.begin_apply().unwrap();
+        let agent = FakeLaunchAgent::new("running (com.cortexrnd.localflow)");
+        assert_eq!(sync_login(&job, true, true, &agent), None);
+        assert_eq!(
+            agent.calls(),
+            vec!["status", "disable_autostart"],
+            "opting out never stops this app"
+        );
+
+        let job = flow(&configured(), "not installed", true)
+            .begin_apply()
+            .unwrap();
+        let agent = FakeLaunchAgent::new("not installed");
+        assert_eq!(sync_login(&job, true, true, &agent), None);
+        assert_eq!(agent.calls(), vec!["status"], "nothing to opt out of");
+
+        let mut on = flow(&configured(), "not installed", true);
+        on.set_start_on_login(true);
+        let job = on.begin_apply().unwrap();
+        assert_eq!(
+            sync_login(&job, true, true, &Refusing("not installed")).as_deref(),
+            Some("Setup saved, but start at login couldn't be changed: helper exited 1")
+        );
+        let mut off = flow(&configured(), "running (com.cortexrnd.localflow)", true);
+        off.set_start_on_login(false);
+        let job = off.begin_apply().unwrap();
+        assert_eq!(
+            sync_login(&job, true, true, &Refusing("running")).as_deref(),
+            Some("Setup saved, but start at login couldn't be changed: launchctl denied")
+        );
+        // Off macOS nothing is synced, whatever the flag says.
+        assert_eq!(sync_login(&job, true, false, &Refusing("running")), None);
     }
 }

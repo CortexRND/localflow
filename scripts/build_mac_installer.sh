@@ -125,7 +125,7 @@ cat >"$APP/Contents/Info.plist" <<EOF
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.2.5</string>
+    <string>0.2.6</string>
     <key>LSArchitecturePriority</key>
     <array>
         <string>arm64</string>
@@ -283,8 +283,9 @@ on the DMG downloaded from the official release, then open it again.
 
 Allowing Install LocalFlow to open
 
-Install LocalFlow is not signed or notarized by Apple, so macOS blocks it
-the first time you open it. To allow it:
+Install LocalFlow is not signed or notarized by Apple. If macOS blocks it
+the first time you open it (also possible after the xattr command above),
+allow it:
   1. Double-click "Install LocalFlow" and close the warning (Done or OK).
   2. Open System Settings > Privacy & Security and scroll down to Security.
   3. Click "Open Anyway" next to the message about Install LocalFlow, then
@@ -294,9 +295,18 @@ System Settings as above.
 
 What gets installed
 
-The default app uses Rust, not Python. Rust is provisioned automatically;
-accept the Apple Command Line Tools dialog if prompted. Missing CMake is
-installed using Homebrew; without Homebrew, install CMake first from cmake.org.
+The installer downloads the prebuilt LocalFlow app for this Mac (Apple
+silicon or Intel) from the LocalFlow release, verifies its SHA-256 against
+the release checksums, and installs it as Applications > LocalFlow. It needs
+macOS 13 or later (higher if a bundled library needs it; the installer
+checks) and no developer tools (no Command Line Tools, Rust, CMake or
+Python). macOS may ask again for Microphone, Accessibility and Input
+Monitoring for the new app. The previous app is kept in
+~/.localflow/app-backup; to go back to it, run in Terminal:
+  bash ~/.localflow/app/install.sh --rollback
+For a screen reader (VoiceOver), or on macOS older than 13, install the
+previous AppKit app instead:
+  LOCALFLOW_UI=legacy bash ~/.localflow/app/install.sh
 Audio and speech recognition stay on your Mac.
 '
 

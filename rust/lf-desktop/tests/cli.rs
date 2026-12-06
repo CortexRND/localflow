@@ -132,6 +132,73 @@ fn speech_helper_rejects_extra_arguments_and_the_sandbox() {
 }
 
 #[test]
+fn handoff_exits_3_and_starts_nothing_when_no_window_is_open() {
+    let dir = tempfile::tempdir().unwrap();
+    for args in [
+        &["--handoff"][..],
+        &["--handoff", "--page", "settings"],
+        &["--handoff", "--setup"],
+    ] {
+        let out = isolated(dir.path()).args(args).output().unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(3),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("isn't open; nothing was started"),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    // No window, lock, request or data was created in the empty HOME.
+    left_untouched(dir.path());
+}
+
+#[test]
+fn handoff_reaches_the_open_window_and_exits_0() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = dir.path().join(".localflow/desktop");
+    let _window = lf_runtime::singleinstance::acquire_at(&instance.join("main-app.lock"))
+        .unwrap()
+        .unwrap();
+    let out = isolated(dir.path())
+        .args(["--handoff", "--page", "history"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let request = std::fs::read_to_string(instance.join("page-request.json")).unwrap();
+    assert!(request.contains("\"History\""), "{request}");
+}
+
+#[test]
+fn background_and_handoff_are_refused_in_the_sandbox_and_together() {
+    let dir = tempfile::tempdir().unwrap();
+    for args in [
+        &["--background", "--handoff"][..],
+        &["--sandbox", "--background"],
+        &["--sandbox", "--handoff"],
+        &["--agents-launcher", "--background"],
+    ] {
+        let out = isolated(dir.path()).args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+    }
+    let out = isolated(dir.path())
+        .arg("--handoff")
+        .env("LOCALFLOW_SANDBOX", "1")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    left_untouched(dir.path());
+}
+
+#[test]
 fn a_second_sandbox_launch_hands_its_page_to_the_open_window() {
     let dir = tempfile::tempdir().unwrap();
     let sandbox = dir.path().join("sb");

@@ -1,4 +1,5 @@
-"""Launch of LocalFlow Preview (`lf-desktop`) from the `lf` CLI.
+"""Launch of the native GPUI app (`lf-desktop`) from the `lf` CLI: LocalFlow
+on macOS, LocalFlow Preview on Linux and Windows.
 
 Only `lf hub`, bare `lf phrases` and the `lf setup` window call `launch`, after
 their own validation. The direct window dispatchers (`python -m
@@ -9,8 +10,12 @@ Selection, highest first: `--gpui` / `--legacy`, then `LOCALFLOW_RUNTIME=python`
 (legacy; any other value is ignored), then `LOCALFLOW_UI`, then `DEFAULT_UI`
 (gpui). There is no config key. Only a GPUI selection looks for a native
 binary: an absolute `LOCALFLOW_DESKTOP_BIN`, else the package that
-`scripts/install_gpui_preview.sh` owns (Linux, macOS) or the `LocalFlow Preview`
-folder unzipped into `%LOCALAPPDATA%\\Programs\\` (Windows). PATH and build trees are never
+`scripts/install_gpui_preview.sh` owns (Linux), the `LocalFlow Preview`
+folder unzipped into `%LOCALAPPDATA%\\Programs\\` (Windows), or on macOS the
+default app `install.sh` installs at `~/Applications/LocalFlow.app` (a
+candidate only when its `CFBundleExecutable` is `lf-desktop`, so the Python
+and `lf-hub` bundles at that path are ignored), else a legacy
+`~/Applications/LocalFlow Preview.app`. PATH and build trees are never
 searched. Anything wrong prints one short notice and opens exactly today's
 legacy window once. A sandbox request (`LOCALFLOW_SANDBOX`) is refused rather
 than turned into a real-data launch. The Hub routes (`lf hub`, `lf phrases`)
@@ -33,6 +38,13 @@ a non-empty override, is a candidate and goes through the same checks and
 notices as `--gpui`. An explicit `--gpui` / `LOCALFLOW_UI=gpui` skips these
 quiet checks but not the set-up check above: after the probe, a Hub route that
 isn't set up prints `NOTICE_NOT_SET_UP` and opens the legacy window.
+
+The macOS default app owns dictation, so the reason setup and first run stay
+legacy doesn't apply to it: when the selected candidate is that owned bundle
+(`native_owner`, never with `LOCALFLOW_DESKTOP_BIN`), setup and first run open
+its own wizard, the not-set-up checks are skipped, and the request goes first
+to a running app (`lf-desktop ... --handoff`, exit 3 when none is open), then
+through LaunchServices (`open -a <bundle> --args ...`), as Finder starts it.
 """
 
 from __future__ import annotations
@@ -64,8 +76,19 @@ PYTHON_ENV = "LOCALFLOW_PYTHON"
 LINUX_ROOT = (".local", "share", "localflow-preview")
 LINUX_MANIFEST_NAME = "localflow-preview"  # also the Windows MANIFEST.json name
 WINDOWS_ROOT = ("Programs", "LocalFlow Preview")  # under %LOCALAPPDATA%
-MAC_APP = ("Applications", "LocalFlow Preview.app")
-MAC_BUNDLE_ID = "com.cortexrnd.localflow.desktop-preview"
+# The default macOS app install.sh installs (also the Python runtime's and the
+# legacy lf-hub bundle path: only an `lf-desktop` executable makes it a candidate).
+MAC_APP = ("Applications", "LocalFlow.app")
+MAC_BUNDLE_ID = "com.cortexrnd.localflow.app"
+MAC_EXECUTABLE = "lf-desktop"
+MAC_RUNTIME_KEY = "LocalFlowRuntime"  # = "rust" in the bundle install.sh installs
+# A LocalFlow Preview bundle left by an earlier scripts/install_gpui_preview.sh.
+MAC_PREVIEW_APP = ("Applications", "LocalFlow Preview.app")
+MAC_PREVIEW_BUNDLE_ID = "com.cortexrnd.localflow.desktop-preview"
+# The default app's hand-off: only reach an open window; exit 3 when none is open.
+HANDOFF_FLAG = "--handoff"
+HANDOFF_NOT_RUNNING = 3
+MAC_OPEN = "/usr/bin/open"
 
 # The `lf-desktop --help` line promising its exit status: 0 only when a window
 # opened (then closed) or the request was handed to the open window, 1 when no
@@ -104,6 +127,17 @@ NOTICE_PROBE = (
 NOTICE_SPAWN = f"{_PREFIX}couldn't start LocalFlow Preview{_LEGACY}"
 NOTICE_NOT_SET_UP = f"{_PREFIX}LocalFlow isn't set up yet (run lf setup){_LEGACY}"
 NOTICE_EARLY_EXIT = f"{_PREFIX}LocalFlow Preview exited during startup (code {{code}}){_LEGACY}"
+# The macOS default app (`~/Applications/LocalFlow.app`) says "LocalFlow".
+NOTICE_NOT_INSTALLED_MACOS = f"{_PREFIX}LocalFlow isn't installed (see install.sh){_LEGACY}"
+NOTICE_MAIN_NOT_OWNED = (
+    f"{_PREFIX}~/Applications/LocalFlow.app runs lf-desktop but isn't the LocalFlow app "
+    f"install.sh installs{_LEGACY}"
+)
+NOTICE_MAIN_PROBE = (
+    f"{_PREFIX}that lf-desktop is too old (update LocalFlow) or isn't LocalFlow{_LEGACY}"
+)
+NOTICE_MAIN_SPAWN = f"{_PREFIX}couldn't start LocalFlow{_LEGACY}"
+NOTICE_MAIN_EARLY_EXIT = f"{_PREFIX}LocalFlow exited during startup (code {{code}}){_LEGACY}"
 SANDBOX_REFUSAL = (
     f"{SANDBOX_ENV} is set, and `lf` opens LocalFlow Preview only on your real data. "
     "Run the preview directly instead: lf-desktop --sandbox "
@@ -112,13 +146,15 @@ SANDBOX_REFUSAL = (
 )
 
 GPUI_HELP = (
-    "Open LocalFlow Preview (native GPUI app) instead of the legacy window. "
-    "Without this flag, only lf hub and lf phrases use it, on Linux, macOS and Windows, "
-    "once LocalFlow is set up and the preview is installed; setup and first run "
-    "stay legacy. No screen-reader support yet: use --legacy (or lf-hub on macOS)."
+    "Open the native GPUI app (LocalFlow on macOS, LocalFlow Preview on Linux and "
+    "Windows) instead of the legacy window. Without this flag, the default LocalFlow "
+    "app on macOS opens for every window, setup included; elsewhere only lf hub and "
+    "lf phrases use it, once LocalFlow is set up and the preview is installed; setup "
+    "and first run stay legacy. No screen-reader support yet: use --legacy (or "
+    "LOCALFLOW_UI=legacy bash install.sh on macOS)."
 )
 LEGACY_HELP = (
-    "Open the legacy window (also used when LocalFlow Preview isn't installed)."
+    "Open the legacy window (also used when the native app isn't installed)."
 )
 
 
@@ -213,15 +249,51 @@ def _manifest_owned(root: Path) -> bool:
     return isinstance(manifest, dict) and manifest.get("name") == LINUX_MANIFEST_NAME
 
 
-def _mac_owned(app: Path) -> bool:
+def _mac_info(app: Path) -> dict | None:
+    """A bundle's Info.plist (non-symlink, bounded, as `plistlib` reads it) or None."""
     raw = _small_regular_file(app / "Contents" / "Info.plist")
     if raw is None:
-        return False
+        return None
     try:
         info = plistlib.loads(raw)
     except Exception:  # noqa: BLE001 - any malformed plist means "not ours"
-        return False
-    return isinstance(info, dict) and info.get("CFBundleIdentifier") == MAC_BUNDLE_ID
+        return None
+    return info if isinstance(info, dict) else None
+
+
+def _mac_owned(app: Path) -> bool:
+    """A LocalFlow Preview bundle: today's rule, the bundle id only."""
+    info = _mac_info(app)
+    return info is not None and info.get("CFBundleIdentifier") == MAC_PREVIEW_BUNDLE_ID
+
+
+def _main_candidate(app: Path) -> bool:
+    """The default app's path holds a bundle whose executable is `lf-desktop`.
+
+    The Python runtime's `launcher` and the legacy `lf-hub` bundles share the
+    path and are not candidates, so the implicit default stays quiet for them.
+    """
+    info = _mac_info(app)
+    return info is not None and info.get("CFBundleExecutable") == MAC_EXECUTABLE
+
+
+def _main_owned(app: Path) -> bool:
+    """The bundle install.sh installs: our id, `lf-desktop`, `LocalFlowRuntime=rust`."""
+    info = _mac_info(app)
+    return (
+        info is not None
+        and info.get("CFBundleExecutable") == MAC_EXECUTABLE
+        and info.get("CFBundleIdentifier") == MAC_BUNDLE_ID
+        and info.get(MAC_RUNTIME_KEY) == "rust"
+    )
+
+
+def _mac_root(home: Path) -> tuple[Path, bool]:
+    """(root, main): the default app when it's a candidate, else the legacy Preview path."""
+    main = home.joinpath(*MAC_APP)
+    if _main_candidate(main):
+        return main, True
+    return home.joinpath(*MAC_PREVIEW_APP), False
 
 
 def local_appdata(env: Mapping[str, str], home: Path) -> Path:
@@ -237,32 +309,40 @@ def _package_root(key: str, env: Mapping[str, str], home: Path) -> Path:
         return home.joinpath(*LINUX_ROOT)
     if key == "windows":
         return local_appdata(env, home).joinpath(*WINDOWS_ROOT)
-    return home.joinpath(*MAC_APP)
+    return _mac_root(home)[0]
 
 
 def not_installed_notice(key: str | None) -> str:
-    """Windows has no installer script, only the unzipped folder."""
-    return NOTICE_NOT_INSTALLED_WINDOWS if key == "windows" else NOTICE_NOT_INSTALLED
+    """Windows has no installer script, only the unzipped folder; macOS has install.sh."""
+    if key == "windows":
+        return NOTICE_NOT_INSTALLED_WINDOWS
+    if key == "macos":
+        return NOTICE_NOT_INSTALLED_MACOS
+    return NOTICE_NOT_INSTALLED
 
 
 def owned_install(
     key: str, home: Path, env: Mapping[str, str] | None = None
 ) -> tuple[Path | None, str | None]:
-    """The preview package's `lf-desktop`, only if its metadata says it's ours."""
-    root = _package_root(key, {} if env is None else env, home)
+    """The package's `lf-desktop`, only if its metadata says it's ours."""
+    not_owned = NOTICE_NOT_OWNED
     if key == "linux":
+        root = home.joinpath(*LINUX_ROOT)
         exe = root / "bin" / "lf-desktop"
         owned = _manifest_owned
     elif key == "windows":
+        root = local_appdata({} if env is None else env, home).joinpath(*WINDOWS_ROOT)
         exe = root / "lf-desktop.exe"
         owned = _manifest_owned
     else:
-        exe = root / "Contents" / "MacOS" / "lf-desktop"
-        owned = _mac_owned
+        root, main = _mac_root(home)
+        exe = root / "Contents" / "MacOS" / MAC_EXECUTABLE
+        owned = _main_owned if main else _mac_owned
+        not_owned = NOTICE_MAIN_NOT_OWNED if main else NOTICE_NOT_OWNED
     if not os.path.lexists(root):
         return None, not_installed_notice(key)
     if not _real_dir(root) or not owned(root):
-        return None, NOTICE_NOT_OWNED
+        return None, not_owned
     if not _executable_file(exe, follow_symlinks=False):
         return None, not_installed_notice(key)
     return exe, None
@@ -287,6 +367,38 @@ def find_desktop(
     return owned_install(key, home, env)
 
 
+def _absolute_home(home: Path | None) -> Path | None:
+    if home is None:
+        try:
+            home = Path.home()
+        except RuntimeError:  # no HOME and no passwd entry: nothing to find (as in lf-rs)
+            return None
+    return home if home.is_absolute() else None
+
+
+def native_owner(
+    env: Mapping[str, str], platform: str | None = None, home: Path | None = None
+) -> bool:
+    """The selected candidate is the macOS default app install.sh installs.
+
+    That app owns dictation, so setup and first run may open its own wizard.
+    Never with `LOCALFLOW_DESKTOP_BIN`, never off macOS.
+    """
+    if platform_key(platform) != "macos" or env.get(BIN_ENV, ""):
+        return False
+    home = _absolute_home(home)
+    if home is None:
+        return False
+    # The same checks the launch uses (a real directory, our bundle, an
+    # executable lf-desktop), so a broken bundle is never treated as the owner.
+    main = home.joinpath(*MAC_APP)
+    return (
+        _real_dir(main)
+        and _main_owned(main)
+        and _executable_file(main / "Contents" / "MacOS" / MAC_EXECUTABLE, follow_symlinks=False)
+    )
+
+
 def candidate_absent(
     env: Mapping[str, str], platform: str | None = None, home: Path | None = None
 ) -> bool:
@@ -294,19 +406,16 @@ def candidate_absent(
 
     True on an unsupported platform, or with no override and nothing at the
     package root (or no absolute HOME). Anything at the root, owned or not,
-    is a candidate that `find_desktop` then checks and reports.
+    is a candidate that `find_desktop` then checks and reports; on macOS the
+    default app's path counts only with an `lf-desktop` bundle in it.
     """
     key = platform_key(platform)
     if key is None:
         return True
     if env.get(BIN_ENV, ""):
         return False
+    home = _absolute_home(home)
     if home is None:
-        try:
-            home = Path.home()
-        except RuntimeError:  # no HOME and no passwd entry: nothing to find (as in lf-rs)
-            return True
-    if not home.is_absolute():
         return True
     return not os.path.lexists(_package_root(key, env, home))
 
@@ -417,12 +526,17 @@ def desktop_argv(exe: Path, *, page: str | None = None, setup: bool = False) -> 
     return [str(exe), "--page", canonical]
 
 
-def spawn(argv: list[str], wait: float | None = None) -> tuple[bool, str | None]:
+def spawn(
+    argv: list[str], wait: float | None = None, *, main: bool = False
+) -> tuple[bool, str | None]:
     """Start the window detached; (started, notice). Never kills the window.
 
     Exit 0 within `wait` is a hand-off to an already open window. A crash after
     `wait` isn't seen here. stderr is inherited (nothing captured or logged).
+    `main` words the notices for the macOS default app.
     """
+    spawn_notice = NOTICE_MAIN_SPAWN if main else NOTICE_SPAWN
+    early_exit = NOTICE_MAIN_EARLY_EXIT if main else NOTICE_EARLY_EXIT
     # posix: its own session, so a hang-up of the terminal that ran `lf` doesn't
     # reach the window. Windows: its own process group, so a Ctrl+C typed in the
     # console that ran `lf` doesn't reach it.
@@ -443,14 +557,67 @@ def spawn(argv: list[str], wait: float | None = None) -> tuple[bool, str | None]
             **popen_kwargs,
         )
     except OSError:
-        return False, NOTICE_SPAWN
+        return False, spawn_notice
     try:
         code = proc.wait(timeout=STARTUP_WAIT if wait is None else wait)
     except subprocess.TimeoutExpired:
         return True, None
     if code == 0:
         return True, None
-    return False, NOTICE_EARLY_EXIT.format(code=code)
+    return False, early_exit.format(code=code)
+
+
+def handoff(argv: list[str], timeout: float | None = None) -> int | None:
+    """Run `argv + [--handoff]` and return its exit status (None: didn't run or hung).
+
+    `--handoff` never opens a window: 0 is a hand-off to the open app,
+    `HANDOFF_NOT_RUNNING` (3) means none is open. Only this run is killed when
+    it hangs. Its stderr is captured and replayed only for any other exit
+    status: on 3 the app says "nothing was started", which is not true once
+    the launcher starts it.
+    """
+    try:
+        proc = subprocess.Popen(
+            [*argv, HANDOFF_FLAG],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            close_fds=True,
+        )
+    except OSError:
+        return None
+    try:
+        _, err = proc.communicate(timeout=PROBE_TIMEOUT if timeout is None else timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+        if proc.stderr is not None:
+            proc.stderr.close()
+        return None
+    code = proc.returncode
+    if code not in (0, HANDOFF_NOT_RUNNING) and err:
+        sys.stderr.write(err.decode("utf-8", errors="replace"))
+        sys.stderr.flush()
+    return code
+
+
+def open_argv(app: Path, args: list[str]) -> list[str]:
+    """LaunchServices start of `app`, as Finder does: `open -a <app> [--args ...]`."""
+    return [MAC_OPEN, "-a", str(app), *(["--args", *args] if args else [])]
+
+
+def open_main(argv: list[str]) -> tuple[bool, str | None]:
+    """The macOS default app: hand the request to the running app, else start it
+    through LaunchServices (so it isn't attributed to this terminal); (started, notice)."""
+    exe = Path(argv[0])
+    code = handoff(argv)
+    if code == 0:
+        return True, None
+    if code is None:
+        return False, NOTICE_MAIN_SPAWN
+    if code != HANDOFF_NOT_RUNNING:
+        return False, NOTICE_MAIN_EARLY_EXIT.format(code=code)
+    return spawn(open_argv(exe.parents[2], argv[1:]), main=True)
 
 
 def _notice(message: str) -> None:
@@ -465,7 +632,7 @@ def launch(
     setup: bool = False,
     env: Mapping[str, str] | None = None,
 ) -> None:
-    """Open the selected window: LocalFlow Preview, or `legacy()` exactly once."""
+    """Open the selected window: the native app, or `legacy()` exactly once."""
     env = os.environ if env is None else env
     choice, notice = choose_ui(flag, env)
     if notice:
@@ -475,20 +642,25 @@ def launch(
         return
     # The conditional default covers configured Hub / phrases only: setup and
     # first run stay on the legacy wizard, and nothing installed stays legacy.
-    # Cheapest first, so a setup request inspects nothing.
+    # Cheapest first, so a setup request inspects nothing but the macOS default
+    # app, which owns dictation and so runs its own wizard.
     implicit = implicit_choice(flag, env)
-    if implicit and (setup_route(page, setup) or candidate_absent(env) or not configured()):
+    owner = native_owner(env)
+    if implicit and not owner and (
+        setup_route(page, setup) or candidate_absent(env) or not configured()
+    ):
         legacy()
         return
     if sandbox_requested(env):
         raise click.ClickException(SANDBOX_REFUSAL)
     exe, notice = find_desktop(env)
     if exe is not None and not probe(exe):
-        exe, notice = None, NOTICE_PROBE
-    if exe is not None and not setup and not set_up(quiet=implicit):
+        exe, notice = None, NOTICE_MAIN_PROBE if owner else NOTICE_PROBE
+    if exe is not None and not setup and not owner and not set_up(quiet=implicit):
         exe, notice = None, NOTICE_NOT_SET_UP  # never the preview's own wizard
     if exe is not None:
-        started, notice = spawn(desktop_argv(exe, page=page, setup=setup))
+        argv = desktop_argv(exe, page=page, setup=setup)
+        started, notice = open_main(argv) if owner else spawn(argv)
         if started:
             return
     _notice(notice or NOTICE_SPAWN)

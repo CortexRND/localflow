@@ -14,6 +14,8 @@ import sys
 from pathlib import Path
 
 LABEL = "com.cortexrnd.localflow"
+# A native agent's program (scripts/macos_launchagent.sh's is_rust).
+NATIVE_AGENT_SUFFIXES = ("/Contents/MacOS/lf-hub", "/Contents/MacOS/lf-desktop")
 
 # lf-rs's refusal (rust/lf/src/native.rs), naming this command.
 NATIVE_AGENT = (
@@ -24,14 +26,15 @@ NATIVE_AGENT = (
 
 def is_native_agent(plist: Path) -> bool:
     """Whether the agent at ``plist`` is the native app's: its
-    ``ProgramArguments[0]`` ends with ``/Contents/MacOS/lf-hub`` (lf-rs's rule)."""
+    ``ProgramArguments[0]`` ends with ``/Contents/MacOS/lf-hub`` or
+    ``/Contents/MacOS/lf-desktop`` (lf-rs's rule)."""
     try:
         agent = plistlib.loads(Path(plist).read_bytes())
     except Exception:  # noqa: BLE001 - an unreadable plist is not native, as in lf-rs
         return False
     arguments = agent.get("ProgramArguments") if isinstance(agent, dict) else None
     program = arguments[0] if isinstance(arguments, list) and arguments else None
-    return isinstance(program, str) and program.endswith("/Contents/MacOS/lf-hub")
+    return isinstance(program, str) and program.endswith(NATIVE_AGENT_SUFFIXES)
 
 
 def _default_program() -> str:
