@@ -23,6 +23,10 @@ MAIN_BUNDLE_ID = "com.cortexrnd.localflow.app"
 MAIN_MODULE = "localflow.main_app"
 BUNDLE_ID = "com.cortexrnd.localflow.hotphrases"
 
+# The native app's executables: the legacy AppKit Hub and the default GPUI app
+# (lf-rs's NATIVE_EXECUTABLES, scripts/macos_launchagent.sh's is_rust).
+NATIVE_EXECUTABLES = ("lf-hub", "lf-desktop")
+
 # lf-rs's refusal (rust/lf/src/native.rs), naming this command.
 NATIVE_APP = (
     "~/Applications/LocalFlow.app is the native LocalFlow app; lf will not replace it. "
@@ -35,7 +39,7 @@ _PLIST = {
     "CFBundleIdentifier": BUNDLE_ID,
     "CFBundleExecutable": "launcher",
     "CFBundlePackageType": "APPL",
-    "CFBundleShortVersionString": "0.2.5",
+    "CFBundleShortVersionString": "0.2.6",
     "NSHighResolutionCapable": True,
 }
 
@@ -49,9 +53,10 @@ def is_native_app(app: Path) -> bool:
     """Whether ``app`` is the native (Rust) LocalFlow.app, by lf-rs's rule.
 
     Its Info.plist has ``LocalFlowRuntime`` = ``rust``; otherwise its
-    ``CFBundleExecutable`` is ``lf-hub``; only without a str
-    ``CFBundleExecutable`` does a ``Contents/MacOS/lf-hub`` entry decide, so a
-    Python bundle written over a native one (lf-hub left behind) is not native.
+    ``CFBundleExecutable`` is ``lf-hub`` or ``lf-desktop``; only without a str
+    ``CFBundleExecutable`` does a ``Contents/MacOS/lf-hub`` or
+    ``Contents/MacOS/lf-desktop`` entry decide, so a Python bundle written over
+    a native one (a native executable left behind) is not native.
     """
     contents = Path(app) / "Contents"
     try:
@@ -64,15 +69,15 @@ def is_native_app(app: Path) -> bool:
         return True
     executable = info.get("CFBundleExecutable")
     if isinstance(executable, str):
-        return executable == "lf-hub"
-    return os.path.lexists(contents / "MacOS" / "lf-hub")
+        return executable in NATIVE_EXECUTABLES
+    return any(os.path.lexists(contents / "MacOS" / name) for name in NATIVE_EXECUTABLES)
 
 
 def _version() -> str:
     try:
         return metadata.version("localflow")
     except metadata.PackageNotFoundError:
-        return "0.2.5"
+        return "0.2.6"
 
 
 def _png(size: int) -> bytes:

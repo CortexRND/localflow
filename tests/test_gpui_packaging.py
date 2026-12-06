@@ -1,4 +1,8 @@
-"""LocalFlow Preview (native GPUI) packaging, installer and release publishing.
+"""Native GPUI (lf-desktop) packaging, installer and release publishing.
+
+macOS: the default LocalFlow.app archive (LocalFlow-<ver>-macos-<arch>.tar.gz,
+com.cortexrnd.localflow.app, LocalFlowRuntime=rust, login-agent helper), which
+install.sh installs. Linux/Windows: the LocalFlow Preview packages.
 
 The builder and verifier run against fake native tools (cargo, readelf, ldd,
 otool, install_name_tool, codesign, plutil) whose "binaries" are small shell
@@ -31,8 +35,13 @@ ROOT = Path(__file__).resolve().parents[1]
 BASH = shutil.which("bash") if os.name != "nt" else None
 pytestmark = pytest.mark.skipif(BASH is None, reason="requires Bash")
 LINUX_ONLY = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the Linux builder uses GNU tar")
+# Linux/Windows stay previews with their own identity; on macOS the GPUI app is
+# the default LocalFlow.app (contracts C1/C2 in .claude-task/plan.md).
 PREVIEW_ID = "com.cortexrnd.localflow.desktop-preview"
-PLATFORMS = ["linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86_64"]
+APP_ID = "com.cortexrnd.localflow.app"
+MAC_APP = "LocalFlow.app"
+MAC_ARCHES = ["arm64", "x86_64"]
+PLATFORMS = ["linux-x86_64", "windows-x86_64"]  # preview platforms (gpui_preview_assets.sh)
 WINDOWS_SYSTEM_DLLS = ["kernel32.dll", "user32.dll", "gdi32.dll", "d3d11.dll", "dxgi.dll", "ole32.dll"]
 VERSION = tomllib.loads((ROOT / "rust/lf-desktop/Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
 
@@ -71,7 +80,7 @@ def program(m, version):
         'if [ -n "${LAUNCH_LOG:-}" ]; then printf "%s\\n" "launched $#:$*" >> "$LAUNCH_LOG"; fi',
         'case "$1" in',
         f'  --version) echo "lf-desktop {version}" ;;',
-        '  --help) echo "lf-desktop --page --engine --sandbox --data-dir" ;;',
+        '  --help) echo "lf-desktop --page --engine --sandbox --data-dir --background --handoff" ;;',
         '  --speech-helper) [ "$#" -eq 1 ] || exit 2; [ -z "${LOCALFLOW_SANDBOX:-}" ] || exit 2 ;;',
         '  *) exit 2 ;;',
         "esac", ""])
@@ -250,13 +259,19 @@ elif name == "codesign":
     elif "--force" in a and "--identifier" in a:
         seal = Path(a[-1]) / "Contents/_CodeSignature/CodeResources"
         seal.parent.mkdir(parents=True, exist_ok=True)
-        seal.write_text('# designated => cdhash H"0123456789abcdef0123456789abcdef01234567"')
+        ident = "com.example.wrong" if "WRONG_SIGN_ID" in fault else a[a.index("--identifier") + 1]
+        seal.write_text('# designated => cdhash H"0123456789abcdef0123456789abcdef01234567"\n# Identifier=' + ident)
     if a[:2] == ["-d", "-r-"]:
         print("Executable=" + a[-1], file=sys.stderr)
         if "BARE_REQ" in fault:
-            print('designated => identifier "com.cortexrnd.localflow.desktop-preview"')
+            print('designated => identifier "com.cortexrnd.localflow.app"')
         else:
-            print((Path(a[-1]) / "Contents/_CodeSignature/CodeResources").read_text())
+            print((Path(a[-1]) / "Contents/_CodeSignature/CodeResources").read_text().splitlines()[0])
+    if a[:1] == ["-dv"]:
+        seal = (Path(a[-1]) / "Contents/_CodeSignature/CodeResources").read_text()
+        print("Executable=" + a[-1], file=sys.stderr)
+        for line in seal.splitlines()[1:]:
+            print(line[2:], file=sys.stderr)
 elif name == "plutil":
     p = Path(a[-1])
     if a[0] == "-create":
@@ -271,7 +286,8 @@ elif name == "plutil":
         v = plistlib.loads(p.read_bytes())
         if a[1] not in v:
             sys.exit(1)
-        print(v[a[1]])
+        # Like plutil's raw format: booleans print as true/false.
+        print(("true" if v[a[1]] else "false") if isinstance(v[a[1]], bool) else v[a[1]])
 '''
 FAKE_TOOLS = ("uname", "cargo", "readelf", "ldd", "desktop-file-validate", "otool",
               "install_name_tool", "codesign", "plutil", "xattr", "open", "llvm-readobj", "bsdtar")
@@ -317,6 +333,8 @@ def _build(env, out: Path, *faults: str):
 
 
 def _asset(platform: str, version: str = VERSION) -> str:
+    if platform.startswith("macos"):
+        return f"LocalFlow-{version}-{platform}.tar.gz"  # C1: the default macOS app
     ext = "zip" if platform.startswith("windows") else "tar.gz"
     return f"LocalFlow-Preview-{version}-{platform}.{ext}"
 
@@ -580,34 +598,65 @@ def _mac_env(env, arch="arm64"):
 
 
 @LINUX_ONLY
+@pytest.mark.parametrize("mask", ["027", "077"])
+def test_macos_verifier_keeps_archive_modes_under_a_restrictive_umask(fake, tmp_path, mask):
+    # The helper must be exactly 755; extracting without -p would apply the
+    # caller's umask (0750/0700) and fail a good archive.
+    _, env = fake
+    env = _mac_env(env, "arm64")
+    out = tmp_path / "out"
+    result = _build(env, out)
+    assert result.returncode == 0, result.stderr + result.stdout
+    archive = out / _asset("macos-arm64")
+    verify = subprocess.run(
+        [BASH, "-c", f'umask {mask}; exec "$0" "$@"', BASH, str(ROOT / "scripts/verify_gpui_package.sh"), str(archive)],
+        env=env, check=False, text=True, capture_output=True,
+    )
+    assert verify.returncode == 0, verify.stderr + verify.stdout
+
+
+@LINUX_ONLY
 @pytest.mark.parametrize("arch", ["arm64", "x86_64"])
-def test_macos_builder_relocates_signs_and_keeps_a_separate_identity(fake, tmp_path, arch):
+def test_macos_builder_relocates_signs_and_ships_the_default_app_identity(fake, tmp_path, arch):
     _, env = fake
     env = _mac_env(env, arch)
     out = tmp_path / "out"
     result = _build(env, out)
     assert result.returncode == 0, result.stderr + result.stdout
     name = _asset(f"macos-{arch}")
+    assert name == f"LocalFlow-{VERSION}-macos-{arch}.tar.gz"  # C1
     assert sorted(p.name for p in out.iterdir()) == [name, f"{name}.sha256"]
+    digest = hashlib.sha256((out / name).read_bytes()).hexdigest()
+    assert (out / f"{name}.sha256").read_text() == f"{digest}  {name}\n"
     extracted = tmp_path / "x"
     with tarfile.open(out / name) as archive:
-        assert {m.name.split("/")[0] for m in archive.getmembers()} == {"LocalFlow Preview.app"}
+        assert {m.name.split("/")[0] for m in archive.getmembers()} == {MAC_APP}
+        helper_member = archive.getmember(f"{MAC_APP}/Contents/Resources/macos_launchagent.sh")
         archive.extractall(extracted, filter="data")
-    app = extracted / "LocalFlow Preview.app"
+    assert helper_member.mode & 0o777 == 0o755
+    app = extracted / MAC_APP
     plist = plistlib.loads((app / "Contents/Info.plist").read_bytes())
-    assert plist["CFBundleIdentifier"] == PREVIEW_ID
+    # C2: the identity install.sh, lf and the launchers treat as the main app.
+    assert plist["CFBundleIdentifier"] == APP_ID
     assert plist["CFBundleExecutable"] == "lf-desktop"
-    assert plist["CFBundleName"] == "LocalFlow Preview"
-    assert plist["CFBundleShortVersionString"] == VERSION
+    assert plist["CFBundleName"] == plist["CFBundleDisplayName"] == "LocalFlow"
+    assert plist["CFBundleIconFile"] == "LocalFlow.icns" and plist["CFBundlePackageType"] == "APPL"
+    assert plist["CFBundleShortVersionString"] == plist["CFBundleVersion"] == VERSION
     assert plist["LSMinimumSystemVersion"] == "13.3", "highest minos across executable and bundled dylibs"
-    assert "LocalFlowRuntime" not in plist
+    assert plist["LocalFlowRuntime"] == "rust"
+    assert plist["LSUIElement"] is False and plist["NSHighResolutionCapable"] is True
+    # Same usage strings as the legacy lf-hub bundle, so the prompts read the same.
+    legacy = (ROOT / "scripts/build_rust_app.sh").read_text(encoding="utf-8")
     for key in ("NSMicrophoneUsageDescription", "NSAccessibilityUsageDescription", "NSInputMonitoringUsageDescription"):
-        assert plist[key]
+        assert plist[key] and plist[key] in legacy, key
     files = sorted(str(p.relative_to(app)) for p in app.rglob("*") if p.is_file())
     assert files == ["Contents/Frameworks/libonnxruntime.dylib", "Contents/Frameworks/libsherpa-onnx-c-api.dylib",
                      "Contents/Info.plist", "Contents/MacOS/lf-desktop", "Contents/Resources/LocalFlow.icns",
-                     "Contents/_CodeSignature/CodeResources"]
+                     "Contents/Resources/macos_launchagent.sh", "Contents/_CodeSignature/CodeResources"]
     assert (app / "Contents/Resources/LocalFlow.icns").read_bytes() == (ROOT / "packaging/macos/LocalFlow.icns").read_bytes()
+    # The login-agent helper, byte-identical to the checkout's script.
+    assert (app / "Contents/Resources/macos_launchagent.sh").read_bytes() == \
+        (ROOT / "scripts/macos_launchagent.sh").read_bytes()
     exe = json.loads((app / "Contents/MacOS/lf-desktop").read_text().splitlines()[1][7:])
     assert exe["rpaths"] == ["@executable_path/../Frameworks"]
     assert "@rpath/libsherpa-onnx-c-api.dylib" in exe["deps"]
@@ -615,7 +664,7 @@ def test_macos_builder_relocates_signs_and_keeps_a_separate_identity(fake, tmp_p
     assert lib["id"] == "@rpath/libsherpa-onnx-c-api.dylib" and lib["rpaths"] == ["@loader_path"]
     calls = _calls(env)
     signs = [c for c in calls if c[:5] == ["codesign", "--force", "-s", "-", "--identifier"]]
-    assert len(signs) == 1 and signs[0][5] == PREVIEW_ID and "--requirements" not in signs[0]
+    assert len(signs) == 1 and signs[0][5] == APP_ID and "--requirements" not in signs[0]
     bare = _run("verify_gpui_package.sh", dict(env, FAULTS="BARE_REQ"), out / _asset(f"macos-{arch}"))
     assert bare.returncode != 0 and "bare bundle identifier" in bare.stderr, bare.stderr
     lib_signs = [c for c in calls if c[:4] == ["codesign", "--force", "-s", "-"] and c[-1].endswith(".dylib")]
@@ -639,8 +688,8 @@ def test_macos_minimum_covers_strongly_linked_frameworks(fake, tmp_path, faults,
     result = _build(env, out, *faults)
     assert result.returncode == 0, result.stderr + result.stdout
     with tarfile.open(out / _asset("macos-arm64")) as archive:
-        info = archive.extractfile("LocalFlow Preview.app/Contents/Info.plist").read()
-        exe = archive.extractfile("LocalFlow Preview.app/Contents/MacOS/lf-desktop").read().decode()
+        info = archive.extractfile(f"{MAC_APP}/Contents/Info.plist").read()
+        exe = archive.extractfile(f"{MAC_APP}/Contents/MacOS/lf-desktop").read().decode()
     assert plistlib.loads(info)["LSMinimumSystemVersion"] == expected
     recorded = json.loads(exe.splitlines()[1][7:])["minos"]
     assert recorded == "13.0", "the builder exports MACOSX_DEPLOYMENT_TARGET=13.0"
@@ -656,7 +705,7 @@ def test_macos_minimum_counts_only_strongly_linked_framework_introductions(fake,
     # needs 12.3 (framework introduction); weakly linked, it does not.
     _, env = fake
     env = _mac_env(env)
-    app = tmp_path / "LocalFlow Preview.app"
+    app = tmp_path / MAC_APP
     (app / "Contents/MacOS").mkdir(parents=True)
     (app / "Contents/Frameworks").mkdir()
     sck = "/System/Library/Frameworks/ScreenCaptureKit.framework/Versions/A/ScreenCaptureKit"
@@ -709,7 +758,7 @@ def test_macos_builder_refuses_a_deployment_target_below_the_api_floor(fake, tmp
         assert result.returncode == 0, result.stderr
         assert any(c[:2] == ["cargo", "build"] for c in _calls(env))
         with tarfile.open(tmp_path / "out" / _asset("macos-arm64")) as archive:
-            info = plistlib.loads(archive.extractfile("LocalFlow Preview.app/Contents/Info.plist").read())
+            info = plistlib.loads(archive.extractfile(f"{MAC_APP}/Contents/Info.plist").read())
         # The bundled ORT fixture records 13.3, so that or the explicit target wins.
         assert info["LSMinimumSystemVersion"] == ("14.0" if target == "14.0" else "13.3")
     else:
@@ -747,16 +796,125 @@ def test_macos_builder_failures_keep_the_previous_output(fake, tmp_path, fault):
     assert sorted(p.name for p in out.iterdir()) == [previous.name]
 
 
-def test_builder_leaves_the_legacy_app_builder_and_identity_alone():
+def test_builder_ships_the_main_identity_and_leaves_the_legacy_builder_alone():
+    # The legacy lf-hub builder (LOCALFLOW_UI=legacy) is unchanged.
     legacy = (ROOT / "scripts/build_rust_app.sh").read_text(encoding="utf-8")
     assert "plutil -insert LocalFlowRuntime -string rust" in legacy
     assert "com.cortexrnd.localflow.app" in legacy and "desktop-preview" not in legacy
-    preview = (ROOT / "scripts/build_gpui_package.sh").read_text(encoding="utf-8")
-    assert f'PREVIEW_ID="{PREVIEW_ID}"' in preview
-    assert "LocalFlowRuntime" not in preview.replace("never carries LocalFlowRuntime", "")
-    assert "macos_launchagent" not in preview and "LaunchAgents" not in preview
+    assert "--bin lf-hub" in legacy
+    # The GPUI builder now produces the same identity for macOS.
+    builder = (ROOT / "scripts/build_gpui_package.sh").read_text(encoding="utf-8")
+    assert f'APP_ID="{APP_ID}"' in builder and "desktop-preview" not in builder
+    assert "plutil -insert LocalFlowRuntime -string rust" in builder
+    assert 'cp "$ROOT/scripts/macos_launchagent.sh" "$resources/macos_launchagent.sh"' in builder
+    assert 'codesign --force -s - --identifier "$APP_ID" "$bundle"' in builder
+    # It builds and verifies; it never installs or touches login items itself.
+    assert "LaunchAgents" not in builder and "launchctl" not in builder
     # Only the READMEs mention --engine; no launcher, entry or default passes it.
-    assert "--engine" not in preview.replace("localflow-preview --engine", "").replace("lf-desktop.exe --engine", "")
+    assert "--engine" not in builder.replace("localflow-preview --engine", "").replace("lf-desktop.exe --engine", "")
+    agent = (ROOT / "scripts/macos_launchagent.sh").read_text(encoding="utf-8")
+    assert "--engine" not in agent
+
+
+def _retar_mac(archive: Path, tmp_path: Path, change) -> Path:
+    """Extract a built macOS archive, apply change(app), and re-archive it under the same name."""
+    work = tmp_path / f"retar-{len(list(tmp_path.glob('retar-*')))}"
+    with tarfile.open(archive) as tar:
+        tar.extractall(work / "x", filter="data")
+    change(work / "x" / MAC_APP)
+    out = work / archive.name
+    with tarfile.open(out, "w:gz") as tar:
+        tar.add(work / "x" / MAC_APP, arcname=MAC_APP)
+    return out
+
+
+def _set_plist(key, value):
+    def change(app):
+        path = app / "Contents/Info.plist"
+        info = plistlib.loads(path.read_bytes())
+        if value is None:
+            info.pop(key, None)
+        else:
+            info[key] = value
+        path.write_bytes(plistlib.dumps(info))
+    return change
+
+
+def _helper_change(kind):
+    def change(app):
+        helper = app / "Contents/Resources/macos_launchagent.sh"
+        if kind == "missing":
+            helper.unlink()
+        elif kind == "modified":
+            helper.write_text(helper.read_text() + "\n# tampered\n")
+        elif kind == "owner-only":
+            helper.chmod(0o700)  # executable, but not the 755 install.sh expects
+        else:
+            helper.chmod(0o644)
+    return change
+
+
+def _no_icon(app):
+    (app / "Contents/Resources/LocalFlow.icns").unlink()
+
+
+def _extra_file(app):
+    (app / "Contents/Resources/lf-hub").write_text("a second app")
+
+
+MAC_VERIFY_REJECTIONS = {
+    "legacy-preview-id": (_set_plist("CFBundleIdentifier", PREVIEW_ID), f"bundle identifier is not {APP_ID}"),
+    "no-runtime-key": (_set_plist("LocalFlowRuntime", None), "must carry LocalFlowRuntime=rust"),
+    "python-runtime-key": (_set_plist("LocalFlowRuntime", "python"), "must carry LocalFlowRuntime=rust"),
+    "lf-hub-executable": (_set_plist("CFBundleExecutable", "lf-hub"), "CFBundleExecutable is not lf-desktop"),
+    "preview-name": (_set_plist("CFBundleName", "LocalFlow Preview"), "CFBundleName is not LocalFlow"),
+    "helper-missing": (_helper_change("missing"), "macos_launchagent.sh is missing or not executable"),
+    "helper-not-executable": (_helper_change("mode"), "macos_launchagent.sh is missing or not executable"),
+    "helper-modified": (_helper_change("modified"), "differs from scripts/macos_launchagent.sh"),
+    "extra-file": (_extra_file, "unexpected files in the bundle"),
+    "helper-mode": (_helper_change("owner-only"), "macos_launchagent.sh is not mode 755"),
+    "display-name": (_set_plist("CFBundleDisplayName", "LocalFlow Preview"), "Info.plist CFBundleDisplayName is not LocalFlow"),
+    "icon-file-key": (_set_plist("CFBundleIconFile", None), "Info.plist CFBundleIconFile is not LocalFlow.icns"),
+    "package-type": (_set_plist("CFBundlePackageType", "BNDL"), "Info.plist CFBundlePackageType is not APPL"),
+    "agent-app": (_set_plist("LSUIElement", True), "Info.plist LSUIElement is not false"),
+    "no-high-resolution": (_set_plist("NSHighResolutionCapable", None), "Info.plist NSHighResolutionCapable is not true"),
+    "no-icon": (_no_icon, "Contents/Resources/LocalFlow.icns is missing"),
+}
+
+
+@LINUX_ONLY
+@pytest.mark.parametrize("case", sorted(MAC_VERIFY_REJECTIONS))
+def test_macos_verifier_requires_the_default_app_layout(fake, tmp_path, case):
+    _, env = fake
+    env = _mac_env(env)
+    out = tmp_path / "out"
+    assert _build(env, out).returncode == 0
+    change, message = MAC_VERIFY_REJECTIONS[case]
+    archive = _retar_mac(out / _asset("macos-arm64"), tmp_path, change)
+    result = _run("verify_gpui_package.sh", env, archive)
+    assert result.returncode != 0, result.stdout
+    assert message in result.stderr, result.stderr
+
+
+@LINUX_ONLY
+def test_macos_verifier_checks_the_signing_identifier_and_archive_names(fake, tmp_path):
+    _, env = fake
+    env = _mac_env(env)
+    out = tmp_path / "out"
+    result = _build(env, out, "WRONG_SIGN_ID")
+    assert result.returncode != 0
+    assert f"bundle is not signed with identifier {APP_ID}" in result.stderr, result.stderr
+    assert not out.exists() or not list(out.iterdir())
+    assert _build(env, out).returncode == 0
+    good = out / _asset("macos-arm64")
+    assert _run("verify_gpui_package.sh", env, good).returncode == 0
+    assert any(c[:1] == ["codesign"] and c[1] == "-dv" for c in _calls(env))
+    # The old preview name for macOS is no longer an accepted archive name.
+    renamed = tmp_path / "renamed" / f"LocalFlow-Preview-{VERSION}-macos-arm64.tar.gz"
+    renamed.parent.mkdir()
+    shutil.copy(good, renamed)
+    result = _run("verify_gpui_package.sh", env, renamed)
+    assert result.returncode != 0 and "not a LocalFlow lf-desktop archive name" in result.stderr
 
 
 def test_desktop_build_script_sets_relative_runtime_search_paths():
@@ -1035,7 +1193,7 @@ def test_installer_rejects_unsafe_or_inconsistent_archives_without_changes(fake,
     elif case == "unlisted-file":
         kwargs["extra"] = [("localflow-preview/lib/extra.so", b"x", {})]
     elif case == "wrong-platform":
-        kwargs["name"] = _asset("macos-arm64")
+        kwargs["name"] = f"LocalFlow-Preview-{VERSION}-macos-arm64.tar.gz"
     elif case == "wrong-root":
         kwargs["root"] = "LocalFlow Preview.app"
     elif case == "binary-version":
@@ -1256,73 +1414,87 @@ def test_installer_default_release_is_this_version():
     assert f'PREVIEW_RELEASE="v{VERSION}"' in script
     assert "https://github.com/CortexRND/localflow/releases/download/$release" in script
     launches = [line for line in script.splitlines() if re.search(r'\b(open|nohup) "\$dest', line)]
-    assert len(launches) == 2 and not any("--engine" in line or "--args" in line for line in launches)
+    # Linux only now: macOS never reaches the install (and so never opens anything).
+    assert len(launches) == 1 and not any("--engine" in line or "--args" in line for line in launches)
     assert "LaunchAgents" not in script and "launchctl" not in script
+    # On Darwin the script refuses to install and points at install.sh.
+    refusal = script.split('if [[ "$os" == macos ]]; then\n    # Nothing is downloaded', 1)[1].split("\nfi\n", 1)[0]
+    assert "die " in refusal and "install.sh" in refusal and "--uninstall" in refusal
+    assert script.index("# Nothing is downloaded") < script.index("command -v curl")
 
 
-def _mac_archive(tmp_path: Path, bundle_id=PREVIEW_ID, runtime_key=False, version=VERSION) -> Path:
-    info = {"CFBundleIdentifier": bundle_id, "CFBundleExecutable": "lf-desktop",
-            "CFBundleShortVersionString": version}
-    if runtime_key:
-        info["LocalFlowRuntime"] = "rust"
+def _owned_preview_bundle(home: Path, bundle_id=PREVIEW_ID) -> Path:
+    """An old LocalFlow Preview.app as earlier releases of this script installed it."""
+    app = home / "Applications/LocalFlow Preview.app"
+    (app / "Contents/MacOS").mkdir(parents=True)
+    (app / "Contents/Info.plist").write_bytes(plistlib.dumps(
+        {"CFBundleIdentifier": bundle_id, "CFBundleExecutable": "lf-desktop"}))
+    (app / "Contents/MacOS/lf-desktop").write_text(_fake_exe())
+    return app
+
+
+def _old_mac_preview_archive(tmp_path: Path) -> Path:
     root = "LocalFlow Preview.app/Contents"
+    info = {"CFBundleIdentifier": PREVIEW_ID, "CFBundleExecutable": "lf-desktop", "CFBundleShortVersionString": VERSION}
     entries = [(f"{root}/Info.plist", plistlib.dumps(info), {}),
-               (f"{root}/MacOS/lf-desktop", _fake_exe().encode(), {}),
-               (f"{root}/Frameworks/libonnxruntime.dylib", b"ort", {})]
+               (f"{root}/MacOS/lf-desktop", _fake_exe().encode(), {})]
     folder = tmp_path / f"mac-{len(list(tmp_path.glob('mac-*')))}"
     folder.mkdir()
-    return _write_tar(folder / _asset("macos-arm64", version), entries)
+    return _write_tar(folder / f"LocalFlow-Preview-{VERSION}-macos-arm64.tar.gz", entries)
 
 
-def test_macos_installer_owns_only_the_preview_bundle(fake, tmp_path):
+@pytest.mark.parametrize("arch", ["arm64", "x86_64"])
+@pytest.mark.parametrize("source", ["archive", "release"])
+def test_macos_install_is_refused_and_changes_nothing(fake, tmp_path, arch, source):
+    home, env = fake
+    env.update(FAKE_OS="Darwin", FAKE_ARCH=arch)
+    legacy = _seed_legacy(home)
+    old = _owned_preview_bundle(home)
+    before = {p: p.read_bytes() for p in old.rglob("*") if p.is_file()}
+    if source == "archive":
+        archive = _old_mac_preview_archive(tmp_path)
+        args = ["--archive", archive, "--sha256", _sidecar(archive)]
+    else:
+        release = tmp_path / "release"
+        release.mkdir()
+        env["LOCALFLOW_PREVIEW_BASE_URL"] = release.as_uri()
+        args = []
+    result = _install(env, *args)
+    assert result.returncode == 1, result.stdout
+    assert "LocalFlow's default app" in result.stderr and "install.sh" in result.stderr, result.stderr
+    assert "--uninstall" in result.stderr
+    assert "Downloading" not in result.stdout and "Verified SHA-256" not in result.stdout
+    # Nothing touched: no new app, the old preview and the main app intact, no staging.
+    assert {p: p.read_bytes() for p in old.rglob("*") if p.is_file()} == before
+    for path, text in legacy.items():
+        assert path.read_text() == text
+    assert not list((home / "Applications").glob(".localflow-preview-install.*"))
+    assert not [c for c in _calls(env) if c[0] in ("open", "codesign", "plutil", "xattr")]
+
+
+def test_macos_uninstall_removes_only_an_owned_preview_bundle(fake, tmp_path):
     home, env = fake
     env.update(FAKE_OS="Darwin", FAKE_ARCH="arm64")
     legacy = _seed_legacy(home)
-    archive = _mac_archive(tmp_path)
-    app = home / "Applications/LocalFlow Preview.app"
-    for _ in range(2):
-        result = _install(env, "--archive", archive, "--sha256", _sidecar(archive))
-        assert result.returncode == 0, result.stderr
-    assert plistlib.loads((app / "Contents/Info.plist").read_bytes())["CFBundleIdentifier"] == PREVIEW_ID
-    opens = [c for c in _calls(env) if c[0] == "open"]
-    assert opens == [["open", str(app)]] * 2, "opened with no --engine or other arguments"
-    assert any(c[:4] == ["codesign", "--verify", "--deep", "--strict"] for c in _calls(env))
-    assert not (home / ".local/share/localflow-preview").exists()
-    assert _install(env, "--uninstall").returncode == 0
+    app = _owned_preview_bundle(home)
+    result = _install(env, "--uninstall")
+    assert result.returncode == 0, result.stderr
+    assert "Removed LocalFlow Preview" in result.stdout
     assert not app.exists()
+    assert _install(env, "--uninstall").stdout.strip() == "LocalFlow Preview is not installed."
+    # The main LocalFlow.app (now the GPUI app itself) is never touched.
     for path, text in legacy.items():
         assert path.read_text() == text
 
 
-@pytest.mark.parametrize("case", ["legacy-id", "runtime-key", "bad-signature", "intel-archive"])
-def test_macos_installer_refuses_foreign_or_unsigned_bundles(fake, tmp_path, case):
+@pytest.mark.parametrize("bundle_id", ["com.example.other", APP_ID])
+def test_macos_uninstall_refuses_a_foreign_bundle(fake, tmp_path, bundle_id):
     home, env = fake
     env.update(FAKE_OS="Darwin", FAKE_ARCH="arm64")
-    if case == "legacy-id":
-        archive = _mac_archive(tmp_path, bundle_id="com.cortexrnd.localflow.app")
-    elif case == "runtime-key":
-        archive = _mac_archive(tmp_path, runtime_key=True)
-    else:
-        archive = _mac_archive(tmp_path)
-    if case == "bad-signature":
-        env["FAULTS"] = "FAIL_VERIFY"
-    if case == "intel-archive":
-        env["FAKE_ARCH"] = "x86_64"
-    result = _install(env, "--archive", archive, "--sha256", _sidecar(archive), "--no-launch")
-    assert result.returncode == 1
-    assert not (home / "Applications/LocalFlow Preview.app").exists()
-
-
-def test_macos_installer_refuses_to_replace_or_remove_another_app(fake, tmp_path):
-    home, env = fake
-    env.update(FAKE_OS="Darwin", FAKE_ARCH="arm64")
-    app = home / "Applications/LocalFlow Preview.app/Contents"
-    app.mkdir(parents=True)
-    (app / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": "com.example.other"}))
-    archive = _mac_archive(tmp_path)
-    assert _install(env, "--archive", archive, "--sha256", _sidecar(archive), "--no-launch").returncode == 1
-    assert _install(env, "--uninstall").returncode == 1
-    assert plistlib.loads((app / "Info.plist").read_bytes())["CFBundleIdentifier"] == "com.example.other"
+    app = _owned_preview_bundle(home, bundle_id=bundle_id)
+    result = _install(env, "--uninstall")
+    assert result.returncode == 1 and "not a LocalFlow Preview install" in result.stderr
+    assert plistlib.loads((app / "Contents/Info.plist").read_bytes())["CFBundleIdentifier"] == bundle_id
 
 
 @LINUX_ONLY
@@ -1349,8 +1521,22 @@ def _artifacts(tmp_path: Path, version=VERSION) -> Path:
             with zipfile.ZipFile(archive, "w") as z:
                 z.writestr(f"LocalFlow Preview/file-{platform}", platform)
         else:
-            root = "localflow-preview" if platform.startswith("linux") else "LocalFlow Preview.app"
-            archive = _write_tar(folder / _asset(platform, version), [(f"{root}/file-{platform}", platform.encode(), {})])
+            archive = _write_tar(folder / _asset(platform, version),
+                                 [(f"localflow-preview/file-{platform}", platform.encode(), {})])
+        _sidecar(archive)
+    return artifacts
+
+
+def _app_artifacts(tmp_path: Path, version=VERSION) -> Path:
+    """What download-artifact writes for pattern localflow-app-macos-* (C1/C7)."""
+    artifacts = tmp_path / "app-artifacts"
+    for arch in MAC_ARCHES:
+        folder = artifacts / f"localflow-app-macos-{arch}"
+        folder.mkdir(parents=True)
+        archive = _write_tar(folder / _asset(f"macos-{arch}", version), [
+            (f"{MAC_APP}/Contents/Info.plist", plistlib.dumps({"CFBundleIdentifier": APP_ID}), {}),
+            (f"{MAC_APP}/Contents/MacOS/lf-desktop", f"lf-desktop {arch}".encode(), {}),
+        ])
         _sidecar(archive)
     return artifacts
 
@@ -1359,7 +1545,8 @@ def _publish_tree(tmp_path: Path) -> Path:
     work = tmp_path / "work"
     (work / "scripts").mkdir(parents=True)
     (work / "rust/lf-desktop").mkdir(parents=True)
-    shutil.copy(ROOT / "scripts/gpui_preview_assets.sh", work / "scripts/gpui_preview_assets.sh")
+    for script in ("gpui_preview_assets.sh", "mac_app_assets.sh"):
+        shutil.copy(ROOT / "scripts" / script, work / "scripts" / script)
     shutil.copy(ROOT / "rust/lf-desktop/Cargo.toml", work / "rust/lf-desktop/Cargo.toml")
     return work
 
@@ -1368,7 +1555,10 @@ def _break(artifacts: Path, fault: str):
     linux = artifacts / "gpui-preview-linux-x86_64"
     name = _asset("linux-x86_64")
     if fault == "missing-platform":
-        shutil.rmtree(artifacts / "gpui-preview-macos-x86_64")
+        shutil.rmtree(artifacts / "gpui-preview-windows-x86_64")
+    elif fault == "macos-preview":
+        # macOS has no preview any more: a leftover macOS preview leg is extra.
+        (artifacts / "gpui-preview-macos-arm64").mkdir()
     elif fault == "extra-platform":
         (artifacts / "gpui-preview-linux-aarch64").mkdir()
     elif fault == "extra-file":
@@ -1380,22 +1570,24 @@ def _break(artifacts: Path, fault: str):
     elif fault == "sidecar-name":
         (linux / f"{name}.sha256").write_text(f"{hashlib.sha256((linux / name).read_bytes()).hexdigest()}  other.tar.gz\n")
     elif fault == "wrong-content":
-        mac = artifacts / "gpui-preview-macos-arm64"
-        shutil.copy(linux / name, mac / _asset("macos-arm64"))
-        _sidecar(mac / _asset("macos-arm64"))
+        # The main macOS app archived under the Linux preview's name.
+        _write_tar(linux / name, [(f"{MAC_APP}/Contents/Info.plist", b"plist", {})])
+        _sidecar(linux / name)
     elif fault == "symlink":
         (linux / name).unlink()
-        (linux / name).symlink_to(artifacts / "gpui-preview-macos-arm64" / _asset("macos-arm64"))
+        windows = artifacts / "gpui-preview-windows-x86_64" / _asset("windows-x86_64")
+        (linux / name).symlink_to(windows)
 
 
 PUBLISH_FAULTS = {
     "missing-platform": "not exactly one per platform",
     "extra-platform": "not exactly one per platform",
+    "macos-preview": "not exactly one per platform",
     "extra-file": "must hold only",
     "misnamed": "must hold only",
     "tampered": "does not match its build checksum",
     "sidecar-name": "does not list",
-    "wrong-content": "is not a macos-arm64 package",
+    "wrong-content": "is not a linux-x86_64 package",
     "symlink": "is not a regular file",
     "tag-mismatch": "does not match lf-desktop version",
     "dirty-out": "must be new or empty",
@@ -1451,26 +1643,144 @@ def _step_run(workflow: str, step_name: str) -> str:
     return "\n".join(line[block:] for line in body) + "\n"
 
 
-@pytest.mark.parametrize("fault", [None, "no-release", "tampered"])
-def test_release_job_uploads_only_preview_assets_to_the_existing_release(fake, tmp_path, fault):
+def _break_app(artifacts: Path, fault: str):
+    arm = artifacts / "localflow-app-macos-arm64"
+    name = _asset("macos-arm64")
+    if fault == "missing":
+        shutil.rmtree(artifacts / "localflow-app-macos-x86_64")
+    elif fault == "extra":
+        (artifacts / "localflow-app-macos-universal").mkdir()
+    elif fault == "extra-file":
+        (arm / "notes.txt").write_text("x")
+    elif fault == "misnamed":
+        (arm / name).rename(arm / f"LocalFlow-Preview-{VERSION}-macos-arm64.tar.gz")
+    elif fault == "tampered":
+        (arm / name).write_bytes((arm / name).read_bytes() + b"x")
+    elif fault == "sidecar-name":
+        (arm / f"{name}.sha256").write_text(f"{hashlib.sha256((arm / name).read_bytes()).hexdigest()}  other.tar.gz\n")
+    elif fault == "wrong-root":
+        _write_tar(arm / name, [("LocalFlow Preview.app/Contents/MacOS/lf-desktop", b"old preview", {})])
+        _sidecar(arm / name)
+    elif fault == "no-executable":
+        _write_tar(arm / name, [(f"{MAC_APP}/Contents/MacOS/lf-hub", b"legacy", {})])
+        _sidecar(arm / name)
+    elif fault == "symlink":
+        (arm / name).unlink()
+        (arm / name).symlink_to(artifacts / "localflow-app-macos-x86_64" / _asset("macos-x86_64"))
+
+
+APP_ASSET_FAULTS = {
+    "missing": "not exactly one per macOS architecture",
+    "extra": "not exactly one per macOS architecture",
+    "extra-file": "must hold only",
+    "misnamed": "must hold only",
+    "tampered": "does not match its build checksum",
+    "sidecar-name": "does not list",
+    "wrong-root": "is not a LocalFlow.app package",
+    "no-executable": "has no LocalFlow.app/Contents/MacOS/lf-desktop",
+    "symlink": "is not a regular file",
+    "tag-mismatch": "does not match lf-desktop version",
+    "dirty-out": "must be new or empty",
+}
+
+
+@pytest.mark.parametrize("fault", [None, *sorted(APP_ASSET_FAULTS)])
+def test_mac_app_assets_stage_exactly_the_two_archives_or_fail_closed(fake, tmp_path, fault):
     _, env = fake
     work = _publish_tree(tmp_path)
-    artifacts = _artifacts(tmp_path)
-    shutil.move(artifacts, work / "dist/gpui-preview-artifacts")
-    if fault == "tampered":
+    artifacts = _app_artifacts(tmp_path)
+    if fault:
+        _break_app(artifacts, fault)
+    out = tmp_path / "app-release"
+    if fault == "dirty-out":
+        out.mkdir()
+        (out / "SHA256SUMS").write_text("trust file")
+    tag = "v0.0.1" if fault == "tag-mismatch" else f"v{VERSION}"
+    result = subprocess.run([BASH, str(work / "scripts/mac_app_assets.sh"), tag, str(artifacts), str(out)],
+                            env=env, capture_output=True, text=True, check=False)
+    if fault:
+        assert result.returncode != 0, result.stdout
+        assert APP_ASSET_FAULTS[fault] in result.stderr, result.stderr
+        if fault == "dirty-out":
+            assert sorted(p.name for p in out.iterdir()) == ["SHA256SUMS"]
+        else:
+            assert not out.exists() or not list(out.iterdir()), "nothing staged on failure"
+        return
+    assert result.returncode == 0, result.stderr
+    names = sorted(p.name for p in out.iterdir())
+    assert names == sorted(_asset(f"macos-{arch}") for arch in MAC_ARCHES)
+    for arch in MAC_ARCHES:
+        name = _asset(f"macos-{arch}")
+        assert (out / name).read_bytes() == (artifacts / f"localflow-app-macos-{arch}" / name).read_bytes()
+    # It never writes a checksum file: the release job appends to SHA256SUMS.
+    assert not list(out.glob("SHA256SUMS*"))
+
+
+def test_mac_app_assets_usage_errors(fake, tmp_path):
+    _, env = fake
+    for args in ([], [f"v{VERSION}", "a"], ["--help", "a", "b"]):
+        result = subprocess.run([BASH, str(ROOT / "scripts/mac_app_assets.sh"), *args],
+                                env=env, capture_output=True, text=True, check=False)
+        assert result.returncode == 2 and "Usage:" in result.stderr
+    result = subprocess.run([BASH, str(ROOT / "scripts/mac_app_assets.sh"), "main", str(tmp_path), str(tmp_path / "o")],
+                            env=env, capture_output=True, text=True, check=False)
+    assert result.returncode == 1 and "not a release tag" in result.stderr
+
+
+# C7: the one SHA256SUMS install.sh trusts, and the preview trust file.
+def _release_sums_names(version=VERSION):
+    return {f"localflow-{version}.tar.gz", f"localflow-{version}.zip", "LocalFlow-Installer.dmg",
+            "Install.LocalFlow.cmd", _asset("macos-arm64", version), _asset("macos-x86_64", version)}
+
+
+def _run_release_step(fake, tmp_path, fault=None):
+    """Run mac-installer.yml's 'Upload to release' step with stubbed release-assets.sh and gh."""
+    _, env = fake
+    work = _publish_tree(tmp_path)
+    (work / "packaging/windows").mkdir(parents=True)
+    shutil.copyfile(ROOT / "packaging/windows/Install LocalFlow.cmd", work / "packaging/windows/Install LocalFlow.cmd")
+    (work / "scripts/release-assets.sh").write_text(textwrap.dedent(f"""\
+        #!/bin/bash
+        set -euo pipefail
+        [ "$1" = v{VERSION} ]
+        mkdir -p dist/release
+        printf 'tarball' > dist/release/localflow-{VERSION}.tar.gz
+        printf 'zipball' > dist/release/localflow-{VERSION}.zip
+        (cd dist/release && sha256sum localflow-{VERSION}.tar.gz localflow-{VERSION}.zip > SHA256SUMS)
+        """))
+    (work / "scripts/release-assets.sh").chmod(0o755)
+    (work / "scripts/gpui_preview_assets.sh").chmod(0o755)
+    (work / "dist").mkdir()
+    (work / "dist/LocalFlow-Installer.dmg").write_bytes(b"fake dmg bytes")
+    shutil.move(_artifacts(tmp_path), work / "dist/gpui-preview-artifacts")
+    shutil.move(_app_artifacts(tmp_path), work / "dist/mac-app-artifacts")
+    if fault in ("missing", "tampered", "wrong-root"):
+        _break_app(work / "dist/mac-app-artifacts", fault)
+    elif fault == "preview-tampered":
         _break(work / "dist/gpui-preview-artifacts", "tampered")
+    elif fault == "missing-dmg":
+        (work / "dist/LocalFlow-Installer.dmg").unlink()
     bin_dir = tmp_path / "gh-bin"
     bin_dir.mkdir()
     gh_log = tmp_path / "gh.log"
     gh = bin_dir / "gh"
+    # `release view` succeeds only when the release already exists.
+    # `release view --json isDraft -q .isDraft` prints RELEASE_DRAFT.
     gh.write_text('#!/bin/bash\nprintf \'%s\\n\' "$@" "<<end>>" >> "$GH_LOG"\n'
-                  '[ "$1 $2" != "release view" ] || [ -z "${NO_RELEASE:-}" ]\n')
+                  'if [ "$1 $2" = "release view" ]; then\n'
+                  '  [ -n "${RELEASE_EXISTS:-}" ] || exit 1\n'
+                  '  [ "${3:-}" = "$GITHUB_REF_NAME" ] || exit 9\n'
+                  '  case " $* " in *" --json isDraft "*) printf \'%s\\n\' "$RELEASE_DRAFT" ;; esac\n'
+                  'fi\n')
     gh.chmod(0o755)
-    env.update(PATH=f"{bin_dir}{os.pathsep}{env['PATH']}", GITHUB_REF_NAME=f"v{VERSION}", GH_LOG=str(gh_log))
-    if fault == "no-release":
-        env["NO_RELEASE"] = "1"
+    env = dict(env, PATH=f"{bin_dir}{os.pathsep}{env['PATH']}", GITHUB_REF_NAME=f"v{VERSION}",
+               GH_LOG=str(gh_log), GH_TOKEN="unused")
+    if fault == "release-exists":
+        env.update(RELEASE_EXISTS="1", RELEASE_DRAFT="true")
+    elif fault == "release-published":
+        env.update(RELEASE_EXISTS="1", RELEASE_DRAFT="false")
     result = subprocess.run([BASH, "--noprofile", "--norc", "-eo", "pipefail", "-c",
-                             _step_run("mac-installer.yml", "Upload GPUI preview to release")],
+                             _step_run("mac-installer.yml", "Upload to release")],
                             cwd=work, env=env, capture_output=True, text=True, check=False)
     calls, current = [], []
     for arg in gh_log.read_text().splitlines() if gh_log.exists() else []:
@@ -1479,16 +1789,68 @@ def test_release_job_uploads_only_preview_assets_to_the_existing_release(fake, t
             current = []
         else:
             current.append(arg)
-    assert not [c for c in calls if c[:2] == ["release", "create"]]
+    return result, work, calls
+
+
+def _sums(path: Path) -> dict[str, str]:
+    entries = {}
+    for line in path.read_text().splitlines():
+        digest, name = line.split(maxsplit=1)
+        name = name.lstrip("*")
+        assert name not in entries, f"duplicate entry {name}"
+        entries[name] = digest
+    return entries
+
+
+@pytest.mark.parametrize("fault", [None, "release-exists"])
+def test_release_step_uploads_exactly_the_c7_assets_as_a_draft_then_publishes(fake, tmp_path, fault):
+    result, work, calls = _run_release_step(fake, tmp_path, fault)
+    assert result.returncode == 0, result.stderr + result.stdout
+    tag = f"v{VERSION}"
+    kinds = [c[:2] for c in calls]
+    creates = [c for c in calls if c[:2] == ["release", "create"]]
     uploads = [c for c in calls if c[:2] == ["release", "upload"]]
-    if fault:
-        assert result.returncode != 0
-        assert not uploads
-        return
-    assert result.returncode == 0, result.stderr
-    assert len(uploads) == 1 and uploads[0][2] == f"v{VERSION}" and uploads[0][-1] == "--clobber"
-    assert sorted(Path(p).name for p in uploads[0][3:-1]) == sorted(
-        [_asset(p) for p in PLATFORMS] + ["SHA256SUMS-gpui-preview"])
+    edits = [c for c in calls if c[:2] == ["release", "edit"]]
+    if fault == "release-exists":
+        assert not creates
+    else:
+        assert creates == [["release", "create", tag, "--verify-tag", "--generate-notes", "--draft"]]
+    assert len(uploads) == 1 and uploads[0][2] == tag and uploads[0][-1] == "--clobber"
+    assert edits == [["release", "edit", tag, "--draft=false"]]
+    # Publish is the last call, after the one upload of everything.
+    assert kinds[-1] == ["release", "edit"] and kinds.index(["release", "upload"]) < len(kinds) - 1
+    if creates:
+        assert kinds.index(["release", "create"]) < kinds.index(["release", "upload"])
+    uploaded = {Path(p).name: work / p for p in uploads[0][3:-1]}
+    preview = {_asset(p) for p in PLATFORMS}
+    assert set(uploaded) == _release_sums_names() | preview | {"SHA256SUMS", "SHA256SUMS-gpui-preview"}
+    sums = _sums(uploaded["SHA256SUMS"])
+    assert set(sums) == _release_sums_names()
+    preview_sums = _sums(uploaded["SHA256SUMS-gpui-preview"])
+    assert set(preview_sums) == preview
+    for name, digest in {**sums, **preview_sums}.items():
+        assert hashlib.sha256(uploaded[name].read_bytes()).hexdigest() == digest, name
+    for arch in MAC_ARCHES:
+        name = _asset(f"macos-{arch}")
+        assert uploaded[name].read_bytes() == (work / "dist/mac-app-artifacts" / f"localflow-app-macos-{arch}" / name).read_bytes()
+    assert uploaded["Install.LocalFlow.cmd"].read_bytes() == (ROOT / "packaging/windows/Install LocalFlow.cmd").read_bytes()
+
+
+def test_release_step_never_rewrites_a_published_release(fake, tmp_path):
+    # A re-run on the tag after publication must not replace the live,
+    # non-reproducible macOS archives that SHA256SUMS already names.
+    result, _, calls = _run_release_step(fake, tmp_path, "release-published")
+    assert result.returncode != 0, result.stdout
+    assert "already published" in result.stderr
+    assert ["release", "view", f"v{VERSION}", "--json", "isDraft", "-q", ".isDraft"] in calls
+    assert not [c for c in calls if c[:2] in (["release", "create"], ["release", "upload"], ["release", "edit"])], calls
+
+
+@pytest.mark.parametrize("fault", ["missing", "tampered", "wrong-root", "preview-tampered", "missing-dmg"])
+def test_release_step_fails_closed_before_creating_or_uploading(fake, tmp_path, fault):
+    result, _, calls = _run_release_step(fake, tmp_path, fault)
+    assert result.returncode != 0, result.stdout
+    assert not [c for c in calls if c[:2] in (["release", "create"], ["release", "upload"], ["release", "edit"])], calls
 
 
 # --- workflow wiring --------------------------------------------------------
@@ -1504,20 +1866,52 @@ def _job_block(workflow: str, job: str) -> str:
 def test_package_workflow_builds_every_native_platform_without_cross_targets():
     workflow = (ROOT / ".github/workflows/gpui-package.yml").read_text(encoding="utf-8")
     assert "workflow_call:" in workflow and "fail-fast: false" in workflow
-    pairs = re.findall(r"- runner: (\S+)\n\s+platform: (\S+)", workflow)
-    assert pairs == [("ubuntu-22.04", "linux-x86_64"), ("macos-latest", "macos-arm64"),
-                     ("macos-15-intel", "macos-x86_64"), ("windows-latest", "windows-x86_64")]
+    legs = re.findall(r"- runner: (\S+)\n\s+platform: (\S+)\n\s+artifact: (\S+)", workflow)
+    # C7 artifact names: the macOS legs ship the default app, not a preview.
+    assert legs == [("ubuntu-22.04", "linux-x86_64", "gpui-preview-linux-x86_64"),
+                    ("macos-latest", "macos-arm64", "localflow-app-macos-arm64"),
+                    ("macos-15-intel", "macos-x86_64", "localflow-app-macos-x86_64"),
+                    ("windows-latest", "windows-x86_64", "gpui-preview-windows-x86_64")]
+    assert "name: ${{ matrix.artifact }}" in workflow
+    assert 'macOS) asset="LocalFlow-$version-${{ matrix.platform }}.tar.gz"' in workflow
     # Windows: no preview installer (install.ps1 is untouched); the unzipped
     # package is launched in sandbox mode and must open a window.
     assert "install.ps1" in workflow and "install.ps1 is unchanged" in workflow
-    installer = workflow.split("- name: Installer smoke test in a temporary HOME (no launch)\n", 1)[1]
-    assert installer.startswith("        if: runner.os != 'Windows'\n")
+    linux = workflow.split("- name: Preview installer smoke test in a temporary HOME (Linux, no launch)\n", 1)[1]
+    linux = linux.split("\n      - ", 1)[0]
+    assert linux.startswith("        if: runner.os == 'Linux'\n")
+    assert "scripts/install_gpui_preview.sh" in linux
+    # macOS: the real install.sh with this leg's archive (contract C5).
+    mac = workflow.split("- name: install.sh smoke test in a temporary HOME (macOS, no launch)\n", 1)[1]
+    mac = mac.split("\n      - ", 1)[0]
+    assert mac.startswith("        if: runner.os == 'macOS'\n")
+    for needle in ('LOCALFLOW_APP_ARCHIVE="$archive"', "LOCALFLOW_SKIP_LAUNCHCTL=1", "/bin/bash install.sh",
+                   "run --no-launch", "run --rollback", "run --uninstall", 'codesign --verify --deep --strict "$app"',
+                   "ProgramArguments.1)\" = --background", '"$backup/LocalFlow.app"', "lf-hub",
+                   'cmp scripts/macos_launchagent.sh "$app/Contents/Resources/macos_launchagent.sh"'):
+        assert needle in mac, needle
+    assert mac.count("run --no-launch") >= 2 and mac.count("run --rollback") >= 3
+    assert "install_gpui_preview.sh" in mac, "the preview installer must refuse on macOS"
+    assert "plutil -insert ProgramArguments -json '[]'" in mac
+    # The release-download path real users take, on a real Mac: install.sh
+    # outside the checkout, a file:// release with SHA256SUMS, no
+    # LOCALFLOW_APP_ARCHIVE; a tampered archive is refused.
+    download = workflow.split("- name: install.sh release-download smoke test (macOS, no launch)\n", 1)[1]
+    download = download.split("\n      - ", 1)[0]
+    assert download.startswith("        if: runner.os == 'macOS'\n")
+    for needle in ('cp install.sh "$outside/install.sh"', 'LOCALFLOW_RELEASE_BASE_URL="$url"',
+                   '/bin/bash "$outside/install.sh" --no-launch', "> SHA256SUMS",
+                   'grep -q "Verified SHA-256 of $ASSET"', "a tampered archive must be refused",
+                   'codesign --verify --deep --strict "$app"'):
+        assert needle in download, needle
+    assert "LOCALFLOW_APP_ARCHIVE" not in download
     launch = workflow.split("- name: Launch the packaged app (Windows)\n", 1)[1].split("\n      - ", 1)[0]
     assert "if: runner.os == 'Windows'" in launch and "--sandbox" in launch and "--engine" not in launch
     assert "MainWindowHandle" in launch and "Stop-Process" in launch
-    assert "name: windows-launch-screenshot" in workflow, "never matched by mac-installer's gpui-preview-* download"
+    assert "name: windows-launch-screenshot" in workflow
+    for pattern in ("gpui-preview-", "localflow-app-macos-"):
+        assert not "windows-launch-screenshot".startswith(pattern), "never matched by mac-installer's downloads"
     assert "CARGO_BUILD_TARGET" not in workflow and "--target" not in workflow
-    assert "name: gpui-preview-${{ matrix.platform }}" in workflow
     assert "if-no-files-found: error" in workflow
     assert "gh release" not in workflow and "contents: write" not in workflow
     assert "tags:" not in workflow, "tag builds come only from mac-installer.yml's call"
@@ -1533,34 +1927,54 @@ def test_package_workflow_builds_every_native_platform_without_cross_targets():
         for platform, uname in (("linux-x86_64", "Linux-x86_64"), ("macos-arm64", "Darwin-arm64"),
                                 ("macos-x86_64", "Darwin-x86_64")):
             assert uname in text and platform in text, (script, platform)
-    for path in ("scripts/build_gpui_package.sh", "scripts/verify_gpui_package.sh",
+    for path in ("install.sh", "scripts/build_gpui_package.sh", "scripts/verify_gpui_package.sh",
                  "scripts/install_gpui_preview.sh", "scripts/gpui_preview_assets.sh",
+                 "scripts/macos_launchagent.sh", "scripts/mac_app_assets.sh",
                  "tests/test_gpui_packaging.py", "rust/lf-desktop/**", "rust/lf-stt/**"):
         assert workflow.count(f'- "{path}"') == 2, path
 
 
-def test_release_wiring_is_additive_and_tag_only():
+def test_release_wiring_is_one_tag_only_job_after_every_package():
     workflow = (ROOT / ".github/workflows/mac-installer.yml").read_text(encoding="utf-8")
     build = "\n".join(line for line in _job_block("mac-installer.yml", "build").splitlines()
                       if not line.strip().startswith("#"))
-    assert "gpui" not in build.lower() and "SHA256SUMS-gpui-preview" not in build
-    preview = [line.strip() for line in _job_block("mac-installer.yml", "gpui-preview").splitlines()
+    # The installer build only builds and uploads artifacts; it publishes nothing.
+    assert "gpui" not in build.lower() and "SHA256SUMS" not in build
+    assert "gh release" not in build and "Upload to release" not in build
+    assert "name: LocalFlow-Installer-dmg" in build
+    package = [line.strip() for line in _job_block("mac-installer.yml", "gpui-package").splitlines()
                if line.strip() and not line.strip().startswith("#")]
     # Not on pull requests: gpui-package.yml's own PR run already builds them.
-    assert preview == ["if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'",
+    assert package == ["if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'",
                        "uses: ./.github/workflows/gpui-package.yml"]
-    publish = _job_block("mac-installer.yml", "publish-gpui-preview")
-    assert "needs: [build, gpui-preview]" in publish
-    assert "if: startsWith(github.ref, 'refs/tags/v')" in publish
-    assert "pattern: gpui-preview-*" in publish
-    assert "gh release create" not in publish and "SHA256SUMS " not in publish and "SHA256SUMS\n" not in publish
-    assert workflow.count("gh release create") == 1
+    assert "\n  gpui-preview:\n" not in workflow and "\n  publish-gpui-preview:\n" not in workflow
+    release = _job_block("mac-installer.yml", "release")
+    assert "needs: [build, gpui-package]" in release
+    assert "if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')" in release
+    assert "workflow_dispatch" not in release
+    for needle in ("name: LocalFlow-Installer-dmg", "pattern: localflow-app-macos-*", "pattern: gpui-preview-*",
+                   "fetch-depth: 0", "- name: Upload to release"):
+        assert needle in release, needle
+    step = _step_run("mac-installer.yml", "Upload to release")
+    assert 'scripts/release-assets.sh "$GITHUB_REF_NAME"' in step
+    assert 'bash scripts/mac_app_assets.sh "$GITHUB_REF_NAME" dist/mac-app-artifacts dist/mac-app-release' in step
+    assert 'scripts/gpui_preview_assets.sh "$GITHUB_REF_NAME" dist/gpui-preview-artifacts dist/gpui-preview-release' in step
+    # Draft first, one upload of everything, publish last.
+    create = 'gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --draft'
+    upload = 'gh release upload "$GITHUB_REF_NAME" dist/release/* --clobber'
+    publish = 'gh release edit "$GITHUB_REF_NAME" --draft=false'
+    assert step.index(create) < step.index(upload) < step.index(publish)
+    assert step.rstrip().endswith(publish)
+    assert step.count("gh release upload") == 1 and workflow.count("gh release create") == 1
+    # Every check runs before the release is created.
+    for check in ("shasum -a 256 -c SHA256SUMS", "mac_app_assets.sh", "gpui_preview_assets.sh"):
+        assert step.index(check) < step.index(create), check
     installers = (ROOT / ".github/workflows/installers.yml").read_text(encoding="utf-8")
     shellcheck = next(line for line in installers.splitlines() if "run: shellcheck" in line)
     for script in ("install.sh", "scripts/release-assets.sh", "scripts/build_rust_app.sh",
                    "scripts/macos_launchagent.sh", "scripts/build_gpui_package.sh",
                    "scripts/verify_gpui_package.sh", "scripts/install_gpui_preview.sh",
-                   "scripts/gpui_preview_assets.sh"):
+                   "scripts/gpui_preview_assets.sh", "scripts/mac_app_assets.sh"):
         assert f" {script}" in shellcheck, script
         if script.startswith("scripts/"):
             assert installers.count(f"- {script}\n") == 2, script

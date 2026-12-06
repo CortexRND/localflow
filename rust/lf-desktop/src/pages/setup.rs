@@ -16,7 +16,7 @@ use crate::controllers::setup_flow::{
 };
 use crate::theme::{size, space, theme, Theme, Tone};
 use crate::ui::select::{Select, SelectEvent};
-use crate::ui::{self, Button, IconButton};
+use crate::ui::{self, Button, IconButton, Switch};
 
 pub struct SetupView {
     pcx: PageCx,
@@ -90,6 +90,7 @@ impl SetupView {
                         deps.simulated,
                         crate::controllers::setup::configured(&root)
                             || ctl::legacy_speech_saved(&root),
+                        deps.manages_login,
                     )
                 })
                 .await;
@@ -554,10 +555,13 @@ impl SetupView {
     // ------------------------------------------------------------ apply ---
 
     fn apply(&mut self, cx: &mut Context<Self>) {
+        let darwin = self.flow.as_ref().is_some_and(|f| f.darwin);
         let Some(job) = self.flow.as_mut().and_then(SetupFlow::begin_apply) else {
             return;
         };
         let services = &self.pcx.services;
+        let manages_login = services.setup.manages_login;
+        let launch_agent = services.setup.launch_agent.clone();
         let path = services.root.config_path.clone();
         // No preparatory write: a missing file starts from this root's own
         // defaults inside the locked transaction on the worker.
@@ -569,9 +573,14 @@ impl SetupView {
                 .spawn(async move {
                     let result = ctl::apply(&job, &path, || crate::data::load_config_at(&root));
                     drop(write);
-                    result
+                    // Start at login follows only a saved setup.
+                    let login = result.as_ref().ok().and_then(|_| {
+                        ctl::sync_login(&job, manages_login, darwin, launch_agent.as_ref())
+                    });
+                    (result, login)
                 })
                 .await;
+            let (result, login) = result;
             let _ = this.update(cx, |this, cx| {
                 let ok = result.is_ok();
                 if let Some(flow) = this.flow.as_mut() {
@@ -581,7 +590,10 @@ impl SetupView {
                     this.pcx.services.reload_config();
                     this.pcx.config_changed(cx);
                     this.pcx.setup_applied(cx);
-                    this.pcx.toast("Setup saved.", cx);
+                    match login {
+                        Some(problem) => this.pcx.toast(problem, cx),
+                        None => this.pcx.toast("Setup saved.", cx),
+                    }
                 }
                 cx.notify();
             });
@@ -1190,13 +1202,32 @@ impl SetupView {
                 let mut rows = Vec::new();
                 for (i, row) in flow.review_rows().into_iter().enumerate() {
                     let step = row.step;
-                    let change = (step != Step::Review).then(|| {
-                        Button::new(("review-change", i as u64), "Change")
-                            .ghost()
-                            .small()
-                            .on_click(cx.listener(move |this, _, _, cx| this.go(step, cx)))
-                            .into_any_element()
-                    });
+                    let login = row.label == "Start at login" && flow.manages_login;
+                    let change = if login {
+                        let on = flow.choices.start_on_login;
+                        let this = cx.entity().downgrade();
+                        Some(
+                            Switch::new("review-start-at-login", on, "Start at login")
+                                .disabled(flow.apply == Applying::Busy)
+                                .on_toggle(move |on, _, cx| {
+                                    let _ = this.update(cx, |this, cx| {
+                                        if let Some(flow) = this.flow.as_mut() {
+                                            flow.set_start_on_login(on);
+                                        }
+                                        cx.notify();
+                                    });
+                                })
+                                .into_any_element(),
+                        )
+                    } else {
+                        (step != Step::Review).then(|| {
+                            Button::new(("review-change", i as u64), "Change")
+                                .ghost()
+                                .small()
+                                .on_click(cx.listener(move |this, _, _, cx| this.go(step, cx)))
+                                .into_any_element()
+                        })
+                    };
                     rows.push(
                         ui::setting_row(
                             t,

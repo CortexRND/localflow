@@ -1,12 +1,16 @@
 #!/bin/bash
 # Install, reinstall or uninstall LocalFlow Preview: the native GPUI desktop
-# app (lf-desktop), packaged by scripts/build_gpui_package.sh. No Rust
-# toolchain is needed. This is separate from install.sh and changes nothing it
-# installs: not lf, localflow, lf hub/phrases/setup, LocalFlow.app, its login
-# agent or the localflow*.desktop entries.
+# app (lf-desktop), packaged by scripts/build_gpui_package.sh, on Linux. No
+# Rust toolchain is needed. This is separate from install.sh and changes
+# nothing it installs: not lf, localflow, lf hub/phrases/setup, LocalFlow.app,
+# its login agent or the localflow*.desktop entries.
+#
+# On macOS the GPUI app is LocalFlow's default app (~/Applications/LocalFlow.app),
+# installed by install.sh; this script no longer installs a separate preview
+# there and only removes an old LocalFlow Preview.app it installed.
 #
 # It owns only:
-#   macOS  ~/Applications/LocalFlow Preview.app   (com.cortexrnd.localflow.desktop-preview)
+#   macOS  ~/Applications/LocalFlow Preview.app   (com.cortexrnd.localflow.desktop-preview; --uninstall only)
 #   Linux  ~/.local/share/localflow-preview/      (package tree with MANIFEST.json)
 #          ~/.local/bin/localflow-preview         (symlink to its bin/lf-desktop)
 #          ~/.local/share/applications/localflow-preview.desktop
@@ -14,7 +18,7 @@
 # install. Your LocalFlow data (~/.localflow, config, keyring) is never touched.
 set -euo pipefail
 
-PREVIEW_RELEASE="v0.2.5"
+PREVIEW_RELEASE="v0.2.6"
 PREVIEW_ID="com.cortexrnd.localflow.desktop-preview"
 MAC_APP="LocalFlow Preview.app"
 LINUX_ROOT="localflow-preview"
@@ -27,11 +31,13 @@ Usage: install_gpui_preview.sh [--release <tag>] [--no-launch]
        install_gpui_preview.sh --archive <file> --sha256 <file|digest> [--no-launch]
        install_gpui_preview.sh --uninstall
 
-Installs LocalFlow Preview (native GPUI app) beside the existing LocalFlow.
+Installs LocalFlow Preview (native GPUI app) beside the existing LocalFlow
+on Linux. On macOS the native GPUI app is LocalFlow's default app: install it
+with install.sh; here only --uninstall (of an old LocalFlow Preview.app) works.
 
   --release <tag>    Download that release's package and $SUMS_NAME
                      and verify it (default $PREVIEW_RELEASE). Needs curl.
-  --archive <file>   Install a local LocalFlow-Preview-<ver>-<os>-<arch>.tar.gz
+  --archive <file>   Install a local LocalFlow-Preview-<ver>-linux-x86_64.tar.gz
                      (for example a CI artifact) instead of downloading.
   --sha256 <value>   Required with --archive: its .sha256 file, a $SUMS_NAME
                      file, or the 64-hex-digit SHA-256 itself.
@@ -41,8 +47,8 @@ Installs LocalFlow Preview (native GPUI app) beside the existing LocalFlow.
 
 The app opens with no arguments: a front end over your LocalFlow data that
 never starts dictation by itself. To let a window dictate, start it with
---engine and press Start (macOS: open -a "LocalFlow Preview" --args --engine;
-Linux: localflow-preview --engine). Nothing is added to login items.
+--engine and press Start (localflow-preview --engine). Nothing is added to
+login items.
 
 Environment (testing only):
   LOCALFLOW_PREVIEW_BASE_URL   Download from this copy of the release assets.
@@ -153,6 +159,12 @@ if [[ "$uninstall" -eq 1 ]]; then
         echo "LocalFlow Preview is not installed."
     fi
     exit 0
+fi
+
+if [[ "$os" == macos ]]; then
+    # Nothing is downloaded, checked or changed: the macOS GPUI app ships as
+    # the main LocalFlow.app, with its own trust chain and login agent.
+    die "on macOS the native GPUI app is LocalFlow's default app; install or update it with install.sh (bash install.sh, or the LocalFlow installer). This script only removes an old LocalFlow Preview there: install_gpui_preview.sh --uninstall"
 fi
 
 refuse_foreign
@@ -292,7 +304,7 @@ actual="$(sha256_of "$work/package.tar.gz")"
 [[ "$actual" == "$expected" ]] || die "SHA-256 mismatch for $name: expected $expected, got $actual."
 echo "Verified SHA-256 of $name."
 
-if [[ "$os" == macos ]]; then root="$MAC_APP"; else root="$LINUX_ROOT"; fi
+root="$LINUX_ROOT"
 # Check every member before extracting anything: under the one expected root,
 # no absolute/parent/dot path, control character or backslash, and only
 # regular files and directories (no symlink, hard link, device or FIFO).
@@ -313,10 +325,7 @@ while IFS= read -r line; do
     esac
 done <<<"$verbose"
 
-mkdir -p "$parent"
-if [[ "$os" == linux ]]; then
-    mkdir -p "${bin_link%/*}" "${desktop%/*}"
-fi
+mkdir -p "$parent" "${bin_link%/*}" "${desktop%/*}"
 # Stage beside the destination so the swap is a rename on one file system.
 stage="$(mktemp -d "$parent/.localflow-preview-install.XXXXXX")"
 mkdir "$stage/x"
@@ -326,37 +335,21 @@ odd="$(find "$stage/x" \( ! -type f ! -type d \) -print -o \( -type f -links +1 
 [[ "$(ls -A "$stage/x")" == "$root" ]] || die "$name does not unpack to exactly $root."
 new="$stage/x/$root"
 
-if [[ "$os" == macos ]]; then
-    plist="$new/Contents/Info.plist"
-    [[ -f "$plist" ]] || die "$name has no Info.plist."
-    [[ "$(plutil -extract CFBundleIdentifier raw -o - "$plist" 2>/dev/null || true)" == "$PREVIEW_ID" ]] \
-        || die "$name is not the LocalFlow Preview bundle ($PREVIEW_ID)."
-    [[ "$(plutil -extract CFBundleExecutable raw -o - "$plist" 2>/dev/null || true)" == lf-desktop ]] \
-        || die "$name does not run lf-desktop."
-    [[ "$(plutil -extract CFBundleShortVersionString raw -o - "$plist" 2>/dev/null || true)" == "$version" ]] \
-        || die "$name's bundle version does not match its name."
-    if plutil -extract LocalFlowRuntime raw -o - "$plist" >/dev/null 2>&1; then
-        die "$name carries LocalFlowRuntime, which marks the main LocalFlow app; refusing."
-    fi
-    codesign --verify --deep --strict "$new" || die "$name's code signature does not verify."
-    exe="$new/Contents/MacOS/lf-desktop"
-else
-    manifest="$new/MANIFEST.json"
-    field() { sed -n "s/^  \"$1\": \"\\([^\"]*\\)\",\$/\\1/p" "$manifest"; }
-    [[ -f "$manifest" ]] || die "$name has no MANIFEST.json."
-    [[ "$(field name)" == "$LINUX_ROOT" && "$(field version)" == "$version" \
-        && "$(field os)" == linux && "$(field arch)" == x86_64 ]] \
-        || die "$name's MANIFEST.json does not describe LocalFlow Preview $version for $platform."
-    listed="$(sed -n 's/^    "\([^"]*\)": "\([0-9a-f]\{64\}\)",\{0,1\}$/\1 \2/p' "$manifest" | LC_ALL=C sort)"
-    present="$(cd "$new" && find . -type f ! -path ./MANIFEST.json | sed 's|^\./||' | LC_ALL=C sort | while IFS= read -r rel; do
-        printf '%s %s\n' "$rel" "$(sha256_of "$rel")"
-    done)"
-    [[ -n "$listed" && "$listed" == "$present" ]] || die "$name's files do not match its MANIFEST.json."
-    exe="$new/bin/lf-desktop"
-fi
+manifest="$new/MANIFEST.json"
+field() { sed -n "s/^  \"$1\": \"\\([^\"]*\\)\",\$/\\1/p" "$manifest"; }
+[[ -f "$manifest" ]] || die "$name has no MANIFEST.json."
+[[ "$(field name)" == "$LINUX_ROOT" && "$(field version)" == "$version" \
+    && "$(field os)" == linux && "$(field arch)" == x86_64 ]] \
+    || die "$name's MANIFEST.json does not describe LocalFlow Preview $version for $platform."
+listed="$(sed -n 's/^    "\([^"]*\)": "\([0-9a-f]\{64\}\)",\{0,1\}$/\1 \2/p' "$manifest" | LC_ALL=C sort)"
+present="$(cd "$new" && find . -type f ! -path ./MANIFEST.json | sed 's|^\./||' | LC_ALL=C sort | while IFS= read -r rel; do
+    printf '%s %s\n' "$rel" "$(sha256_of "$rel")"
+done)"
+[[ -n "$listed" && "$listed" == "$present" ]] || die "$name's files do not match its MANIFEST.json."
+exe="$new/bin/lf-desktop"
 [[ -f "$exe" && -x "$exe" ]] || die "$name has no executable lf-desktop."
-# Proves the executable and its bundled libraries load here (Linux: also
-# that the listed system libraries are installed). Prints only the version.
+# Proves the executable and its bundled libraries load here and that the
+# listed system libraries are installed. Prints only the version.
 if ! reported="$(env -i PATH=/usr/bin:/bin HOME="$stage" LANG=C "$exe" --version 2>"$work/version.err")"; then
     cat "$work/version.err" >&2
     die "lf-desktop from $name does not start on this machine (see above; on Linux check the system libraries in its README.txt)."
@@ -429,10 +422,7 @@ if [[ "$no_launch" -eq 1 ]]; then
     exit 0
 fi
 # Open with no arguments: no --engine, so nothing listens until you opt in.
-if [[ "$os" == macos ]]; then
-    echo "Opening LocalFlow Preview..."
-    open "$dest" || echo "Warning: installed, but could not open it; open LocalFlow Preview from Applications in your home folder." >&2
-elif [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]]; then
+if [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]]; then
     echo "Opening LocalFlow Preview..."
     nohup "$dest/bin/lf-desktop" >/dev/null 2>&1 &
 else

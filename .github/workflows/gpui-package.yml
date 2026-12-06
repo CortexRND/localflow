@@ -1,14 +1,21 @@
-name: GPUI preview package
+name: GPUI app package
 
-# Builds the ready-to-run LocalFlow Preview package (release lf-desktop with
-# the runtime feature) natively on each supported platform, verifies the
-# extracted archive and smoke-tests the dedicated preview installer in a
-# temporary HOME (Linux/macOS). The Windows leg has no preview installer
-# (install.ps1 is unchanged): it opens the unzipped app once in --sandbox mode
-# to prove the window comes up, and stops it. Otherwise no GUI, audio,
-# keyboard hook, keyring, model download or provider call is ever started.
-# Additive only: it does not change the legacy installers, LocalFlow.app, its
-# login agent or any launcher default.
+# Builds the ready-to-run lf-desktop package (release build with the runtime
+# feature) natively on each supported platform and verifies the extracted
+# archive:
+#   macOS    LocalFlow-<ver>-macos-<arch>.tar.gz, the default LocalFlow.app
+#            install.sh downloads (artifact localflow-app-macos-<arch>). The
+#            real install.sh is smoke-tested with it in a temporary HOME:
+#            upgrade from a seeded lf-hub bundle, backup, --rollback,
+#            reinstall and --uninstall, with launchctl skipped and no launch.
+#   Linux    LocalFlow Preview (artifact gpui-preview-linux-x86_64), smoke-
+#            tested with the preview installer in a temporary HOME.
+#   Windows  LocalFlow Preview zip (artifact gpui-preview-windows-x86_64). No
+#            preview installer (install.ps1 is unchanged): it opens the
+#            unzipped app once in --sandbox mode to prove the window comes up,
+#            and stops it.
+# Otherwise no GUI, audio, keyboard hook, keyring, model download or provider
+# call is ever started.
 #
 # mac-installer.yml calls this only on release tags and manual dispatch
 # (workflow_call) and publishes the archives from a dependent job; this
@@ -21,10 +28,13 @@ on:
   push:
     branches: [main]
     paths:
+      - "install.sh"
       - "scripts/build_gpui_package.sh"
       - "scripts/verify_gpui_package.sh"
       - "scripts/install_gpui_preview.sh"
       - "scripts/gpui_preview_assets.sh"
+      - "scripts/macos_launchagent.sh"
+      - "scripts/mac_app_assets.sh"
       - "tests/test_gpui_packaging.py"
       - ".github/workflows/gpui-package.yml"
       - "packaging/macos/**"
@@ -45,10 +55,13 @@ on:
       - "rust/Cargo.toml"
   pull_request:
     paths:
+      - "install.sh"
       - "scripts/build_gpui_package.sh"
       - "scripts/verify_gpui_package.sh"
       - "scripts/install_gpui_preview.sh"
       - "scripts/gpui_preview_assets.sh"
+      - "scripts/macos_launchagent.sh"
+      - "scripts/mac_app_assets.sh"
       - "tests/test_gpui_packaging.py"
       - ".github/workflows/gpui-package.yml"
       - "packaging/macos/**"
@@ -90,12 +103,16 @@ jobs:
         include:
           - runner: ubuntu-22.04
             platform: linux-x86_64
+            artifact: gpui-preview-linux-x86_64
           - runner: macos-latest
             platform: macos-arm64
+            artifact: localflow-app-macos-arm64
           - runner: macos-15-intel
             platform: macos-x86_64
+            artifact: localflow-app-macos-x86_64
           - runner: windows-latest
             platform: windows-x86_64
+            artifact: gpui-preview-windows-x86_64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     steps:
@@ -135,8 +152,11 @@ jobs:
           if [[ "$RUNNER_OS" == Windows ]]; then tmp="$(cygpath -u "$tmp")"; fi
           bash scripts/build_gpui_package.sh "$tmp/gpui-preview"
           version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' rust/lf-desktop/Cargo.toml | head -n 1)"
-          if [[ "$RUNNER_OS" == Windows ]]; then ext=zip; else ext=tar.gz; fi
-          asset="LocalFlow-Preview-$version-${{ matrix.platform }}.$ext"
+          case "$RUNNER_OS" in
+            Windows) asset="LocalFlow-Preview-$version-${{ matrix.platform }}.zip" ;;
+            macOS) asset="LocalFlow-$version-${{ matrix.platform }}.tar.gz" ;;
+            *) asset="LocalFlow-Preview-$version-${{ matrix.platform }}.tar.gz" ;;
+          esac
           test -f "$tmp/gpui-preview/$asset"
           test -f "$tmp/gpui-preview/$asset.sha256"
           [[ "$(ls -A "$tmp/gpui-preview" | sort)" == "$(printf '%s\n' "$asset" "$asset.sha256" | sort)" ]]
@@ -170,43 +190,154 @@ jobs:
           copy="$(mktemp -d "$tmp/verify.XXXXXX")"
           cp "$tmp/gpui-preview/$ASSET" "$copy/"
           (cd "$copy" && bash "$GITHUB_WORKSPACE/scripts/verify_gpui_package.sh" "$copy/$ASSET")
-      - name: Installer smoke test in a temporary HOME (no launch)
-        if: runner.os != 'Windows'
+      - name: Preview installer smoke test in a temporary HOME (Linux, no launch)
+        if: runner.os == 'Linux'
         shell: bash
         run: |
           set -euo pipefail
           preview_home="$(mktemp -d "$RUNNER_TEMP/home with space.XXXXXX")"
           archive="$RUNNER_TEMP/gpui-preview/$ASSET"
           # Seed the legacy install locations; the preview must never touch them.
-          mkdir -p "$preview_home/Applications/LocalFlow.app/Contents" "$preview_home/.local/share/applications" "$preview_home/.local/bin"
-          echo legacy > "$preview_home/Applications/LocalFlow.app/Contents/marker"
+          mkdir -p "$preview_home/.local/share/applications" "$preview_home/.local/bin"
           echo legacy > "$preview_home/.local/share/applications/localflow.desktop"
           echo legacy > "$preview_home/.local/bin/lf"
-          # The consumer's shebang interpreter (stock /bin/bash, 3.2 on macOS),
-          # not the runner's PATH bash.
-          /bin/bash -c 'echo "installer shell: /bin/bash $BASH_VERSION"'
           run() { env HOME="$preview_home" PATH="$PATH" /bin/bash scripts/install_gpui_preview.sh "$@"; }
           run --archive "$archive" --sha256 "$archive.sha256" --no-launch
           run --archive "$archive" --sha256 "$archive.sha256" --no-launch
-          if [[ "$RUNNER_OS" == macOS ]]; then
-            app="$preview_home/Applications/LocalFlow Preview.app"
-            codesign --verify --deep --strict "$app"
-            test "$(plutil -extract CFBundleIdentifier raw -o - "$app/Contents/Info.plist")" = com.cortexrnd.localflow.desktop-preview
-            env -i PATH=/usr/bin:/bin HOME="$preview_home" "$app/Contents/MacOS/lf-desktop" --version
-          else
-            "$preview_home/.local/bin/localflow-preview" --version
-            desktop-file-validate "$preview_home/.local/share/applications/localflow-preview.desktop"
-            if grep -q -- --engine "$preview_home/.local/share/applications/localflow-preview.desktop"; then exit 1; fi
-          fi
+          "$preview_home/.local/bin/localflow-preview" --version
+          desktop-file-validate "$preview_home/.local/share/applications/localflow-preview.desktop"
+          if grep -q -- --engine "$preview_home/.local/share/applications/localflow-preview.desktop"; then exit 1; fi
           run --uninstall
-          test ! -e "$preview_home/Applications/LocalFlow Preview.app"
           test ! -e "$preview_home/.local/share/localflow-preview"
           test ! -e "$preview_home/.local/bin/localflow-preview"
           test ! -e "$preview_home/.local/share/applications/localflow-preview.desktop"
-          test "$(cat "$preview_home/Applications/LocalFlow.app/Contents/marker")" = legacy
           test "$(cat "$preview_home/.local/share/applications/localflow.desktop")" = legacy
           test "$(cat "$preview_home/.local/bin/lf")" = legacy
           test ! -e "$preview_home/.localflow"
+      # The default macOS app through the real install.sh (contract C5), with
+      # the archive this leg just built: LOCALFLOW_APP_ARCHIVE + its .sha256,
+      # launchctl skipped, nothing launched. A seeded lf-hub bundle and agent
+      # stand in for an existing v0.2.5 install.
+      - name: install.sh smoke test in a temporary HOME (macOS, no launch)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The consumer's shebang interpreter (stock /bin/bash, 3.2 on macOS),
+          # not the runner's PATH bash.
+          /bin/bash -c 'echo "installer shell: /bin/bash $BASH_VERSION"'
+          smoke_home="$(mktemp -d "$RUNNER_TEMP/home with space.XXXXXX")"
+          archive="$RUNNER_TEMP/gpui-preview/$ASSET"
+          app="$smoke_home/Applications/LocalFlow.app"
+          backup="$smoke_home/.localflow/app-backup"
+          agent="$smoke_home/Library/LaunchAgents/com.cortexrnd.localflow.plist"
+          plist() { plutil -extract "$2" raw -o - "$1"; }
+          exe_of() { plist "$1/Contents/Info.plist" CFBundleExecutable; }
+          # Seed a legacy lf-hub install and its login agent.
+          mkdir -p "$app/Contents/MacOS" "$(dirname "$agent")"
+          printf '#!/bin/sh\nexit 0\n' > "$app/Contents/MacOS/lf-hub"
+          chmod 755 "$app/Contents/MacOS/lf-hub"
+          plutil -create xml1 "$app/Contents/Info.plist"
+          plutil -insert CFBundleIdentifier -string com.cortexrnd.localflow.app "$app/Contents/Info.plist"
+          plutil -insert CFBundleExecutable -string lf-hub "$app/Contents/Info.plist"
+          plutil -insert LocalFlowRuntime -string rust "$app/Contents/Info.plist"
+          plutil -create xml1 "$agent"
+          plutil -insert Label -string com.cortexrnd.localflow "$agent"
+          plutil -insert ProgramArguments -json '[]' "$agent"
+          plutil -insert ProgramArguments.0 -string "$app/Contents/MacOS/lf-hub" "$agent"
+          run() {
+            env HOME="$smoke_home" PATH="$PATH" LOCALFLOW_APP_ARCHIVE="$archive" \
+              LOCALFLOW_SKIP_LAUNCHCTL=1 /bin/bash install.sh "$@"
+          }
+          check_app() {
+            codesign --verify --deep --strict "$app"
+            test "$(exe_of "$app")" = lf-desktop
+            test "$(plist "$app/Contents/Info.plist" CFBundleIdentifier)" = com.cortexrnd.localflow.app
+            test "$(plist "$app/Contents/Info.plist" LocalFlowRuntime)" = rust
+            cmp scripts/macos_launchagent.sh "$app/Contents/Resources/macos_launchagent.sh"
+            test "$(plist "$agent" ProgramArguments.0)" = "$app/Contents/MacOS/lf-desktop"
+            test "$(plist "$agent" ProgramArguments.1)" = --background
+            env -i PATH=/usr/bin:/bin HOME="$smoke_home" "$app/Contents/MacOS/lf-desktop" --version
+          }
+          # Upgrade from lf-hub: the previous bundle and agent go to the backup.
+          run --no-launch
+          check_app
+          test "$(exe_of "$backup/LocalFlow.app")" = lf-hub
+          test "$(plist "$backup/com.cortexrnd.localflow.plist" ProgramArguments.0)" = "$app/Contents/MacOS/lf-hub"
+          # Rollback swaps the live app and the backup, so it is reversible.
+          run --rollback
+          test "$(exe_of "$app")" = lf-hub
+          test "$(plist "$agent" ProgramArguments.0)" = "$app/Contents/MacOS/lf-hub"
+          test "$(exe_of "$backup/LocalFlow.app")" = lf-desktop
+          run --rollback
+          check_app
+          test "$(exe_of "$backup/LocalFlow.app")" = lf-hub
+          # Reinstall over itself.
+          run --no-launch
+          check_app
+          test "$(exe_of "$backup/LocalFlow.app")" = lf-desktop
+          # No backup: --rollback fails and changes nothing.
+          rm -rf "$backup"
+          if run --rollback 2>"$RUNNER_TEMP/rollback.err"; then echo "--rollback without a backup must fail" >&2; exit 1; fi
+          grep -q "No previous LocalFlow app to roll back to" "$RUNNER_TEMP/rollback.err"
+          test ! -e "$backup"
+          check_app
+          # A fresh backup, so --uninstall is seen removing one.
+          run --no-launch
+          test -d "$backup/LocalFlow.app"
+          run --uninstall
+          test ! -e "$app"
+          test ! -e "$agent"
+          test ! -e "$backup"
+          # The preview installer no longer installs on macOS (exit 1 with its
+          # own refusal, not any failure).
+          status=0
+          env HOME="$smoke_home" PATH="$PATH" /bin/bash scripts/install_gpui_preview.sh \
+            --archive "$archive" --sha256 "$archive.sha256" --no-launch 2>"$RUNNER_TEMP/preview.err" || status=$?
+          cat "$RUNNER_TEMP/preview.err" >&2
+          if [[ "$status" -ne 1 ]] || ! grep -qi "macos" "$RUNNER_TEMP/preview.err"; then
+            echo "install_gpui_preview.sh must refuse to install on macOS (exit $status)" >&2
+            exit 1
+          fi
+      # The path real users take (S11): install.sh copied outside the checkout
+      # (so it is not a checkout install), the release served from a file://
+      # directory holding a source tarball, this leg's app archive and a
+      # generated SHA256SUMS. Exercises curl, verify_sha256, mac_app_arch and
+      # BSD tar's listing of a real bundle; launchctl skipped, nothing launched.
+      - name: install.sh release-download smoke test (macOS, no launch)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^LOCALFLOW_RELEASE="v\(.*\)"$/\1/p' install.sh)"
+          test -n "$version"
+          release="$(mktemp -d "$RUNNER_TEMP/release with space.XXXXXX")"
+          outside="$(mktemp -d "$RUNNER_TEMP/installer.XXXXXX")"
+          dl_home="$(mktemp -d "$RUNNER_TEMP/home with space.XXXXXX")"
+          cp install.sh "$outside/install.sh"
+          git -c core.autocrlf=false -c tar.umask=0022 archive --prefix="localflow-$version/" \
+            --format=tar HEAD | gzip -n -9 > "$release/localflow-$version.tar.gz"
+          cp "$RUNNER_TEMP/gpui-preview/$ASSET" "$release/$ASSET"
+          (cd "$release" && shasum -a 256 "localflow-$version.tar.gz" "$ASSET" > SHA256SUMS)
+          url="file://$(printf '%s' "$release" | sed 's/ /%20/g')"
+          env HOME="$dl_home" PATH="$PATH" LOCALFLOW_RELEASE_BASE_URL="$url" \
+            LOCALFLOW_SKIP_LAUNCHCTL=1 /bin/bash "$outside/install.sh" --no-launch 2>&1 | tee "$RUNNER_TEMP/download.log"
+          app="$dl_home/Applications/LocalFlow.app"
+          grep -q "Verified SHA-256 of $ASSET" "$RUNNER_TEMP/download.log"
+          codesign --verify --deep --strict "$app"
+          test "$(plutil -extract CFBundleExecutable raw -o - "$app/Contents/Info.plist")" = lf-desktop
+          test "$(plutil -extract ProgramArguments.1 raw -o - "$dl_home/Library/LaunchAgents/com.cortexrnd.localflow.plist")" = --background
+          test -f "$dl_home/.localflow/app/pyproject.toml"
+          env -i PATH=/usr/bin:/bin HOME="$dl_home" "$app/Contents/MacOS/lf-desktop" --version
+          # A tampered archive is refused and the installed app is untouched.
+          printf 'x' >> "$release/$ASSET"
+          before="$(shasum -a 256 "$app/Contents/MacOS/lf-desktop")"
+          if env HOME="$dl_home" PATH="$PATH" LOCALFLOW_RELEASE_BASE_URL="$url" \
+            LOCALFLOW_SKIP_LAUNCHCTL=1 /bin/bash "$outside/install.sh" --no-launch; then
+            echo "a tampered archive must be refused" >&2
+            exit 1
+          fi
+          test "$(shasum -a 256 "$app/Contents/MacOS/lf-desktop")" = "$before"
       # "Launches" on Windows: unzip the uploaded archive with the stock
       # Expand-Archive, start lf-desktop.exe --sandbox (example data only, a
       # throwaway data dir) and require a top-level window that is still
@@ -257,7 +388,7 @@ jobs:
           retention-days: 14
       - uses: actions/upload-artifact@v4
         with:
-          name: gpui-preview-${{ matrix.platform }}
+          name: ${{ matrix.artifact }}
           path: |
             ${{ runner.temp }}/gpui-preview/${{ env.ASSET }}
             ${{ runner.temp }}/gpui-preview/${{ env.ASSET }}.sha256

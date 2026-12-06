@@ -3327,7 +3327,7 @@ def test_cli_hub_legacy_launches(hub, sandbox):
 
     # An explicit rollback never looks at a candidate, even a booby-trapped one
     # (a not-owned package root and a bad override would each print a notice).
-    sandbox["home"].joinpath(*(dl.MAC_APP if sys.platform == "darwin" else dl.LINUX_ROOT)).mkdir(
+    sandbox["home"].joinpath(*(dl.MAC_PREVIEW_APP if sys.platform == "darwin" else dl.LINUX_ROOT)).mkdir(
         parents=True)
     for args, env in [(("hub", "--legacy"), {"LOCALFLOW_DESKTOP_BIN": "lf-desktop"}),
                       (("hub",), {"LOCALFLOW_UI": "Legacy", "LOCALFLOW_DESKTOP_BIN": "lf-desktop"}),
@@ -3356,7 +3356,7 @@ def test_cli_hub_gpui_notices_and_launches(hub, sandbox, tmp_path):
     # Not set up yet (no active config, then one without the setup marker): the
     # preview would open its own first-run wizard, so neither side spawns it.
     not_set_up = [
-        (("hub", "--gpui"), {}, dl.NOTICE_NOT_INSTALLED, "Home", []),
+        (("hub", "--gpui"), {}, dl.not_installed_notice(dl.platform_key()), "Home", []),
         (("hub", "--gpui"), good, dl.NOTICE_NOT_SET_UP, "Home", [probe]),
         (("hub", "--gpui", "--page", "Home"), good, dl.NOTICE_NOT_SET_UP, "Home", [probe]),
         (("hub", "--page", "hot phrases"), {**good, "LOCALFLOW_UI": "gpui"}, dl.NOTICE_NOT_SET_UP,
@@ -3377,7 +3377,7 @@ def test_cli_hub_gpui_notices_and_launches(hub, sandbox, tmp_path):
     # The default covers a set-up LocalFlow only; rows that reach a launch carry `set_up`.
     set_up = _hub_config(tmp_path, "set-up.toml", "config_version = 2\n\n[setup]\nversion = 1\n")
     cases = [
-        (("hub", "--gpui"), {}, dl.NOTICE_NOT_INSTALLED, "Home", []),
+        (("hub", "--gpui"), {}, dl.not_installed_notice(dl.platform_key()), "Home", []),
         (("hub", "--gpui"), {"LOCALFLOW_DESKTOP_BIN": "lf-desktop"}, dl.NOTICE_BAD_OVERRIDE, "Home", []),
         (("hub", "--gpui", "--page", "ask"), {"LOCALFLOW_DESKTOP_BIN": str(tmp_path / "missing")},
          dl.NOTICE_BAD_OVERRIDE, "Ask", []),
@@ -3449,7 +3449,7 @@ def test_cli_hub_gpui_notices_and_launches(hub, sandbox, tmp_path):
 
     # Something the preview installer didn't install sits at the package root.
     linux = sys.platform.startswith("linux")
-    root = sandbox["home"].joinpath(*(dl.LINUX_ROOT if linux else dl.MAC_APP))
+    root = sandbox["home"].joinpath(*(dl.LINUX_ROOT if linux else dl.MAC_PREVIEW_APP))
     root.mkdir(parents=True)
     for args, env in [(("hub", "--gpui", "--page", "models"), {}), (("hub", "--page", "models"), set_up)]:
         python, legacy, desktop = _same_hub(hub(*args, env=env))
@@ -3473,7 +3473,7 @@ def test_cli_hub_gpui_notices_and_launches(hub, sandbox, tmp_path):
     else:
         (root / "Contents").mkdir()
         (root / "Contents" / "Info.plist").write_bytes(
-            plistlib.dumps({"CFBundleIdentifier": dl.MAC_BUNDLE_ID}))
+            plistlib.dumps({"CFBundleIdentifier": dl.MAC_PREVIEW_BUNDLE_ID}))
         exe = root / "Contents" / "MacOS" / "lf-desktop"
     exe.parent.mkdir(parents=True)
     exe.write_bytes(_FAKE_DESKTOP.format(python=sys.executable, help=_DESKTOP_HELP, stay=0.0,
@@ -3496,6 +3496,82 @@ def test_cli_hub_gpui_notices_and_launches(hub, sandbox, tmp_path):
                                          code=0).encode())
     python, legacy, desktop = _same_hub(hub("hub", env=set_up))
     assert (python.stderr, legacy, desktop) == (dl.NOTICE_PROBE + "\n", _legacy("Home"), [probe])
+
+
+def _rust_str(literal: str) -> str:
+    """A Rust "..." literal's value (escapes, and backslash-newline continuations)."""
+    out, i = [], 0
+    while i < len(literal):
+        ch = literal[i]
+        if ch != "\\":
+            out.append(ch)
+            i += 1
+            continue
+        nxt = literal[i + 1]
+        if nxt == "\n":
+            i += 2
+            while i < len(literal) and literal[i] in " \t\n\r":
+                i += 1
+            continue
+        out.append({"n": "\n", "t": "\t", "\\": "\\", '"': '"', "'": "'"}[nxt])
+        i += 2
+    return "".join(out)
+
+
+def _rust_consts(source: str) -> dict:
+    """`pub const NAME: &str = "...";` and `[&str; N] = [...]` values, and the
+    `format!` text of each `pub fn notice_*(code: i32)` with `{code}` in it."""
+    import re
+
+    dotall = re.DOTALL
+    lit = r'"((?:[^"\\]|\\.)*)"'
+    found = {name: _rust_str(value)
+             for name, value in re.findall(rf"pub const (\w+): &str =\s*{lit};", source, dotall)}
+    for name, body in re.findall(r"pub const (\w+): \[&str; \d+\] = \[(.*?)\];", source, dotall):
+        found[name] = tuple(_rust_str(v) for v in re.findall(lit, body, dotall))
+    for name, value in re.findall(rf"pub fn (notice_\w+)\(code: i32\) -> String \{{\s*format!\({lit}\)",
+                                  source, dotall):
+        found[name] = _rust_str(value)
+    for name, value in re.findall(r"pub const (\w+): i32 = (\d+);", source):
+        found[name] = int(value)
+    return found
+
+
+def test_desktop_launch_constants_and_notices_are_byte_identical():
+    """The macOS default-app vectors can't run through lf-rs off a Mac (its
+    platform is compiled in), so every shared constant and notice is compared
+    with the Rust source here; the Rust unit tests run the same vectors with an
+    injected platform."""
+    from localflow import desktop_launch as dl
+
+    rust = _rust_consts((ROOT / "rust" / "lf" / "src" / "desktop_launch.rs").read_text(encoding="utf-8"))
+    names = (
+        "UI_ENV", "RUNTIME_ENV", "BIN_ENV", "SANDBOX_ENV", "LINUX_ROOT", "LINUX_MANIFEST_NAME",
+        "WINDOWS_ROOT", "MAC_APP", "MAC_BUNDLE_ID", "MAC_EXECUTABLE", "MAC_RUNTIME_KEY",
+        "MAC_PREVIEW_APP", "MAC_PREVIEW_BUNDLE_ID", "HANDOFF_FLAG", "HANDOFF_NOT_RUNNING",
+        "MAC_OPEN", "LAUNCH_STATUS_MARKER", "NOTICE_INVALID_ENV", "NOTICE_PLATFORM",
+        "NOTICE_NOT_INSTALLED", "NOTICE_NOT_INSTALLED_WINDOWS", "NOTICE_NOT_INSTALLED_MACOS",
+        "NOTICE_NOT_OWNED", "NOTICE_MAIN_NOT_OWNED", "NOTICE_BAD_OVERRIDE", "NOTICE_PROBE",
+        "NOTICE_MAIN_PROBE", "NOTICE_SPAWN", "NOTICE_MAIN_SPAWN", "NOTICE_NOT_SET_UP",
+        "SANDBOX_REFUSAL",
+    )
+    for name in names:
+        assert rust.get(name) == getattr(dl, name), name
+    assert rust["notice_early_exit"] == dl.NOTICE_EARLY_EXIT
+    assert rust["notice_main_early_exit"] == dl.NOTICE_MAIN_EARLY_EXIT
+    # C6, in both languages.
+    assert (dl.MAC_APP, dl.MAC_BUNDLE_ID, dl.MAC_EXECUTABLE) == (
+        ("Applications", "LocalFlow.app"), "com.cortexrnd.localflow.app", "lf-desktop")
+    assert (dl.MAC_PREVIEW_APP, dl.MAC_PREVIEW_BUNDLE_ID) == (
+        ("Applications", "LocalFlow Preview.app"), "com.cortexrnd.localflow.desktop-preview")
+    # The native-app rules name the same executables.
+    from localflow import appbundle, launchagent
+
+    native = (ROOT / "rust" / "lf" / "src" / "native.rs").read_text(encoding="utf-8")
+    assert 'NATIVE_EXECUTABLES: [&str; 2] = ["lf-hub", "lf-desktop"];' in native
+    assert appbundle.NATIVE_EXECUTABLES == ("lf-hub", "lf-desktop")
+    assert launchagent.NATIVE_AGENT_SUFFIXES == tuple(
+        f"/Contents/MacOS/{name}" for name in appbundle.NATIVE_EXECUTABLES)
 
 
 # ------------------------------------------------------------------ tweak ---
@@ -4720,11 +4796,14 @@ _NATIVE_APP = f"~/Applications/LocalFlow.app is the native LocalFlow app; {_SWIT
 _NATIVE_AGENT = f"the LocalFlow login agent belongs to the native LocalFlow app; {_SWITCH_BACK}"
 
 
-def _native_app(app: Path, *, executable: bool = True, marker: bool = True) -> None:
-    """A LocalFlow.app as scripts/build_rust_app.sh builds it (plutil xml1 Info.plist)."""
+def _native_app(
+    app: Path, *, executable: bool = True, marker: bool = True, native_exe: str = "lf-hub"
+) -> None:
+    """A LocalFlow.app as scripts/build_rust_app.sh (`lf-hub`) or
+    scripts/build_gpui_package.sh (`lf-desktop`) builds it (plutil xml1 Info.plist)."""
     macos = app / "Contents" / "MacOS"
     macos.mkdir(parents=True)
-    name = "lf-hub" if executable else "launcher"
+    name = native_exe if executable else "launcher"
     (macos / name).write_bytes(b"\x7fELF")
     info = {"CFBundleIdentifier": "com.cortexrnd.localflow.app", "CFBundleExecutable": name}
     if marker:
@@ -4733,14 +4812,16 @@ def _native_app(app: Path, *, executable: bool = True, marker: bool = True) -> N
 
 
 def _native_agent(plist: Path, program: Path, logs: Path) -> None:
-    """The LaunchAgent scripts/macos_launchagent.sh writes for the native Hub."""
+    """The LaunchAgent scripts/macos_launchagent.sh writes for the native app
+    (`[EXE]` for lf-hub, `[EXE, --background]` for lf-desktop, C4)."""
+    extra = "<string>--background</string>" if program.name == "lf-desktop" else ""
     plist.parent.mkdir(parents=True, exist_ok=True)
     plist.write_bytes((
         '<?xml version="1.0" encoding="UTF-8"?>\n'
         '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
         '<plist version="1.0"><dict>\n'
         '<key>Label</key><string>com.cortexrnd.localflow</string>\n'
-        f'<key>ProgramArguments</key><array><string>{program}</string></array>\n'
+        f'<key>ProgramArguments</key><array><string>{program}</string>{extra}</array>\n'
         '<key>RunAtLoad</key><true/>\n'
         '<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>\n'
         '<key>LimitLoadToSessionType</key><string>Aqua</string>\n'
@@ -4777,6 +4858,10 @@ def test_cli_install_commands_leave_a_native_install_alone(rust_build, sandbox, 
         log.write_text("")
 
     def refused(*args):
+        # Python's rules give the same answer for this layout.
+        from localflow import appbundle, launchagent
+
+        assert appbundle.is_native_app(app) or launchagent.is_native_agent(plist), args
         before = _snapshot(*roots)
         rust = _run_cli([str(rust_build[0]), *args], env)
         if args[0] == "agent":
@@ -4812,20 +4897,43 @@ def test_cli_install_commands_leave_a_native_install_alone(rust_build, sandbox, 
     _native_agent(plist, hub, home / ".localflow")
     refused("agent", "install")
 
+    # The default GPUI app (lf-desktop) the same way: the full install, the
+    # executable alone, the file alone, and its `[EXE, --background]` agent alone.
+    desktop = app / "Contents" / "MacOS" / "lf-desktop"
+    reset()
+    _native_app(app, native_exe="lf-desktop")
+    _native_agent(plist, desktop, home / ".localflow")
+    refused("setup", "install-app")
+    refused("agent", "install")
+    for marks in ({"marker": False}, {}):
+        reset()
+        _native_app(app, native_exe="lf-desktop", **marks)
+        if not marks:
+            (app / "Contents" / "Info.plist").unlink()
+        refused("setup", "install-app")
+        refused("agent", "install")
+    reset()
+    _native_agent(plist, desktop, home / ".localflow")
+    refused("agent", "install")
+
     # Control: Python launcher bundles and agent are (re)written as before.
     reset()
-    # The second round runs with an lf-hub left behind in the Python bundle
-    # (a native bundle the old lf-rs overwrote): Info.plist still says launcher.
-    for leftover in (False, True):
-        if leftover:
-            hub.write_bytes(b"\x7fELF")
+    # Later rounds run with an lf-hub, then an lf-desktop, left behind in the
+    # Python bundle (a native bundle the old lf-rs overwrote): Info.plist still
+    # says launcher.
+    from localflow import appbundle
+
+    for leftover in (None, hub, desktop):
+        if leftover is not None:
+            leftover.write_bytes(b"\x7fELF")
+            assert not appbundle.is_native_app(app)
         rust = _run_cli([str(rust_build[0]), "setup", "install-app"], env)
         assert (rust.returncode, rust.stderr) == (0, ""), rust.stdout
         log.write_text("")
         rust = _run_cli([str(rust_build[0]), "agent", "install"], env)
         assert (rust.returncode, rust.stderr) == (0, ""), rust.stdout
         assert log.read_text().splitlines()[0] == f"bootout gui/{os.getuid()}/com.cortexrnd.localflow"
-        assert hub.exists() == leftover
+        assert hub.exists() == (leftover is not None)
     assert f"<string>{install / 'localflow'}</string>" in plist.read_text()
     assert (app / "Contents" / "MacOS" / "launcher").read_text() == (
         f'#!/bin/bash\nexec {shlex.quote(str(install / "python3"))} -m localflow.main_app "$@"\n')

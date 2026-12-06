@@ -867,7 +867,8 @@ def test_cli_run_emits_valid_result(tmp_path):
     proc = _cli("run", "--tier", "smoke", "--runtime", "rust", "--output", str(out),
                 "--runner-label", "ci-test",
                 env={var: missing for var in ("LF_PERF_RECALL_BIN", "LF_PERF_STT_BENCH_BIN",
-                                              "LF_PERF_PARITY_BIN", "LF_PERF_LF_RS_BIN")})
+                                              "LF_PERF_PARITY_BIN", "LF_PERF_LF_RS_BIN",
+                                              "LF_PERF_IDLE_BIN", "LF_PERF_MEETING_SIM_BIN")})
     assert proc.returncode == 0, proc.stderr
     data = load_result(out)
     assert validate_result(data) == []

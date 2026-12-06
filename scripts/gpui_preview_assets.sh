@@ -1,25 +1,24 @@
 #!/bin/bash
 # Stage the LocalFlow Preview release assets for a tag, failing closed:
 #   LocalFlow-Preview-<ver>-linux-x86_64.tar.gz
-#   LocalFlow-Preview-<ver>-macos-arm64.tar.gz
-#   LocalFlow-Preview-<ver>-macos-x86_64.tar.gz
 #   LocalFlow-Preview-<ver>-windows-x86_64.zip
-#   SHA256SUMS-gpui-preview   sha256sum format, covering exactly those four
+#   SHA256SUMS-gpui-preview   sha256sum format, covering exactly those two
 #
 # <artifacts-dir> is what actions/download-artifact writes for the
-# gpui-package.yml matrix: one gpui-preview-<platform>/ directory per native
+# gpui-package.yml preview legs: one gpui-preview-<platform>/ directory per
 # platform, each holding only that platform's archive and its .sha256.
 # <ver> is the tag without "v" and must equal rust/lf-desktop/Cargo.toml's
 # version. A missing, extra, misnamed or tampered asset, a changed platform
 # set or a version mismatch stops here, before anything is uploaded.
 #
-# This never touches SHA256SUMS (install.sh's trust file) or the other
-# release assets (scripts/release-assets.sh).
+# macOS has no preview: its GPUI app is the default LocalFlow.app, staged by
+# scripts/mac_app_assets.sh and listed in SHA256SUMS (install.sh's trust
+# file). This script never touches SHA256SUMS or the other release assets.
 #
 # Usage: scripts/gpui_preview_assets.sh <tag> <artifacts-dir> <out-dir>
 set -euo pipefail
 
-PLATFORMS=(linux-x86_64 macos-arm64 macos-x86_64 windows-x86_64)
+PLATFORMS=(linux-x86_64 windows-x86_64)
 SUMS_NAME="SHA256SUMS-gpui-preview"
 
 die() {
@@ -87,8 +86,7 @@ for platform in "${PLATFORMS[@]}"; do
     # The archive holds the layout its platform name promises.
     case "$platform" in
         linux-*) root="localflow-preview" ;;
-        windows-*) root="LocalFlow Preview" ;;
-        *) root="LocalFlow Preview.app" ;;
+        *) root="LocalFlow Preview" ;;
     esac
     if [[ "$platform" == windows-* ]]; then
         members="$(python3 -c 'import sys, zipfile; print("\n".join(zipfile.ZipFile(sys.argv[1]).namelist()))' "$dir/$name")" \

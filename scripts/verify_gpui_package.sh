@@ -1,9 +1,10 @@
 #!/bin/bash
-# Verify a LocalFlow Preview (native GPUI lf-desktop) archive built by
-# scripts/build_gpui_package.sh, on the platform it was built for.
+# Verify a native GPUI lf-desktop archive built by scripts/build_gpui_package.sh,
+# on the platform it was built for: the macOS LocalFlow.app (the default app,
+# LocalFlow-<ver>-macos-<arch>.tar.gz) or the Linux/Windows LocalFlow Preview.
 #
 # Usage:
-#   scripts/verify_gpui_package.sh <LocalFlow-Preview-<ver>-<os>-<arch>.tar.gz|.zip>
+#   scripts/verify_gpui_package.sh <LocalFlow-<ver>-macos-<arch>.tar.gz|LocalFlow-Preview-<ver>-<os>-<arch>.tar.gz|.zip>
 #       Check the member list (paths, types, links), extract into a fresh
 #       temporary directory and verify the extracted copy: identity, file
 #       manifest, native-library closure and relative search paths (Linux:
@@ -15,7 +16,7 @@
 #       Print the tree's ABI requirements (used by the builder's MANIFEST.json).
 #   scripts/verify_gpui_package.sh --zip-tool
 #       Print the bsdtar used to write and read the Windows zip package.
-#   scripts/verify_gpui_package.sh --macos-minos <LocalFlow Preview.app>
+#   scripts/verify_gpui_package.sh --macos-minos <LocalFlow.app>
 #       Print the bundle's minimum macOS: the highest Mach-O minimum and the
 #       introduction version of each strongly linked framework it knows.
 #
@@ -30,8 +31,10 @@
 # Direct3D 11 driver. Those are documented, not verified.
 set -euo pipefail
 
-PREVIEW_ID="com.cortexrnd.localflow.desktop-preview"
-MAC_APP="LocalFlow Preview.app"
+# macOS: the default app install.sh installs as ~/Applications/LocalFlow.app.
+APP_ID="com.cortexrnd.localflow.app"
+MAC_APP="LocalFlow.app"
+VERIFY_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 LINUX_ROOT="localflow-preview"
 WINDOWS_ROOT="LocalFlow Preview"
 # Visual C++ runtime DLLs: the Windows package links the CRT statically, so an
@@ -313,7 +316,8 @@ smoke() {
     out="$(run --version)" || die "lf-desktop --version failed"
     [[ "$out" == "lf-desktop $version" ]] || die "lf-desktop --version printed '$out', expected 'lf-desktop $version'"
     out="$(run --help)" || die "lf-desktop --help failed"
-    [[ "$out" == *--engine* && "$out" == *--sandbox* ]] || die "lf-desktop --help is missing --engine/--sandbox"
+    [[ "$out" == *--engine* && "$out" == *--sandbox* && "$out" == *--background* && "$out" == *--handoff* ]] \
+        || die "lf-desktop --help is missing --engine/--sandbox/--background/--handoff"
     code=0
     run --sandbox --engine --data-dir "$smoke_home/sandbox" >/dev/null 2>&1 || code=$?
     [[ "$code" -eq 2 && ! -e "$smoke_home/sandbox" ]] || die "--sandbox --engine was not refused before starting (exit $code)"
@@ -413,12 +417,33 @@ verify_linux() {
 verify_macos() {
     local app="$1" version="$2" plist="$1/Contents/Info.plist" file dep name rpaths
     plutil -lint "$plist" >/dev/null || die "Info.plist is invalid"
-    [[ "$(plutil -extract CFBundleIdentifier raw -o - "$plist")" == "$PREVIEW_ID" ]] || die "bundle identifier is not $PREVIEW_ID"
+    [[ "$(plutil -extract CFBundleIdentifier raw -o - "$plist")" == "$APP_ID" ]] || die "bundle identifier is not $APP_ID"
     [[ "$(plutil -extract CFBundleExecutable raw -o - "$plist")" == lf-desktop ]] || die "CFBundleExecutable is not lf-desktop"
+    [[ "$(plutil -extract CFBundleName raw -o - "$plist")" == LocalFlow ]] || die "CFBundleName is not LocalFlow"
     [[ "$(plutil -extract CFBundleShortVersionString raw -o - "$plist")" == "$version" ]] || die "bundle version does not match the archive name"
-    if plutil -extract LocalFlowRuntime raw -o - "$plist" >/dev/null 2>&1; then
-        die "the preview must not carry LocalFlowRuntime (the legacy installer deletes apps that do)"
+    [[ "$(plutil -extract CFBundleVersion raw -o - "$plist")" == "$version" ]] || die "CFBundleVersion does not match the archive name"
+    # The marker install.sh, lf and the launchers use to recognise the native
+    # Rust app (and to keep a Python install from treating it as its own).
+    [[ "$(plutil -extract LocalFlowRuntime raw -o - "$plist" 2>/dev/null || true)" == rust ]] \
+        || die "Info.plist must carry LocalFlowRuntime=rust"
+    # The login-agent helper: its presence makes lf-desktop own dictation and
+    # start at login, so it must be the checkout's script, unmodified.
+    local helper="$app/Contents/Resources/macos_launchagent.sh"
+    [[ -f "$helper" && -x "$helper" ]] || die "Contents/Resources/macos_launchagent.sh is missing or not executable"
+    [[ -n "$(find "$helper" -perm 755 -print)" ]] || die "Contents/Resources/macos_launchagent.sh is not mode 755"
+    if [[ -f "$VERIFY_ROOT/scripts/macos_launchagent.sh" ]]; then
+        cmp -s "$helper" "$VERIFY_ROOT/scripts/macos_launchagent.sh" \
+            || die "Contents/Resources/macos_launchagent.sh differs from scripts/macos_launchagent.sh"
     fi
+    # The rest of contract C2's Info.plist (booleans print as true/false).
+    local pair key
+    for pair in CFBundleDisplayName=LocalFlow CFBundleIconFile=LocalFlow.icns CFBundlePackageType=APPL \
+        LSUIElement=false NSHighResolutionCapable=true; do
+        key="${pair%%=*}"
+        [[ "$(plutil -extract "$key" raw -o - "$plist" 2>/dev/null || true)" == "${pair#*=}" ]] \
+            || die "Info.plist $key is not ${pair#*=}"
+    done
+    [[ -f "$app/Contents/Resources/LocalFlow.icns" ]] || die "Contents/Resources/LocalFlow.icns is missing"
     for name in NSMicrophoneUsageDescription NSAccessibilityUsageDescription NSInputMonitoringUsageDescription; do
         [[ -n "$(plutil -extract "$name" raw -o - "$plist")" ]] || die "Info.plist is missing $name"
     done
@@ -431,11 +456,12 @@ verify_macos() {
     [[ "$(plutil -extract LSMinimumSystemVersion raw -o - "$plist")" == "$(macos_minos "$app")" ]] \
         || die "LSMinimumSystemVersion does not match the bundled Mach-O and strongly linked framework minimum"
     echo "Strongly linked system frameworks: $(macho_strong_frameworks "$app/Contents/MacOS/lf-desktop" | LC_ALL=C sort -u | tr '\n' ' ')"
-    # Only the executable, the bundled dylibs, the icon, the plist and the seal.
+    # Only the executable, the bundled dylibs, the icon, the login-agent
+    # helper, the plist and the seal (the speech helper is lf-desktop itself).
     local unexpected
     unexpected="$( (cd "$app" && find . -type f) | sed 's|^\./||' \
-        | { grep -Ev '^Contents/(Info\.plist|MacOS/lf-desktop|Frameworks/[^/]+\.dylib|Resources/LocalFlow\.icns|_CodeSignature/CodeResources)$' || true; })"
-    [[ -z "$unexpected" ]] || die "unexpected files in the bundle (no launch agent or helper belongs here): $unexpected"
+        | { grep -Ev '^Contents/(Info\.plist|MacOS/lf-desktop|Frameworks/[^/]+\.dylib|Resources/LocalFlow\.icns|Resources/macos_launchagent\.sh|_CodeSignature/CodeResources)$' || true; })"
+    [[ -z "$unexpected" ]] || die "unexpected files in the bundle: $unexpected"
     [[ -f "$app/Contents/Frameworks/libsherpa-onnx-c-api.dylib" && -f "$app/Contents/Frameworks/libonnxruntime.dylib" ]] \
         || die "Sherpa/ORT dylibs are missing"
     while IFS= read -r file; do
@@ -461,6 +487,9 @@ verify_macos() {
     fi
     printf '%s\n' "$req" | grep -Eq 'cdhash|anchor' \
         || die "designated requirement must be cdhash-pinned or certificate-anchored"
+    local signed
+    signed="$(codesign -dv "$app" 2>&1)" || die "could not read the bundle signature"
+    printf '%s\n' "$signed" | grep -qx "Identifier=$APP_ID" || die "bundle is not signed with identifier $APP_ID"
     smoke "$app/Contents/MacOS/lf-desktop" "$version"
     echo "Verified macOS bundle (ad-hoc signed; minimum macOS $(macos_minos "$app"))"
 }
@@ -566,7 +595,7 @@ case "${1:-}" in
         exit 1
         ;;
     ""|-*)
-        echo "Usage: $0 <LocalFlow-Preview-<ver>-<os>-<arch>.tar.gz|.zip>" >&2
+        echo "Usage: $0 <LocalFlow-<ver>-macos-<arch>.tar.gz|LocalFlow-Preview-<ver>-<os>-<arch>.tar.gz|.zip>" >&2
         exit 2
         ;;
 esac
@@ -574,9 +603,10 @@ esac
 archive="$1"
 [[ -f "$archive" ]] || die "no such archive: $archive"
 base="${archive##*/}"
-[[ "$base" =~ ^LocalFlow-Preview-([0-9]+\.[0-9]+\.[0-9]+)-(linux-x86_64|macos-arm64|macos-x86_64)\.tar\.gz$ \
+[[ "$base" =~ ^LocalFlow-([0-9]+\.[0-9]+\.[0-9]+)-(macos-arm64|macos-x86_64)\.tar\.gz$ \
+    || "$base" =~ ^LocalFlow-Preview-([0-9]+\.[0-9]+\.[0-9]+)-(linux-x86_64)\.tar\.gz$ \
     || "$base" =~ ^LocalFlow-Preview-([0-9]+\.[0-9]+\.[0-9]+)-(windows-x86_64)\.zip$ ]] \
-    || die "not a LocalFlow Preview archive name: $base"
+    || die "not a LocalFlow lf-desktop archive name: $base"
 version="${BASH_REMATCH[1]}"
 platform="${BASH_REMATCH[2]}"
 case "$(uname -s)-$(uname -m)" in
@@ -599,7 +629,9 @@ mkdir "$work/x"
 if [[ "$platform" == windows-* ]]; then
     "$(zip_tool)" -xf "$archive" -C "$work/x"
 else
-    tar -xzf "$archive" -C "$work/x" --no-same-owner
+    # -p: keep the archive's modes (the helper must be exactly 755) whatever
+    # the caller's umask.
+    tar -xzpf "$archive" -C "$work/x" --no-same-owner
 fi
 check_extracted "$work/x"
 [[ "$(ls -A "$work/x")" == "$root" ]] || die "archive does not unpack to exactly $root"

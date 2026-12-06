@@ -158,6 +158,42 @@ pub fn claim(dir: &Path, request: Option<Request>) -> std::io::Result<Claim> {
     claim_with(dir, request, || {})
 }
 
+/// `--handoff`: give `request` to the window that owns `dir`, never becoming
+/// the owner. `Ok(true)` when a live window has it; `Ok(false)` when none is
+/// open — then no request is left behind, the lock is not held, and with no
+/// lock file nothing at all is created.
+///
+/// If the owner exits between the check and the write, the request just
+/// written is taken back (the same atomic claim the next owner would use),
+/// so a launcher that then opens the app doesn't route it twice.
+pub fn handoff_only(dir: &Path, request: &Request) -> std::io::Result<bool> {
+    check_instance_dir(dir)?;
+    let path = dir.join(LOCK_NAME);
+    if !path.exists() {
+        // An owner always holds its lock file; no file, no window.
+        return Ok(false);
+    }
+    if acquire_at(&path)?.is_some() {
+        // Nobody holds it: released again at the end of this statement.
+        return Ok(false);
+    }
+    let requests = RequestFile::new(dir);
+    if !requests.write_request_noting(
+        request.route.id(),
+        request.unknown_page.as_deref(),
+        &system_now,
+    ) {
+        return Err(std::io::Error::other(
+            "couldn't hand the page to the running LocalFlow window",
+        ));
+    }
+    if let Some(_lock) = acquire_at(&path)? {
+        let _ = consume(&requests);
+        return Ok(false);
+    }
+    Ok(true)
+}
+
 /// The instance directory must really be this root's: not a symlink (or a
 /// symlinked lock/request file) that would claim another root's lock or
 /// steer its window, and not resolving outside its parent directory.
@@ -263,6 +299,57 @@ mod tests {
             claim(dir.path(), Some(Route::Page(Page::Home).into())).unwrap(),
             Claim::Owner(_)
         ));
+    }
+
+    #[test]
+    fn handoff_only_reaches_an_open_window_and_never_becomes_one() {
+        let base = tempfile::tempdir().unwrap();
+        let dir = base.path().join("desktop");
+        let request_file = dir.join(lf_ui::hub_route::REQUEST_NAME);
+        // Nothing there yet: no window, and nothing is created.
+        assert!(!handoff_only(&dir, &Route::Setup.into()).unwrap());
+        assert!(!dir.exists(), "no directory, lock or request file");
+
+        // A lock file from an exited window: still no window; the lock is
+        // released again and no request is left behind.
+        let Claim::Owner(owner) = claim(&dir, None).unwrap() else {
+            panic!("first claim owns");
+        };
+        drop(owner);
+        assert!(!handoff_only(&dir, &Route::Page(Page::Models).into()).unwrap());
+        assert!(!request_file.exists(), "no request without a window");
+        let Claim::Owner(owner) = claim(&dir, None).unwrap() else {
+            panic!("the hand-off released the lock");
+        };
+        assert_eq!(owner.take_request(), None);
+
+        // An open window gets the request.
+        let unknown = Request {
+            route: Route::Page(Page::Home),
+            unknown_page: Some("NoSuchPage".into()),
+        };
+        assert!(handoff_only(&dir, &Route::Page(Page::Settings).into()).unwrap());
+        assert_eq!(
+            owner.take_request(),
+            Some(Route::Page(Page::Settings).into())
+        );
+        assert!(handoff_only(&dir, &unknown).unwrap());
+        assert_eq!(owner.take_request(), Some(unknown));
+        drop(owner);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn handoff_only_refuses_a_symlinked_instance_dir() {
+        let base = tempfile::tempdir().unwrap();
+        let real = base.path().join("real");
+        let Claim::Owner(owner) = claim(&real, None).unwrap() else {
+            panic!()
+        };
+        let evil = base.path().join("evil");
+        std::os::unix::fs::symlink(&real, &evil).unwrap();
+        assert!(handoff_only(&evil, &Route::Setup.into()).is_err());
+        assert_eq!(owner.take_request(), None);
     }
 
     #[test]

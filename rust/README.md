@@ -10,17 +10,18 @@ The Python `localflow-mcp` entry point, `lf mcp`, and installers are unchanged.
 To compare both servers on isolated fixtures after building the binary, run
 `python -m pytest -q tests/test_rust_mcp.py` from the repository root.
 
-# Speech helper (Rust macOS Hub)
+# Speech helper (Rust macOS apps)
 
-The Rust macOS Hub defaults to a same-executable speech child:
-`lf-hub --speech-helper`. This hidden mode runs before AppKit, runtime locks,
-hotkeys or server startup. Dictation, HTTP transcription and meetings share the
-managed proxy; the Setup dictation trial uses its own short-lived proxy. Rust is
-the default macOS runtime since v0.2.0; the Python runtime is unchanged and
-remains the default on Linux and Windows. Other Rust binaries and
-Linux/Windows retain their in-process engines.
+Both Rust macOS apps default to a same-executable speech child: the default
+app runs `lf-desktop --speech-helper`, and the legacy AppKit Hub
+(`LOCALFLOW_UI=legacy`) runs `lf-hub --speech-helper`. This hidden mode runs
+before any UI, runtime locks, hotkeys or server startup. Dictation, HTTP
+transcription and meetings share the managed proxy; the Setup dictation trial
+uses its own short-lived proxy. Rust is the default macOS runtime since v0.2.0;
+the Python runtime is unchanged and remains the default on Linux and Windows.
+Other Rust binaries and Linux/Windows retain their in-process engines.
 
-Set `LOCALFLOW_SPEECH_IN_PROCESS=1` when launching the Rust Hub to restore the
+Set `LOCALFLOW_SPEECH_IN_PROCESS=1` when launching the Rust app to restore the
 in-process fallback. No shared Python config keys were added. The existing
 Rust `runtime.toml` idle timeout and dictation-off eviction apply to the child.
 
@@ -64,47 +65,103 @@ real load/transcription/reload, nonempty stable text, and PID-gone assertions
 after unload and dictation-off. Its transcript is recorded independently rather
 than required to match Parakeet's punctuation and spelling.
 
-# Default macOS app packaging (v0.2.5)
+# Default macOS app packaging (v0.2.6)
 
-Rust is the macOS installer default; Linux and Windows retain Python. From a source checkout on macOS:
+Rust is the macOS installer default; Linux and Windows retain Python. On macOS
+`install.sh` chooses the Rust app with `LOCALFLOW_UI`:
+
+| `LOCALFLOW_UI` | App installed as `~/Applications/LocalFlow.app` |
+| --- | --- |
+| `gpui` (default) | The native GPUI app, `lf-desktop` ([`lf-desktop/README.md`](lf-desktop/README.md)), **prebuilt**: the release's `LocalFlow-<ver>-macos-arm64.tar.gz` or `-x86_64.tar.gz`, checked against the release's `SHA256SUMS` |
+| `legacy` | The AppKit Hub, `lf-hub`, **built from source** on this Mac, as in earlier releases. It is the app for screen-reader users (GPUI has no accessibility tree) |
+
+Any other value exits with status 2 and
+`Invalid LOCALFLOW_UI: <v> (expected gpui or legacy).` before anything is
+installed. `LOCALFLOW_RUNTIME=python` still installs the Python runtime instead
+(below); `LOCALFLOW_UI` applies only to the Rust runtime on macOS. From a
+source checkout on macOS:
 
 ```sh
-./install.sh --no-launch
+./install.sh --no-launch                      # the default app (lf-desktop)
+LOCALFLOW_UI=legacy ./install.sh --no-launch  # lf-hub, built here
 ```
 
-This **builds from source**, not a prebuilt download. The installer provisions
+**The default app** needs macOS 13.0 or later (higher if a bundled library
+needs it; `install.sh` checks) and no developer tools: it is
+not compiled on the Mac, because building `lf-desktop` needs full Xcode
+(GPUI compiles Metal shaders with `xcrun metal`, which Command Line Tools
+lack). It is built in CI by `scripts/build_gpui_package.sh` and published with
+the release ([`docs/releasing.md`](../docs/releasing.md)).
+`LOCALFLOW_APP_ARCHIVE=<absolute path to a LocalFlow-<ver>-macos-<arch>.tar.gz>`,
+with the archive's sibling `.sha256`, installs a local build instead; the
+installer reports it as not release-verified. The bundle contains
+`Contents/MacOS/lf-desktop` (also its speech helper), sherpa/ONNX Runtime
+dylibs in `Contents/Frameworks`, and the login-agent helper
+`Contents/Resources/macos_launchagent.sh`; its `Info.plist` has
+`CFBundleExecutable=lf-desktop` and `LocalFlowRuntime=rust`. That app owns
+dictation: it starts the runtime by itself once LocalFlow is set up, keeps
+running in the menu bar when its window closes, and its setup wizard and
+Settings manage start at login.
+
+**The legacy app** (`LOCALFLOW_UI=legacy`) **builds from source**, not a
+prebuilt download. The installer provisions
 stable Rust/Cargo with rustup's minimal profile and opens Apple's Xcode Command
 Line Tools installer, waiting up to 30 minutes for you to complete it. Missing
 CMake is installed through Homebrew; without Homebrew, install CMake first.
 Only the current Mac's
 architecture is built; unset `CARGO_BUILD_TARGET`. Network access is needed for
-Cargo and sherpa's native runtime download. Rust installation does not create a
-Python venv or install Python dependencies. Ollama remains optional. To build
-without installing or changing autostart:
+Cargo and sherpa's native runtime download. To build `lf-hub` without
+installing or changing autostart:
 
 ```sh
 bash scripts/build_rust_app.sh  # dist/LocalFlow.app
 ```
 
+Neither Rust app creates a Python venv or installs Python dependencies.
+Ollama remains optional.
+
 Like Python's `lf setup install-app`, installation uses
-`~/Applications/LocalFlow.app` and `com.cortexrnd.localflow.app`. The Rust bundle
-contains `Contents/MacOS/lf-hub`, sherpa/ONNX Runtime dylibs in
-`Contents/Frameworks`, and the login-agent helper in `Contents/Resources`.
-Build-machine rpaths are removed, dependencies are rewritten to `@rpath`, and
-the executable searches `@executable_path/../Frameworks`. The builder rejects
-unbundled non-system dependencies, signs dylibs and the app ad-hoc, and verifies
-the signature. This is **not** Developer ID signing or notarization. The app is
-a regular application (`LSUIElement=false`, matching Python); the runtime manages
-its menu-bar-only state when the Hub closes. Purpose strings cover microphone,
-Accessibility/paste, and keyboard/input monitoring; Python's current launcher
-plist does not provide those strings. Grant the Rust app its own permissions in
-System Settings → Privacy & Security; ad-hoc rebuilds may require reapproval.
+`~/Applications/LocalFlow.app` and `com.cortexrnd.localflow.app` for either
+Rust app. The `lf-hub` bundle contains `Contents/MacOS/lf-hub`, sherpa/ONNX
+Runtime dylibs in `Contents/Frameworks`, and the same login-agent helper in
+`Contents/Resources`. In both bundles, build-machine rpaths are removed,
+dependencies are rewritten to `@rpath`, and the executable searches
+`@executable_path/../Frameworks`. The builders reject unbundled non-system
+dependencies, sign dylibs and the app ad-hoc, and verify the signature. This
+is **not** Developer ID signing or notarization. Both apps are regular
+applications (`LSUIElement=false`, matching Python). Purpose strings cover
+microphone, Accessibility/paste, and keyboard/input monitoring; Python's
+current launcher plist does not provide those strings. Grant the Rust app its
+own permissions in System Settings → Privacy & Security. Because the
+signature is ad hoc, switching between the apps and upgrading are expected to
+ask for these permissions again (not yet observed on a Mac); if the hotkey or
+paste still fails, remove the old LocalFlow entry there and add it again.
+
+## Upgrade and rollback
+
+Replacing the Rust app keeps the previous `LocalFlow.app` and its login-agent
+plist in `~/.localflow/app-backup/` (with an old `LocalFlow Preview.app`, if
+the installer moved one there). To swap the backup back in:
+
+```sh
+bash ~/.localflow/app/install.sh --rollback
+```
+
+The app it replaces becomes the new backup, so a rollback can be undone the
+same way. Without a backup, reinstall the app you want with
+`LOCALFLOW_UI=legacy` (or the default), or switch runtimes as below.
 
 ## Login-agent migration and removal
 
 Installing Rust installs/loads the shared `com.cortexrnd.localflow` LaunchAgent,
-replacing a Python agent rather than installing a second label. The Rust Hub's
-start-on-login control uses this same bundled helper, never a PATH Python runtime.
+replacing a Python agent rather than installing a second label. For
+`lf-desktop` the agent runs `…/Contents/MacOS/lf-desktop --background`
+(dictation and the menu bar item, no window); for `lf-hub` it runs
+`…/Contents/MacOS/lf-hub`. `scripts/macos_launchagent.sh` treats both
+executables as the Rust app, and `restart-rust` stops both sibling executables
+of the bundle, so switching between them leaves no old process holding
+LocalFlow's locks. Each Rust app's start-on-login control uses this same
+bundled helper, never a PATH Python runtime.
 Each migration unloads the old agent before replacing and loading its plist.
 Reinstalling an already loaded Rust target leaves that service running (and does
 not kill the Hub enabling its own login agent); restart the app to use a new build.
@@ -133,9 +190,11 @@ installer does not kill them.
 ./install.sh --uninstall
 ```
 
-This macOS-only removal works for either runtime, unloads/removes the shared
-agent, and removes LocalFlow/LocalFlow Setup apps. It retains the checkout/venv,
-settings, models, logs and agent backups. Python's existing bundle-removal CLI
+This macOS-only removal works for either runtime and either Rust app: it
+removes the shared agent's plist, stops the running app's processes, removes
+the LocalFlow/LocalFlow Setup apps and `~/.localflow/app-backup/`, then
+unloads the agent. It retains the checkout/venv, settings, models, logs and
+agent backups. Python's existing bundle-removal CLI
 is unchanged; use the command above to remove autostart as well.
 
 Installer CI uses `LOCALFLOW_SKIP_LAUNCHCTL=1` **only for testing** so a headless
@@ -203,9 +262,12 @@ shim cases rather than repeatedly crashing or claiming options were measured.
 
 # LocalFlow Rust workspace
 
-This directory holds the Rust implementation of LocalFlow: the `lf-hub` macOS
-app that the installer ships by default (see the packaging section above), a
-small command-line client, `lf-rs`, and the supporting crates. **On macOS the
+This directory holds the Rust implementation of LocalFlow: the libraries
+behind the macOS apps, the legacy AppKit `lf-hub` macOS app (installed only
+with `LOCALFLOW_UI=legacy`; see the packaging section above), a small
+command-line client, `lf-rs`, and the supporting crates. The default macOS
+app, `lf-desktop`, is the standalone GPUI crate in
+[`lf-desktop/`](lf-desktop/README.md), built on these crates. **On macOS a
 Rust app is the shipped default; the Python package remains the shipped
 default on Linux and Windows**, where this workspace's CLI and libraries build
 but no application installer consumes them.
@@ -224,7 +286,7 @@ but no application installer consumes them.
 | `lf-input` | global hotkeys (`KeyboardHub`, pynput-compatible key names, order-insensitive chords, macOS CGEventTap with the Input Monitoring checks, X11 XInput2 raw events, Windows low-level keyboard hook) and paste/clipboard (`Injector`) |
 | `lf-runtime` | the dictation controller state machine, worker and text pipeline, live config reload, the `dictation_enabled` switch, menu bar model + macOS NSStatusItem, single-instance lock; parity driver `lf-runtime/examples/runtime_parity.rs` |
 | `lf-server` | optional axum HTTP server, embedded web UI, auth, config/provider/key APIs and runtime backend interface (see `lf-server/README.md`) |
-| `lf-ui` | native Hub pages, settings/setup flows and shared UI primitives; builds the `lf-hub` binary (AppKit on macOS) that the macOS installer ships |
+| `lf-ui` | native Hub pages, settings/setup flows, the embedded runtime and login-agent control shared with `lf-desktop`, and shared UI primitives; builds the `lf-hub` binary (AppKit on macOS) that the macOS installer ships with `LOCALFLOW_UI=legacy` |
 
 ### Dictation runtime (`lf-input`, `lf-runtime`)
 
@@ -236,9 +298,11 @@ Audio and speech-to-text come in through the `AudioSource` and
 feature supplies real lf-audio capture and SttSlot adapters, a worker factory
 and `run_options` ([integration and HTTP stacking](lf-stt/README.md#dictation-runtime-optional));
 `lf_runtime::run::run` wires everything, and
-`lf-hub` runs it on macOS. The `lf-desktop` preview can run it on Linux,
-Windows and macOS: in a `--features runtime` build started with `--engine`,
-once **Start here** is pressed on Home.
+the default macOS app (`lf-desktop` in `LocalFlow.app`) runs it by itself
+once LocalFlow is set up, and `lf-hub` (`LOCALFLOW_UI=legacy`) runs it too. Other
+`lf-desktop` builds (the Linux and Windows preview, `cargo run`) can run it
+on Linux, Windows and macOS: in a `--features runtime` build started with
+`--engine`, once **Start here** is pressed on Home.
 
 Everything is event-driven. The controller blocks on its channel and only
 sets a deadline for the double-tap window and the max-duration timer. The
@@ -276,11 +340,13 @@ libclang are also needed on macOS/Windows (included on GitHub runners). The Secr
 client vendors libdbus, the clipboard uses pure-Rust X11, and HTTPS uses
 rustls.
 
-The native GPUI desktop app preview lives in `lf-desktop/`. It's a standalone crate
-outside this workspace, so the commands above don't build it. Build it with
+The native GPUI desktop app lives in `lf-desktop/`: the default macOS app,
+and an opt-in preview on Linux and Windows. It's a standalone crate outside
+this workspace, so the commands above don't build it. Build it with
 `cargo build --manifest-path rust/lf-desktop/Cargo.toml`, or run
-`scripts/run_gpui.sh --sandbox`. See `lf-desktop/README.md` and
-`docs/gpui-migration.md`. It doesn't replace `lf-hub` or any launcher.
+`scripts/run_gpui.sh --sandbox`; on macOS that needs full Xcode, not only
+Command Line Tools. See `lf-desktop/README.md` and `docs/gpui-migration.md`.
+`lf-hub` stays available on macOS with `LOCALFLOW_UI=legacy`.
 
 ## `lf-rs` commands
 
@@ -332,9 +398,11 @@ lf-rs setup install-app
   live elsewhere). Without an install they exit 1 and change nothing. They
   also exit 1 and change nothing, even with a Python install, when
   `~/Applications/LocalFlow.app` is the native app (`Info.plist` has
-  `LocalFlowRuntime` = `rust` or `CFBundleExecutable` = `lf-hub`, or, with no
-  `CFBundleExecutable`, `Contents/MacOS/lf-hub` exists) or, for the macOS
-  `agent install`, the login agent starts `…/Contents/MacOS/lf-hub`: they
+  `LocalFlowRuntime` = `rust` or `CFBundleExecutable` = `lf-hub` or
+  `lf-desktop`, or, with no `CFBundleExecutable`, `Contents/MacOS/lf-hub` or
+  `Contents/MacOS/lf-desktop` exists) or, for the macOS `agent install`, the
+  login agent starts `…/Contents/MacOS/lf-hub` or
+  `…/Contents/MacOS/lf-desktop`: they
   never touch a native
   install's app bundle or login job (switch back on purpose with
   `LOCALFLOW_RUNTIME=python ./install.sh`). Bare `setup`
@@ -350,12 +418,18 @@ lf-rs setup install-app
   there is none). `hub` follows `localflow/desktop_launch.py`
   (`lf/src/desktop_launch.rs`): on Linux, macOS and Windows (the unzipped
   `%LOCALAPPDATA%\Programs\LocalFlow Preview` folder) it opens an installed
-  LocalFlow Preview by default once LocalFlow is set up (the Python
+  `lf-desktop` by default once LocalFlow is set up (the Python
   `main_app.is_configured` marker in the active config file, without its
   legacy flat fallback), or with `--gpui`/`LOCALFLOW_UI=gpui`,
   under the same discovery, probe and notice rules; it quietly opens the
-  legacy window when the preview isn't installed, on first run and for the
-  Setup page; `--legacy`, `LOCALFLOW_RUNTIME=python` or `LOCALFLOW_UI=legacy` always
+  legacy window when nothing is installed, on first run and for the
+  Setup page. On macOS it looks first at the default app,
+  `~/Applications/LocalFlow.app` (only when its `CFBundleExecutable` is
+  `lf-desktop`), then at an old `LocalFlow Preview.app`; when it finds the
+  owned default app (`com.cortexrnd.localflow.app`, `LocalFlowRuntime=rust`,
+  no `LOCALFLOW_DESKTOP_BIN`), first run and the Setup page open that app's
+  wizard too, and the request goes to the running app (`lf-desktop --handoff`)
+  or, when none is running, through `open -a`. `--legacy`, `LOCALFLOW_RUNTIME=python` or `LOCALFLOW_UI=legacy` always
   opens the legacy window (v0.2.3 and later; v0.2.2 and earlier CLIs
   don't have this selector). The legacy window is
   `python -m localflow.hub_window --page PAGE` from the Python install
@@ -479,7 +553,8 @@ meeting formatting/writer bytes and Python/Rust prompt-queue round trips.
 
 ## Meetings / Ask / Settings agent
 
-Both `lf-rs serve` and the embedded macOS `lf-hub` server wire these routes
+Both `lf-rs serve` and the server embedded in the macOS apps (`lf-desktop`
+and `lf-hub` share `lf_ui::embedded`) wire these routes
 through `lf-meetings-backend`. The headless CLI supports explicit meeting
 start/stop with microphone capture and configured system audio, but does not
 run the desktop meeting watcher or manage platform autostart. For HTTP-upload
@@ -525,7 +600,8 @@ below.
   size- and SHA-256-verified files from the Hugging Face hub cache that the Python
   `lf speakers download` writes.
 * **Routes versus capture.** The speaker routes live in `lf-meetings-backend`, so
-  `lf-rs serve` and the server embedded in `lf-hub` serve them in every build, all with
+  `lf-rs serve` and the server embedded in the macOS apps (`lf-desktop`, `lf-hub`)
+  serve them in every build, all with
   the API token: `GET /api/diarization/status`, `GET /api/meetings/{meeting_id}/speakers`,
   `PUT /api/meetings/{meeting_id}/speakers/{speaker_id}`,
   `POST /api/meetings/{meeting_id}/speakers/merge`, `GET|POST|DELETE /api/speakers`,
@@ -533,13 +609,15 @@ below.
   `POST /api/diarization/download` is not routed. Only a `diarize` build of `lf-rs serve`
   with `speaker_diarization = true` and `diarization_backend = "sherpa-onnx"` labels
   meetings: it writes **Speaker N** labels at stop and honours `diarize_mic` and
-  `max_speakers`. The shipped `lf-hub` is built without it. There, and in a plain
+  `max_speakers`. The shipped macOS apps (`lf-desktop`, `lf-hub`) are built
+  without it. There, and in a plain
   `lf-rs serve`, `speaker_diarization = true` leaves meetings Me/Others, start and status
   report `diarization: "unavailable"`, no speaker file is written and nothing is
   recognised. The routes still work on speaker data already on disk (from Python or a
   `diarize` build), including enrolling from a meeting's stored voiceprint; enrolling
-  from audio returns 503 `voice model unavailable`. (The `lf-desktop` preview is a front
-  end; its meetings get labels only if the local server it talks to adds them.)
+  from audio returns 503 `voice model unavailable`. (Elsewhere the `lf-desktop`
+  preview is a front end; its meetings get labels only if the local server it
+  talks to adds them.)
 * **CLI.** `lf-rs meeting speakers | rename-speaker | merge-speakers` and
   `lf-rs speakers status | list | enroll | rename | forget | export` match Python and are
   hidden from `--help`; there is no `speakers download`. `speakers status` is offline,
@@ -589,7 +667,8 @@ offline transducer API and downloaded prebuilt libraries, not a local
 sherpa build. HF downloads use the standard shared blobs/snapshots cache and
 the same `HF_HUB_CACHE`/`HUGGINGFACE_HUB_CACHE`/`HF_HOME`/`XDG_CACHE_HOME`
 precedence as Python. The factory maps Python provider IDs to the native
-counterparts without changing model size. `lf-hub` uses them on macOS, and
+counterparts without changing model size. The macOS apps (`lf-desktop`,
+`lf-hub`) use them, and
 `lf-rs serve` uses them in-process on every platform for HTTP uploads
 (`POST /transcribe`) and for meeting transcription, loading the configured
 model on first use. They are not wired into the Python app, and `lf-rs serve`
@@ -639,10 +718,11 @@ Transcripts/timing need not be bit-identical across models/backends. See the
 
 ## Known gaps
 
-Outside the shipped macOS `lf-hub` app this is not a full application port:
+Outside the shipped macOS apps (`lf-desktop` by default, `lf-hub` with
+`LOCALFLOW_UI=legacy`) this is not a full application port:
 
-* `lf-hub` ships on macOS only; on Linux and Windows the only native Hub, setup
-  and settings window is the opt-in `lf-desktop` preview
+* the Rust apps ship on macOS only; on Linux and Windows the only native Hub,
+  setup and settings window is the opt-in `lf-desktop` preview
   ([`lf-desktop/README.md`](lf-desktop/README.md)). `serve` hosts the web UI,
   core APIs, HTTP-upload transcription (`POST /transcribe`, via ffmpeg and the native engines;
   [integration](lf-stt/README.md#http-backend-optional)) and the meetings,
@@ -655,8 +735,9 @@ Outside the shipped macOS `lf-hub` app this is not a full application port:
 * global hotkeys work on macOS, X11 (XInput 2.1 or newer) and Windows; on
   Wayland, in a session with no display and on other platforms
   `lf_input::listener::run_forever` returns `Unsupported`. `lf-hub` draws the
-  macOS menu bar item and the `lf-desktop` preview draws its own menu bar or
-  tray item on macOS, Linux and Windows; `lf-rs` draws none. Paste works
+  macOS menu bar item, and `lf-desktop` draws its own menu bar or tray item
+  on macOS, Linux and Windows (the default macOS app keeps it while its
+  window is closed); `lf-rs` draws none. Paste works
   everywhere (CGEvent Cmd+V or `osascript` on macOS, `wtype`/`xdotool` on Linux, `SendInput` on Windows; Linux
   `pynput` paste is not ported). Keys are mapped by US-layout keycode, plus
   the character Shift types (as pynput reports it), so `<ctrl>++` works;
@@ -672,7 +753,7 @@ Outside the shipped macOS `lf-hub` app this is not a full application port:
   exposes no clip command, and there is no retry-from-audio
   (`lf history retry` needs speech-to-text); no other audio codecs;
 * speaker labels: capture-time labels need an opt-in `lf-rs serve` build
-  (`--features diarize`) and `lf-hub` never labels; model download is
+  (`--features diarize`) and the macOS apps never label; model download is
   Python-only ([Speaker labels](#speaker-labels));
 * `lf-rs` implements only the commands listed above (no `dictate`,
   `watch`, `notes`, `open`, `models`, bare `setup`,

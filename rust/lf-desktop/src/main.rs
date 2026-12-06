@@ -6,11 +6,14 @@ use std::process::ExitCode;
 
 use lf_desktop::app::{self, Launch};
 use lf_desktop::args::{self, USAGE};
-use lf_desktop::controllers::capabilities::Capabilities;
+use lf_desktop::controllers::capabilities::{self, Capabilities};
 use lf_desktop::controllers::instance::{Request, Route};
 use lf_desktop::data::{default_sandbox_dir, DataRoot, Services};
 use lf_desktop::launch::{self, Launched};
 use lf_desktop::page::Page;
+
+/// `--handoff` found no open window (see USAGE's EXIT STATUS).
+const HANDOFF_NOT_OPEN: u8 = 3;
 
 fn main() -> ExitCode {
     lf_desktop::console::attach_parent();
@@ -92,6 +95,32 @@ fn main() -> ExitCode {
             fixture,
             (!args.sandbox_exercise).then(|| request.clone()),
         )
+    } else if args.handoff {
+        // Only an open window may take it; nothing starts here.
+        let handed = DataRoot::real()
+            .map_err(|err| format!("couldn't resolve LocalFlow's data locations: {err:#}"))
+            .and_then(|root| launch::handoff(&root, &request));
+        match handed {
+            Ok(true) => Ok(Launched::HandedOff),
+            Ok(false) => {
+                eprintln!("lf-desktop: LocalFlow isn't open; nothing was started.");
+                return ExitCode::from(HANDOFF_NOT_OPEN);
+            }
+            Err(err) => Err(err),
+        }
+    } else if args.background {
+        let started = DataRoot::real()
+            .map_err(|err| format!("couldn't resolve LocalFlow's data locations: {err:#}"))
+            .and_then(launch::background);
+        match started {
+            Ok(Some(launched)) => Ok(launched),
+            Ok(None) => {
+                // Success, so a login agent doesn't start it again.
+                eprintln!("lf-desktop: LocalFlow is already running.");
+                return ExitCode::SUCCESS;
+            }
+            Err(err) => Err(err),
+        }
     } else {
         match DataRoot::real() {
             Ok(root) => launch::real(root, request.clone()),
@@ -137,7 +166,10 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let caps = Capabilities::new(root.is_sandbox(), args.engine);
+    // The default macOS app owns dictation (never the sandbox; the flag is
+    // re-checked against the opened root by `Services::open_with`).
+    let owner = !root.is_sandbox() && capabilities::this_process_owns_dictation();
+    let caps = Capabilities::new(root.is_sandbox(), args.engine).with_owner(owner);
     let services = match Services::open_with(root, caps) {
         Ok(services) => services,
         Err(err) => {
@@ -176,10 +208,17 @@ fn main() -> ExitCode {
         eprintln!("lf-desktop: {n}");
     }
     let configured = lf_desktop::controllers::setup::configured(&services.root);
+    let setup = fixture.is_none() && opens_setup(&request, configured);
+    let autostart = capabilities::autostart(services.caps.owner, configured, setup);
+    let autostart_after_setup =
+        capabilities::autostart_after_setup(services.caps.owner, configured, setup);
     let status = app::run(Launch {
         services,
         page: start_page,
-        setup: fixture.is_none() && opens_setup(&request, configured),
+        setup,
+        background: args.background,
+        autostart,
+        autostart_after_setup,
         notice,
         instance,
         fixture,

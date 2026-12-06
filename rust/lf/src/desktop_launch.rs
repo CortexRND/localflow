@@ -3,8 +3,11 @@
 //! (legacy; any other value is ignored), then `LOCALFLOW_UI`, then
 //! [`DEFAULT_UI`] (GPUI). A GPUI selection opens only an absolute
 //! `LOCALFLOW_DESKTOP_BIN` or the package `scripts/install_gpui_preview.sh`
-//! owns (Linux, macOS) or the `LocalFlow Preview` folder unzipped into
-//! `%LOCALAPPDATA%\Programs\` (Windows), after a bounded `--help` probe, and only once LocalFlow is set up
+//! owns (Linux), the `LocalFlow Preview` folder unzipped into
+//! `%LOCALAPPDATA%\Programs\` (Windows), or on macOS the default app
+//! `install.sh` installs at `~/Applications/LocalFlow.app` (a candidate only
+//! when its `CFBundleExecutable` is `lf-desktop`), else a legacy
+//! `~/Applications/LocalFlow Preview.app`, after a bounded `--help` probe, and only once LocalFlow is set up
 //! (the active config has `lf_core::config::configuration_marker`), so the
 //! preview never opens its own first-run wizard from `hub`; anything wrong
 //! prints one notice and
@@ -14,6 +17,11 @@
 //! (no legacy flat fallback) opens
 //! the legacy window quietly, as Python does: the default covers configured
 //! Hub windows only, so first run stays on the legacy wizard.
+//! The macOS default app owns dictation, so when it is the selected candidate
+//! ([`Launcher::native_owner`], never with an override) the Setup page and
+//! first run open it too, the set-up re-check is skipped, and the request goes
+//! to a running app first (`--handoff`, exit 3 when none is open), then
+//! through LaunchServices (`open -a <bundle> --args ...`).
 //! Notices are byte-identical to Python's. `lf-hub` keeps its own
 //! copy of the probe in `lf_ui::desktop_launch` (different messages, no
 //! fallback), so the shared constants are checked against it in the tests.
@@ -40,8 +48,22 @@ pub const LINUX_ROOT: [&str; 3] = [".local", "share", "localflow-preview"];
 pub const LINUX_MANIFEST_NAME: &str = "localflow-preview";
 /// Under `%LOCALAPPDATA%`.
 pub const WINDOWS_ROOT: [&str; 2] = ["Programs", "LocalFlow Preview"];
-pub const MAC_APP: [&str; 2] = ["Applications", "LocalFlow Preview.app"];
-pub const MAC_BUNDLE_ID: &str = "com.cortexrnd.localflow.desktop-preview";
+/// The default macOS app `install.sh` installs; the Python runtime's and the
+/// legacy `lf-hub` bundles share the path, so only an `lf-desktop` executable
+/// makes it a candidate.
+pub const MAC_APP: [&str; 2] = ["Applications", "LocalFlow.app"];
+pub const MAC_BUNDLE_ID: &str = "com.cortexrnd.localflow.app";
+pub const MAC_EXECUTABLE: &str = "lf-desktop";
+/// `= "rust"` in the bundle `install.sh` installs.
+pub const MAC_RUNTIME_KEY: &str = "LocalFlowRuntime";
+/// A LocalFlow Preview bundle left by an earlier `scripts/install_gpui_preview.sh`.
+pub const MAC_PREVIEW_APP: [&str; 2] = ["Applications", "LocalFlow Preview.app"];
+pub const MAC_PREVIEW_BUNDLE_ID: &str = "com.cortexrnd.localflow.desktop-preview";
+/// The default app's hand-off: only reach an open window, exit
+/// [`HANDOFF_NOT_RUNNING`] when none is open.
+pub const HANDOFF_FLAG: &str = "--handoff";
+pub const HANDOFF_NOT_RUNNING: i32 = 3;
+pub const MAC_OPEN: &str = "/usr/bin/open";
 pub const LAUNCH_STATUS_MARKER: &str = "EXIT STATUS (launch-status: 1):";
 
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -72,8 +94,21 @@ pub const SANDBOX_REFUSAL: &str = "LOCALFLOW_SANDBOX is set, and `lf` opens Loca
      (Linux: localflow-preview --sandbox; macOS: open -a \"LocalFlow Preview\" --args \
      --sandbox), or use --legacy.";
 
+// The macOS default app (`~/Applications/LocalFlow.app`) says "LocalFlow".
+pub const NOTICE_NOT_INSTALLED_MACOS: &str =
+    "lf: LocalFlow isn't installed (see install.sh); opening the legacy window.";
+pub const NOTICE_MAIN_NOT_OWNED: &str = "lf: ~/Applications/LocalFlow.app runs lf-desktop \
+     but isn't the LocalFlow app install.sh installs; opening the legacy window.";
+pub const NOTICE_MAIN_PROBE: &str = "lf: that lf-desktop is too old (update LocalFlow) \
+     or isn't LocalFlow; opening the legacy window.";
+pub const NOTICE_MAIN_SPAWN: &str = "lf: couldn't start LocalFlow; opening the legacy window.";
+
 pub fn notice_early_exit(code: i32) -> String {
     format!("lf: LocalFlow Preview exited during startup (code {code}); opening the legacy window.")
+}
+
+pub fn notice_main_early_exit(code: i32) -> String {
+    format!("lf: LocalFlow exited during startup (code {code}); opening the legacy window.")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,12 +140,13 @@ pub fn platform_key() -> Option<Platform> {
     }
 }
 
-/// Python `not_installed_notice()`: Windows has no installer script, only the folder.
+/// Python `not_installed_notice()`: Windows has no installer script, only the
+/// folder; macOS has `install.sh`.
 pub fn not_installed_notice(key: Platform) -> &'static str {
-    if key == Platform::Windows {
-        NOTICE_NOT_INSTALLED_WINDOWS
-    } else {
-        NOTICE_NOT_INSTALLED
+    match key {
+        Platform::Windows => NOTICE_NOT_INSTALLED_WINDOWS,
+        Platform::Macos => NOTICE_NOT_INSTALLED_MACOS,
+        Platform::Linux => NOTICE_NOT_INSTALLED,
     }
 }
 
@@ -134,6 +170,8 @@ pub struct Launcher<'a> {
     pub startup_wait: Duration,
     /// [`is_configured`] in production; read only for an implicit default.
     pub configured: &'a dyn Fn() -> bool,
+    /// [`MAC_OPEN`] in production: LaunchServices for the macOS default app.
+    pub mac_open: PathBuf,
 }
 
 fn process_env(name: &str) -> Option<OsString> {
@@ -172,6 +210,7 @@ impl Launcher<'static> {
             probe_timeout: PROBE_TIMEOUT,
             startup_wait: STARTUP_WAIT,
             configured: &is_configured,
+            mac_open: PathBuf::from(MAC_OPEN),
         }
     }
 }
@@ -201,7 +240,7 @@ impl Launcher<'_> {
     fn package_root(&self, key: Platform, home: &Path) -> PathBuf {
         match key {
             Platform::Linux => LINUX_ROOT.iter().fold(home.to_path_buf(), |p, s| p.join(s)),
-            Platform::Macos => MAC_APP.iter().fold(home.to_path_buf(), |p, s| p.join(s)),
+            Platform::Macos => mac_root(home).0,
             Platform::Windows => WINDOWS_ROOT
                 .iter()
                 .fold(self.local_appdata(home), |p, s| p.join(s)),
@@ -236,10 +275,32 @@ impl Launcher<'_> {
             && crate::pyfmt::py_strip(&self.var(UI_ENV)).is_empty()
     }
 
+    /// Python `native_owner`: the selected candidate is the macOS default app
+    /// `install.sh` installs, which owns dictation (so the Setup page and first
+    /// run may open it). Never with `LOCALFLOW_DESKTOP_BIN`, never off macOS.
+    pub fn native_owner(&self) -> bool {
+        if self.platform != Some(Platform::Macos)
+            || (self.env)(BIN_ENV).is_some_and(|value| !value.is_empty())
+        {
+            return false;
+        }
+        self.home
+            .as_deref()
+            .filter(|home| home.is_absolute())
+            .is_some_and(|home| {
+                // The same checks the launch uses (a real directory, our
+                // bundle, an executable lf-desktop): a broken bundle is never
+                // treated as the owner.
+                let main = MAC_APP.iter().fold(home.to_path_buf(), |p, s| p.join(s));
+                main_candidate(&main) && owned_install(Platform::Macos, &main, true).is_ok()
+            })
+    }
+
     /// Python `candidate_absent`, for the implicit default only: an
     /// unsupported platform, or no override and nothing at the package root
     /// (or no absolute home). Anything at the root, owned or not, is a
-    /// candidate that [`Self::find_desktop`] then checks and reports.
+    /// candidate that [`Self::find_desktop`] then checks and reports; on macOS
+    /// the default app's path counts only with an `lf-desktop` bundle in it.
     pub fn candidate_absent(&self) -> bool {
         let Some(key) = self.platform else {
             return true;
@@ -272,7 +333,11 @@ impl Launcher<'_> {
             };
         }
         match self.home.as_deref().filter(|home| home.is_absolute()) {
-            Some(home) => owned_install(key, &self.package_root(key, home)),
+            Some(home) if key == Platform::Macos => {
+                let (root, main) = mac_root(home);
+                owned_install(key, &root, main)
+            }
+            Some(home) => owned_install(key, &self.package_root(key, home), false),
             None => Err(not_installed_notice(key)),
         }
     }
@@ -295,9 +360,14 @@ impl Launcher<'_> {
         }
         // The conditional default covers configured Hub windows only: the
         // Setup page and first run stay on the legacy wizard, and nothing
-        // installed stays legacy. Cheapest first, as in Python.
+        // installed stays legacy, unless the macOS default app (which owns
+        // dictation) is the candidate. Cheapest first, as in Python.
         let implicit = self.implicit_choice(flag);
-        if implicit && (setup_page(page) || self.candidate_absent() || !(self.configured)()) {
+        let owner = self.native_owner();
+        if implicit
+            && !owner
+            && (setup_page(page) || self.candidate_absent() || !(self.configured)())
+        {
             return legacy(io);
         }
         if self.sandbox_requested() {
@@ -306,13 +376,19 @@ impl Launcher<'_> {
         let found = self.find_desktop().and_then(|exe| {
             if probe(&exe, self.probe_timeout) {
                 Ok(exe)
+            } else if owner {
+                Err(NOTICE_MAIN_PROBE)
             } else {
                 Err(NOTICE_PROBE)
             }
         });
         // The preview must never open its own first-run wizard from a Hub route.
         // The implicit default keeps this re-check quiet, as its early one is.
+        // The macOS default app owns dictation and runs its own wizard.
         let found = found.and_then(|exe| {
+            if owner {
+                return Ok(exe);
+            }
             let set_up = if implicit {
                 crate::quiet_config_log(|| (self.set_up)())
             } else {
@@ -321,10 +397,18 @@ impl Launcher<'_> {
             set_up.then_some(exe).ok_or(NOTICE_NOT_SET_UP)
         });
         let notice = match found {
-            Ok(exe) => match spawn(&desktop_argv(&exe, page), self.startup_wait) {
-                Ok(()) => return Ok(()),
-                Err(notice) => notice,
-            },
+            Ok(exe) => {
+                let argv = desktop_argv(&exe, page);
+                let started = if owner {
+                    open_main(&argv, &self.mac_open, self.probe_timeout, self.startup_wait)
+                } else {
+                    spawn(&argv, self.startup_wait)
+                };
+                match started {
+                    Ok(()) => return Ok(()),
+                    Err(notice) => notice,
+                }
+            }
             Err(notice) => notice.to_string(),
         };
         outln!(io.err, "{notice}")?;
@@ -386,27 +470,75 @@ fn plist_dict(raw: &[u8]) -> Option<plist::Dictionary> {
         if !(text.starts_with(b"<?xml") || text.starts_with(b"<plist")) {
             return None;
         }
-        plist::Value::from_reader_xml(io::Cursor::new(raw)).ok()?
+        plist::Value::from_reader_xml(io::Cursor::new(text)).ok()?
     };
     value.into_dictionary()
 }
 
-fn mac_owned(app: &Path) -> bool {
-    small_regular_file(&app.join("Contents").join("Info.plist"))
-        .and_then(|raw| plist_dict(&raw))
-        .is_some_and(|info| {
-            info.get("CFBundleIdentifier").and_then(|v| v.as_string()) == Some(MAC_BUNDLE_ID)
-        })
+/// Python `_mac_info`: a bundle's non-symlink, bounded `Info.plist`.
+fn mac_info(app: &Path) -> Option<plist::Dictionary> {
+    small_regular_file(&app.join("Contents").join("Info.plist")).and_then(|raw| plist_dict(&raw))
 }
 
-/// The preview package's `lf-desktop` under its `root` (see
-/// [`Launcher::package_root`]), only if its metadata says it's ours.
-pub fn owned_install(key: Platform, root: &Path) -> Result<PathBuf, &'static str> {
+fn info_string<'a>(info: &'a plist::Dictionary, key: &str) -> Option<&'a str> {
+    info.get(key).and_then(|v| v.as_string())
+}
+
+/// A LocalFlow Preview bundle: the bundle id only (Python `_mac_owned`).
+fn mac_owned(app: &Path) -> bool {
+    mac_info(app)
+        .is_some_and(|info| info_string(&info, "CFBundleIdentifier") == Some(MAC_PREVIEW_BUNDLE_ID))
+}
+
+/// Python `_main_candidate`: the default app's path holds an `lf-desktop`
+/// bundle (the Python `launcher` and legacy `lf-hub` bundles are not).
+fn main_candidate(app: &Path) -> bool {
+    mac_info(app)
+        .is_some_and(|info| info_string(&info, "CFBundleExecutable") == Some(MAC_EXECUTABLE))
+}
+
+/// Python `_main_owned`: our id, `lf-desktop` and `LocalFlowRuntime=rust`.
+fn main_owned(app: &Path) -> bool {
+    mac_info(app).is_some_and(|info| {
+        info_string(&info, "CFBundleExecutable") == Some(MAC_EXECUTABLE)
+            && info_string(&info, "CFBundleIdentifier") == Some(MAC_BUNDLE_ID)
+            && info_string(&info, MAC_RUNTIME_KEY) == Some("rust")
+    })
+}
+
+/// Python `_mac_root`: (root, main), the default app when it's a candidate,
+/// else the legacy Preview path.
+fn mac_root(home: &Path) -> (PathBuf, bool) {
+    let main = MAC_APP.iter().fold(home.to_path_buf(), |p, s| p.join(s));
+    if main_candidate(&main) {
+        return (main, true);
+    }
+    let preview = MAC_PREVIEW_APP
+        .iter()
+        .fold(home.to_path_buf(), |p, s| p.join(s));
+    (preview, false)
+}
+
+/// The package's `lf-desktop` under its `root` (see
+/// [`Launcher::package_root`]), only if its metadata says it's ours; `main`
+/// is the macOS default app (else a legacy Preview bundle there).
+pub fn owned_install(key: Platform, root: &Path, main: bool) -> Result<PathBuf, &'static str> {
     let join =
         |base: &Path, parts: &[&str]| parts.iter().fold(base.to_path_buf(), |p, s| p.join(s));
+    let mut not_owned = NOTICE_NOT_OWNED;
     let (exe, owned): (PathBuf, fn(&Path) -> bool) = match key {
         Platform::Linux => (join(root, &["bin", "lf-desktop"]), manifest_owned),
-        Platform::Macos => (join(root, &["Contents", "MacOS", "lf-desktop"]), mac_owned),
+        Platform::Macos if main => {
+            not_owned = NOTICE_MAIN_NOT_OWNED;
+            (
+                join(root, &["Contents", "MacOS", MAC_EXECUTABLE]),
+                main_owned,
+            )
+        }
+        Platform::Macos => (
+            join(root, &["Contents", "MacOS", MAC_EXECUTABLE]),
+            mac_owned,
+        ),
         Platform::Windows => (root.join("lf-desktop.exe"), manifest_owned),
     };
     let not_installed = not_installed_notice(key);
@@ -414,7 +546,7 @@ pub fn owned_install(key: Platform, root: &Path) -> Result<PathBuf, &'static str
         return Err(not_installed);
     };
     if !meta.is_dir() || !owned(root) {
-        return Err(NOTICE_NOT_OWNED);
+        return Err(not_owned);
     }
     if !executable_file(&exe, false) {
         return Err(not_installed);
@@ -520,6 +652,100 @@ fn returncode(status: ExitStatus) -> i32 {
 /// Start the window detached and watch it for `wait`; exit 0 within the watch
 /// is a hand-off. The window is never killed; stderr is inherited.
 pub fn spawn(argv: &[OsString], wait: Duration) -> Result<(), String> {
+    spawn_worded(argv, wait, false)
+}
+
+/// Python `handoff`: run `argv + [--handoff]` and return its exit status
+/// (`None`: it didn't run, or hung and was killed). `--handoff` never opens a
+/// window; only this run is ever killed. Its stderr is captured and replayed
+/// only for an exit status other than 0 and [`HANDOFF_NOT_RUNNING`] (on 3 the
+/// app says "nothing was started", untrue once the launcher starts it).
+pub fn handoff(argv: &[OsString], timeout: Duration) -> Option<i32> {
+    handoff_to(argv, timeout, &mut std::io::stderr().lock())
+}
+
+/// [`handoff`], replaying a failed hand-off's stderr to `replay`.
+fn handoff_to(
+    argv: &[OsString],
+    timeout: Duration,
+    replay: &mut dyn std::io::Write,
+) -> Option<i32> {
+    let mut child = Command::new(&argv[0])
+        .args(&argv[1..])
+        .arg(HANDOFF_FLAG)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .ok()?;
+    // Drained on a thread so a chatty child can't fill the pipe and stall.
+    let reader = child.stderr.take().map(|mut stderr| {
+        std::thread::spawn(move || {
+            let mut captured = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut stderr, &mut captured);
+            captured
+        })
+    });
+    match wait_for(&mut child, timeout) {
+        Some(status) => {
+            let code = returncode(status);
+            let captured = reader
+                .and_then(|reader| reader.join().ok())
+                .unwrap_or_default();
+            if code != 0 && code != HANDOFF_NOT_RUNNING && !captured.is_empty() {
+                let _ = replay.write_all(&captured);
+                let _ = replay.flush();
+            }
+            Some(code)
+        }
+        None => {
+            // Killed: the reader thread ends when the pipe closes.
+            let _ = child.kill();
+            let _ = child.wait();
+            None
+        }
+    }
+}
+
+/// Python `open_argv`: LaunchServices start of `app`, as Finder does.
+pub fn open_argv(open: &Path, app: &Path, args: &[OsString]) -> Vec<OsString> {
+    let mut argv = vec![
+        open.as_os_str().to_owned(),
+        OsString::from("-a"),
+        app.as_os_str().to_owned(),
+    ];
+    if !args.is_empty() {
+        argv.push(OsString::from("--args"));
+        argv.extend(args.iter().cloned());
+    }
+    argv
+}
+
+/// Python `open_main`: hand the request to the running macOS default app,
+/// else start it through LaunchServices (so it isn't attributed to this
+/// terminal).
+pub fn open_main(
+    argv: &[OsString],
+    open: &Path,
+    timeout: Duration,
+    wait: Duration,
+) -> Result<(), String> {
+    match handoff(argv, timeout) {
+        Some(0) => Ok(()),
+        None => Err(NOTICE_MAIN_SPAWN.into()),
+        Some(HANDOFF_NOT_RUNNING) => {
+            // `<App>.app/Contents/MacOS/lf-desktop`.
+            let Some(app) = Path::new(&argv[0]).ancestors().nth(3) else {
+                return Err(NOTICE_MAIN_SPAWN.into());
+            };
+            spawn_worded(&open_argv(open, app, &argv[1..]), wait, true)
+        }
+        Some(code) => Err(notice_main_early_exit(code)),
+    }
+}
+
+/// [`spawn`], its notices worded for the macOS default app when `main`.
+fn spawn_worded(argv: &[OsString], wait: Duration, main: bool) -> Result<(), String> {
     let mut command = Command::new(&argv[0]);
     command
         .args(&argv[1..])
@@ -548,11 +774,17 @@ pub fn spawn(argv: &[OsString], wait: Duration) -> Result<(), String> {
         }
     }
     let Ok(mut child) = command.spawn() else {
-        return Err(NOTICE_SPAWN.into());
+        return Err(if main {
+            NOTICE_MAIN_SPAWN
+        } else {
+            NOTICE_SPAWN
+        }
+        .into());
     };
     match wait_for(&mut child, wait) {
         None => Ok(()),
         Some(status) if status.success() => Ok(()),
+        Some(status) if main => Err(notice_main_early_exit(returncode(status))),
         Some(status) => Err(notice_early_exit(returncode(status))),
     }
 }
@@ -564,6 +796,19 @@ mod tests {
 
     use super::*;
     use crate::testing::FakeClipboard;
+
+    #[test]
+    fn plist_reader_accepts_a_utf8_bom_like_python() {
+        let xml = b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\
+            <key>CFBundleExecutable</key><string>lf-desktop</string></dict></plist>";
+        let mut with_bom = b"\xef\xbb\xbf".to_vec();
+        with_bom.extend_from_slice(xml);
+        for raw in [xml.as_slice(), with_bom.as_slice()] {
+            let info = plist_dict(raw).expect("an XML Info.plist, with or without a BOM");
+            assert_eq!(info_string(&info, "CFBundleExecutable"), Some("lf-desktop"));
+        }
+        assert!(plist_dict(b"\xef\xbb\xbfnot a plist").is_none());
+    }
 
     const GOOD_HELP: &str = "lf-desktop — LocalFlow native desktop app (GPUI preview)\n\n\
         OPTIONS:\n    --page <PAGE>      Open a page\n    --setup            Open the setup wizard\n\n\
@@ -580,6 +825,7 @@ mod tests {
             probe_timeout: PROBE_TIMEOUT,
             startup_wait: STARTUP_WAIT,
             configured: &configured_yes,
+            mac_open: PathBuf::from(MAC_OPEN),
         }
     }
 
@@ -749,8 +995,11 @@ mod tests {
         exe
     }
 
+    /// A legacy `LocalFlow Preview.app`.
     fn mac_install(home: &Path, plist: &[u8]) -> PathBuf {
-        let app = MAC_APP.iter().fold(home.to_path_buf(), |p, s| p.join(s));
+        let app = MAC_PREVIEW_APP
+            .iter()
+            .fold(home.to_path_buf(), |p, s| p.join(s));
         let macos = app.join("Contents").join("MacOS");
         std::fs::create_dir_all(&macos).unwrap();
         std::fs::write(app.join("Contents").join("Info.plist"), plist).unwrap();
@@ -804,12 +1053,246 @@ mod tests {
         assert_eq!(find(&none, linux, Some(bare.path())), Err(NOTICE_NOT_OWNED));
     }
 
+    fn main_info(pairs: &[(&str, &str)]) -> Vec<u8> {
+        let mut dict = plist::Dictionary::new();
+        for (key, value) in pairs {
+            dict.insert((*key).into(), (*value).into());
+        }
+        let mut xml = Vec::new();
+        plist::Value::Dictionary(dict)
+            .to_writer_xml(&mut xml)
+            .unwrap();
+        xml
+    }
+
+    const MAIN_INFO: [(&str, &str); 3] = [
+        ("CFBundleIdentifier", MAC_BUNDLE_ID),
+        ("CFBundleExecutable", MAC_EXECUTABLE),
+        (MAC_RUNTIME_KEY, "rust"),
+    ];
+
+    /// `~/Applications/LocalFlow.app` with `plist`, holding `exe` (the path
+    /// of its `lf-desktop` is returned).
+    fn main_install(home: &Path, plist: &[u8], exe: &str) -> PathBuf {
+        let app = MAC_APP.iter().fold(home.to_path_buf(), |p, s| p.join(s));
+        let macos = app.join("Contents").join("MacOS");
+        std::fs::create_dir_all(&macos).unwrap();
+        std::fs::write(app.join("Contents").join("Info.plist"), plist).unwrap();
+        std::fs::write(macos.join(exe), "#!/bin/sh\n").unwrap();
+        make_executable(&macos.join(exe));
+        macos.join(MAC_EXECUTABLE)
+    }
+
+    #[test]
+    fn mac_constants_follow_the_shared_contract() {
+        assert_eq!(MAC_APP, ["Applications", "LocalFlow.app"]);
+        assert_eq!(MAC_BUNDLE_ID, "com.cortexrnd.localflow.app");
+        assert_eq!(MAC_EXECUTABLE, "lf-desktop");
+        assert_eq!(MAC_PREVIEW_APP, ["Applications", "LocalFlow Preview.app"]);
+        assert_eq!(
+            MAC_PREVIEW_BUNDLE_ID,
+            "com.cortexrnd.localflow.desktop-preview"
+        );
+        assert_eq!((HANDOFF_FLAG, HANDOFF_NOT_RUNNING), ("--handoff", 3));
+        assert_eq!(not_installed_notice(Platform::Linux), NOTICE_NOT_INSTALLED);
+        assert_eq!(
+            not_installed_notice(Platform::Macos),
+            NOTICE_NOT_INSTALLED_MACOS
+        );
+        for notice in [
+            NOTICE_NOT_INSTALLED_MACOS,
+            NOTICE_MAIN_NOT_OWNED,
+            NOTICE_MAIN_PROBE,
+            NOTICE_MAIN_SPAWN,
+            &notice_main_early_exit(2),
+        ] {
+            assert!(!notice.contains("Preview"), "{notice}");
+        }
+    }
+
+    #[test]
+    fn owned_main_app_is_found_before_a_legacy_preview() {
+        let none = env_of(&[]);
+        let mac = Some(Platform::Macos);
+        let home = tempfile::tempdir().unwrap();
+        let preview = mac_install(
+            home.path(),
+            &main_info(&[("CFBundleIdentifier", MAC_PREVIEW_BUNDLE_ID)]),
+        );
+        let exe = main_install(home.path(), &main_info(&MAIN_INFO), MAC_EXECUTABLE);
+        let l = launcher(&none, mac, Some(home.path()));
+        assert_eq!(l.find_desktop(), Ok(exe.clone()));
+        assert!(l.native_owner() && !l.candidate_absent());
+        for platform in [Some(Platform::Linux), Some(Platform::Windows), None] {
+            assert!(!launcher(&none, platform, Some(home.path())).native_owner());
+        }
+        let over = env_path(BIN_ENV, &preview);
+        assert!(!launcher(&over, mac, Some(home.path())).native_owner());
+        assert!(!launcher(&none, mac, Some(Path::new("relative"))).native_owner());
+        assert!(!launcher(&none, mac, None).native_owner());
+        // A binary Info.plist is read as well.
+        let mut dict = plist::Dictionary::new();
+        for (key, value) in MAIN_INFO {
+            dict.insert(key.into(), value.into());
+        }
+        let info = exe.parent().unwrap().parent().unwrap().join("Info.plist");
+        plist::Value::Dictionary(dict)
+            .to_file_binary(&info)
+            .unwrap();
+        assert_eq!(l.find_desktop(), Ok(exe.clone()));
+        assert!(l.native_owner());
+        // Without its executable: not installed, and not the owner (an
+        // implicit setup goes quietly to the legacy wizard).
+        std::fs::remove_file(&exe).unwrap();
+        assert_eq!(l.find_desktop(), Err(NOTICE_NOT_INSTALLED_MACOS));
+        assert!(!l.native_owner());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_main_bundle_is_never_the_owner() {
+        let none = env_of(&[]);
+        let real = tempfile::tempdir().unwrap();
+        let exe = main_install(real.path(), &main_info(&MAIN_INFO), MAC_EXECUTABLE);
+        let app = exe.ancestors().nth(3).unwrap().to_path_buf();
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join("Applications")).unwrap();
+        std::os::unix::fs::symlink(&app, home.path().join("Applications/LocalFlow.app")).unwrap();
+        let l = launcher(&none, Some(Platform::Macos), Some(home.path()));
+        assert!(!l.native_owner());
+        assert_eq!(l.find_desktop(), Err(NOTICE_MAIN_NOT_OWNED));
+    }
+
+    #[test]
+    fn main_path_without_lf_desktop_is_no_candidate() {
+        let none = env_of(&[]);
+        let mac = Some(Platform::Macos);
+        let id = ("CFBundleIdentifier", MAC_BUNDLE_ID);
+        let runtime = (MAC_RUNTIME_KEY, "rust");
+        for (plist, exe) in [
+            (
+                main_info(&[id, ("CFBundleExecutable", "launcher"), runtime]),
+                "launcher",
+            ),
+            (
+                main_info(&[id, ("CFBundleExecutable", "lf-hub"), runtime]),
+                "lf-hub",
+            ),
+            (
+                main_info(&[id, ("CFBundleExecutable", "lf-desktop-x")]),
+                "lf-desktop-x",
+            ),
+            (main_info(&[id, runtime]), "lf-desktop"),
+            (
+                b"<plist><dict><key>CFBundleExecutable".to_vec(),
+                "lf-desktop",
+            ),
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            main_install(home.path(), &plist, exe);
+            let l = launcher(&none, mac, Some(home.path()));
+            assert!(l.candidate_absent(), "{exe}");
+            assert!(!l.native_owner());
+            assert_eq!(l.find_desktop(), Err(NOTICE_NOT_INSTALLED_MACOS));
+            // A legacy Preview is still found behind it.
+            let preview = mac_install(
+                home.path(),
+                &main_info(&[("CFBundleIdentifier", MAC_PREVIEW_BUNDLE_ID)]),
+            );
+            assert!(!l.candidate_absent());
+            assert_eq!(l.find_desktop(), Ok(preview));
+            assert!(!l.native_owner());
+        }
+    }
+
+    #[test]
+    fn main_lf_desktop_bundle_that_is_not_ours_is_noticed() {
+        let none = env_of(&[]);
+        let mac = Some(Platform::Macos);
+        let exe = ("CFBundleExecutable", MAC_EXECUTABLE);
+        let runtime = (MAC_RUNTIME_KEY, "rust");
+        for pairs in [
+            vec![("CFBundleIdentifier", MAC_PREVIEW_BUNDLE_ID), exe, runtime],
+            vec![("CFBundleIdentifier", "com.example.other"), exe, runtime],
+            vec![
+                ("CFBundleIdentifier", MAC_BUNDLE_ID),
+                exe,
+                (MAC_RUNTIME_KEY, "python"),
+            ],
+            vec![("CFBundleIdentifier", MAC_BUNDLE_ID), exe],
+            vec![exe, runtime],
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            main_install(home.path(), &main_info(&pairs), MAC_EXECUTABLE);
+            mac_install(
+                home.path(),
+                &main_info(&[("CFBundleIdentifier", MAC_PREVIEW_BUNDLE_ID)]),
+            );
+            let l = launcher(&none, mac, Some(home.path()));
+            assert!(!l.candidate_absent() && !l.native_owner(), "{pairs:?}");
+            assert_eq!(l.find_desktop(), Err(NOTICE_MAIN_NOT_OWNED), "{pairs:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_main_app_is_not_ours() {
+        let none = env_of(&[]);
+        let mac = Some(Platform::Macos);
+        let real = tempfile::tempdir().unwrap();
+        let exe = main_install(real.path(), &main_info(&MAIN_INFO), MAC_EXECUTABLE);
+        let app = exe.ancestors().nth(3).unwrap().to_path_buf();
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join("Applications")).unwrap();
+        std::os::unix::fs::symlink(&app, home.path().join("Applications").join("LocalFlow.app"))
+            .unwrap();
+        let l = launcher(&none, mac, Some(home.path()));
+        assert!(!l.candidate_absent());
+        assert_eq!(l.find_desktop(), Err(NOTICE_MAIN_NOT_OWNED));
+        // A symlinked Info.plist makes no candidate at all.
+        let other = tempfile::tempdir().unwrap();
+        let own = main_install(other.path(), &main_info(&MAIN_INFO), MAC_EXECUTABLE);
+        let info = own.parent().unwrap().parent().unwrap().join("Info.plist");
+        std::fs::remove_file(&info).unwrap();
+        std::os::unix::fs::symlink(app.join("Contents").join("Info.plist"), &info).unwrap();
+        let l = launcher(&none, mac, Some(other.path()));
+        assert!(l.candidate_absent());
+        assert_eq!(l.find_desktop(), Err(NOTICE_NOT_INSTALLED_MACOS));
+    }
+
+    #[test]
+    fn open_argv_uses_launchservices() {
+        let open = Path::new(MAC_OPEN);
+        let app = Path::new("/Users/a b/Applications/LocalFlow.app");
+        assert_eq!(
+            open_argv(open, app, &[]),
+            [
+                "/usr/bin/open",
+                "-a",
+                "/Users/a b/Applications/LocalFlow.app"
+            ]
+            .map(OsString::from)
+        );
+        assert_eq!(
+            open_argv(open, app, &["--page", "Home"].map(OsString::from)),
+            [
+                "/usr/bin/open",
+                "-a",
+                "/Users/a b/Applications/LocalFlow.app",
+                "--args",
+                "--page",
+                "Home"
+            ]
+            .map(OsString::from)
+        );
+    }
+
     #[test]
     fn mac_bundle_needs_our_identifier_in_a_python_readable_plist() {
         let none = env_of(&[]);
         let mac = Some(Platform::Macos);
         let mut dict = plist::Dictionary::new();
-        dict.insert("CFBundleIdentifier".into(), MAC_BUNDLE_ID.into());
+        dict.insert("CFBundleIdentifier".into(), MAC_PREVIEW_BUNDLE_ID.into());
         let mut xml = Vec::new();
         plist::Value::Dictionary(dict.clone())
             .to_writer_xml(&mut xml)
@@ -830,10 +1313,14 @@ mod tests {
             <string>com.cortexrnd.localflow.desktop-preview</string></dict>";
         let other = String::from_utf8(xml.clone())
             .unwrap()
-            .replace(MAC_BUNDLE_ID, "com.example.other");
+            .replace(MAC_PREVIEW_BUNDLE_ID, "com.example.other");
+        let main_id = String::from_utf8(xml.clone())
+            .unwrap()
+            .replace(MAC_PREVIEW_BUNDLE_ID, MAC_BUNDLE_ID);
         for raw in [
             &headless[..],
             other.as_bytes(),
+            main_id.as_bytes(),
             b"<plist><dict><key>CFBundleIdentifier",
         ] {
             let home = tempfile::tempdir().unwrap();
@@ -1602,6 +2089,293 @@ mod tests {
                 (run.err, run.legacy),
                 (format!("{NOTICE_NOT_INSTALLED}\n"), 1)
             );
+        }
+
+        /// The macOS default app with a fake `lf-desktop` (its `--handoff`
+        /// exits `handoff`, `None` = like a window that stays) and a fake
+        /// `open` exiting `open_code`; both append their argv to `record`.
+        fn mac_app(
+            home: &Path,
+            help: &str,
+            handoff: Option<i32>,
+            open_code: i32,
+        ) -> (PathBuf, PathBuf, PathBuf) {
+            let exe = main_install(home, &main_info(&MAIN_INFO), MAC_EXECUTABLE);
+            let record = home.join("record");
+            let handoff = match handoff {
+                Some(code) => format!("exit {code}"),
+                None => "sleep 60".into(),
+            };
+            let script = format!(
+                "#!/bin/sh\necho \"lf-desktop $*\" >> '{rec}'\nif [ \"$1\" = --help ]; then\n\
+                 cat <<'HELP'\n{help}HELP\nexit 0\nfi\n\
+                 for last; do :; done\nif [ \"$last\" = --handoff ]; then {handoff}; fi\nexit 0\n",
+                rec = record.display()
+            );
+            std::fs::write(&exe, script).unwrap();
+            make_executable(&exe);
+            let open = home.join("open");
+            std::fs::write(
+                &open,
+                format!(
+                    "#!/bin/sh\necho \"open $*\" >> '{}'\nexit {open_code}\n",
+                    record.display()
+                ),
+            )
+            .unwrap();
+            make_executable(&open);
+            let app = exe.ancestors().nth(3).unwrap().to_path_buf();
+            (app, open, record)
+        }
+
+        fn never() -> bool {
+            panic!("the setup marker was read for the macOS default app")
+        }
+
+        #[test]
+        fn handoff_stderr_is_replayed_only_when_the_handoff_failed() {
+            // On 3 the app says "isn't open; nothing was started", untrue
+            // once the launcher starts it; 0 is a quiet hand-off.
+            let dir = tempfile::tempdir().unwrap();
+            for (code, shown) in [
+                (0, false),
+                (HANDOFF_NOT_RUNNING, false),
+                (1, true),
+                (2, true),
+            ] {
+                let exe = dir.path().join(format!("lf-desktop-{code}"));
+                std::fs::write(
+                    &exe,
+                    format!("#!/bin/sh\necho 'stdout never shown'\necho \"handoff said $1\" >&2\nexit {code}\n"),
+                )
+                .unwrap();
+                make_executable(&exe);
+                let mut replay = Vec::new();
+                let argv = [exe.into_os_string(), OsString::from("--page")];
+                assert_eq!(
+                    handoff_to(&argv, Duration::from_secs(10), &mut replay),
+                    Some(code)
+                );
+                let replay = String::from_utf8(replay).unwrap();
+                if shown {
+                    assert_eq!(replay, "handoff said --page\n", "code {code}");
+                } else {
+                    assert_eq!(replay, "", "code {code}");
+                }
+            }
+        }
+
+        #[test]
+        fn default_mac_app_hands_off_then_opens_through_launchservices() {
+            let _serial = serial();
+            let none = env_of(&[]);
+            let mac = Some(Platform::Macos);
+            for (page, args) in [
+                (None, ""),
+                (Some("Hot Phrases"), " --page Hot Phrases"),
+                (Some("Setup"), " --page Setup"),
+            ] {
+                let home = tempfile::tempdir().unwrap();
+                let (app, open, record) = mac_app(home.path(), GOOD_HELP, Some(3), 0);
+                // First run: the default app owns dictation and runs its own
+                // wizard, so neither set-up check is asked.
+                let selected = Launcher {
+                    configured: &never,
+                    set_up: &never,
+                    mac_open: open,
+                    ..launcher(&none, mac, Some(home.path()))
+                };
+                quiet_launch(run_launch(&selected, None, page));
+                let opened = if args.is_empty() {
+                    format!("open -a {}", app.display())
+                } else {
+                    format!("open -a {} --args{args}", app.display())
+                };
+                assert_eq!(
+                    wait_lines(&record, 3),
+                    [
+                        "lf-desktop --help".to_string(),
+                        format!("lf-desktop{args} --handoff"),
+                        opened
+                    ]
+                );
+            }
+        }
+
+        fn quiet_launch(run: Run) {
+            assert!(run.result.is_ok(), "{:?}", run.result);
+            assert_eq!((run.err.as_str(), run.legacy), ("", 0));
+        }
+
+        #[test]
+        fn default_mac_app_already_running_takes_the_request() {
+            let _serial = serial();
+            let none = env_of(&[]);
+            let home = tempfile::tempdir().unwrap();
+            let (_, open, record) = mac_app(home.path(), GOOD_HELP, Some(0), 0);
+            for flag in [None, Some(Ui::Gpui)] {
+                let selected = Launcher {
+                    mac_open: open.clone(),
+                    ..launcher(&none, Some(Platform::Macos), Some(home.path()))
+                };
+                quiet_launch(run_launch(&selected, flag, Some("Home")));
+            }
+            assert_eq!(
+                wait_lines(&record, 4),
+                [
+                    "lf-desktop --help",
+                    "lf-desktop --page Home --handoff",
+                    "lf-desktop --help",
+                    "lf-desktop --page Home --handoff"
+                ]
+            );
+        }
+
+        #[test]
+        fn default_mac_app_failures_notice_once_then_legacy_once() {
+            let _serial = serial();
+            let none = env_of(&[]);
+            let old = GOOD_HELP.replace("    --setup", "");
+            let probe_line = "lf-desktop --help".to_string();
+            let handoff_line = "lf-desktop --page Ask --handoff".to_string();
+            for (help, handoff, open_code, notice, lines) in [
+                (
+                    GOOD_HELP,
+                    Some(1),
+                    0,
+                    notice_main_early_exit(1),
+                    vec![probe_line.clone(), handoff_line.clone()],
+                ),
+                (
+                    GOOD_HELP,
+                    Some(2),
+                    0,
+                    notice_main_early_exit(2),
+                    vec![probe_line.clone(), handoff_line.clone()],
+                ),
+                (
+                    old.as_str(),
+                    Some(3),
+                    0,
+                    NOTICE_MAIN_PROBE.to_string(),
+                    vec![probe_line.clone()],
+                ),
+                (
+                    GOOD_HELP,
+                    None,
+                    0,
+                    NOTICE_MAIN_SPAWN.to_string(),
+                    vec![probe_line.clone(), handoff_line.clone()],
+                ),
+            ] {
+                let home = tempfile::tempdir().unwrap();
+                let (_, open, record) = mac_app(home.path(), help, handoff, open_code);
+                let selected = Launcher {
+                    mac_open: open,
+                    probe_timeout: Duration::from_secs(1),
+                    ..launcher(&none, Some(Platform::Macos), Some(home.path()))
+                };
+                let run = run_launch(&selected, None, Some("Ask"));
+                assert!(run.result.is_ok(), "{:?}", run.result);
+                assert_eq!((run.err, run.legacy), (format!("{notice}\n"), 1));
+                assert_eq!(wait_lines(&record, lines.len()), lines);
+            }
+            // `open` itself fails.
+            let home = tempfile::tempdir().unwrap();
+            let (app, open, record) = mac_app(home.path(), GOOD_HELP, Some(3), 1);
+            let selected = Launcher {
+                mac_open: open,
+                ..launcher(&none, Some(Platform::Macos), Some(home.path()))
+            };
+            let run = run_launch(&selected, None, Some("Ask"));
+            assert_eq!(
+                (run.err, run.legacy),
+                (format!("{}\n", notice_main_early_exit(1)), 1)
+            );
+            assert_eq!(
+                wait_lines(&record, 3),
+                [
+                    probe_line,
+                    handoff_line,
+                    format!("open -a {} --args --page Ask", app.display())
+                ]
+            );
+        }
+
+        #[test]
+        fn mac_app_is_not_the_owner_with_an_override_or_the_python_runtime() {
+            let _serial = serial();
+            let home = tempfile::tempdir().unwrap();
+            let (_, open, record) = mac_app(home.path(), GOOD_HELP, Some(3), 0);
+            let dir = tempfile::tempdir().unwrap();
+            let (exe, over_record) = fake(dir.path(), GOOD_HELP, 0);
+            let mac = Some(Platform::Macos);
+            let python = env_of(&[(RUNTIME_ENV, "python")]);
+            let over = env_path(BIN_ENV, &exe);
+            for env in [&python, &over] {
+                for page in [None, Some("Setup")] {
+                    let selected = Launcher {
+                        mac_open: open.clone(),
+                        ..unconfigured(env, mac, Some(home.path()))
+                    };
+                    quiet_legacy(run_launch(&selected, None, page));
+                }
+            }
+            assert!(wait_lines(&record, 0).is_empty());
+            assert!(wait_lines(&over_record, 0).is_empty());
+            // A sandbox request with the owner is refused, never downgraded.
+            let sandbox = env_of(&[(SANDBOX_ENV, "1")]);
+            for page in [None, Some("Setup")] {
+                let selected = Launcher {
+                    mac_open: open.clone(),
+                    ..unconfigured(&sandbox, mac, Some(home.path()))
+                };
+                let run = run_launch(&selected, None, page);
+                assert!(run.result.is_err() && run.legacy == 0);
+            }
+            assert!(wait_lines(&record, 0).is_empty());
+        }
+
+        #[test]
+        fn python_or_lf_hub_main_bundle_keeps_the_default_quiet() {
+            let none = env_of(&[]);
+            for exe in ["launcher", "lf-hub"] {
+                let home = tempfile::tempdir().unwrap();
+                main_install(
+                    home.path(),
+                    &main_info(&[
+                        ("CFBundleIdentifier", MAC_BUNDLE_ID),
+                        ("CFBundleExecutable", exe),
+                        (MAC_RUNTIME_KEY, "rust"),
+                    ]),
+                    exe,
+                );
+                for page in [None, Some("Setup"), Some("Home")] {
+                    let selected = Launcher {
+                        set_up: &never,
+                        ..launcher(&none, Some(Platform::Macos), Some(home.path()))
+                    };
+                    quiet_legacy(run_launch(&selected, None, page));
+                }
+            }
+            // A foreign lf-desktop bundle there is noticed once (not on the
+            // Setup page: not the owner, so the legacy wizard).
+            let home = tempfile::tempdir().unwrap();
+            main_install(
+                home.path(),
+                &main_info(&[
+                    ("CFBundleIdentifier", "com.example.other"),
+                    ("CFBundleExecutable", MAC_EXECUTABLE),
+                ]),
+                MAC_EXECUTABLE,
+            );
+            let l = launcher(&none, Some(Platform::Macos), Some(home.path()));
+            let run = run_launch(&l, None, None);
+            assert_eq!(
+                (run.err, run.legacy),
+                (format!("{NOTICE_MAIN_NOT_OWNED}\n"), 1)
+            );
+            quiet_legacy(run_launch(&l, None, Some("Setup")));
         }
 
         #[test]

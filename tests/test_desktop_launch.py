@@ -1,6 +1,8 @@
-"""LocalFlow Preview launch from `lf hub`, `lf phrases` and `lf setup`. By
-default, a set-up Hub / phrases window uses an installed package; setup, first
-run and everything else open the legacy window.
+"""Native app launch from `lf hub`, `lf phrases` and `lf setup`. By default, a
+set-up Hub / phrases window uses an installed package; setup, first run and
+everything else open the legacy window, except on macOS with the default
+LocalFlow app (`~/Applications/LocalFlow.app` running `lf-desktop`), which owns
+dictation and so also takes setup and first run (hand-off, then `open -a`).
 
 Process-boundary tests use real fake `lf-desktop` executables in a temporary
 HOME; nothing opens a GUI. Policy tests run on every platform; tests that need
@@ -123,7 +125,7 @@ class FakeDesktop:
     """A real executable that records how it was run."""
 
     def __init__(self, path: Path, record: Path, *, help_text=GOOD_HELP, help_code=0,
-                 help_hang=False, vanish=False, launch="exit0", raw_help=None):
+                 help_hang=False, vanish=False, launch="exit0", raw_help=None, handoff=None):
         self.path = path
         self.record = record
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -149,6 +151,10 @@ class FakeDesktop:
                 sys.exit({help_code!r})
             print("SECRET-native-stdout")
             print("SECRET-native-stderr", file=sys.stderr)
+            handoff = {handoff!r}
+            if handoff is not None and sys.argv[-1:] == ["--handoff"]:
+                print("HANDOFF-stderr-" + str(handoff), file=sys.stderr)
+                sys.exit(handoff)
             mode = {launch!r}
             if mode == "stay":
                 time.sleep(60)
@@ -273,6 +279,16 @@ def test_candidate_absent_only_for_nothing_to_try(home, tmp_path, monkeypatch):
     app = home / "Applications/LocalFlow Preview.app"
     app.mkdir(parents=True)
     assert not absent({}, "darwin", home) and absent({}, "linux", home)
+    app.rmdir()
+    # At the default app's path only an lf-desktop bundle is a candidate.
+    main = home / "Applications/LocalFlow.app"
+    main.mkdir()
+    assert absent({}, "darwin", home)
+    (main / "Contents").mkdir()
+    for executable, candidate in (("launcher", False), ("lf-hub", False), ("lf-desktop", True)):
+        (main / "Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleExecutable": executable}))
+        assert absent({}, "darwin", home) is not candidate, executable
+        assert absent({}, "linux", home)
 
 
 def test_flags_are_mutually_exclusive():
@@ -332,7 +348,8 @@ def _linux_install(home, manifest=b'{\n  "name": "localflow-preview",\n  "versio
     return root, root / "bin/lf-desktop"
 
 
-def _mac_install(home, bundle_id=desktop_launch.MAC_BUNDLE_ID, raw=None):
+def _mac_install(home, bundle_id=desktop_launch.MAC_PREVIEW_BUNDLE_ID, raw=None):
+    """A legacy `LocalFlow Preview.app` from an earlier preview installer."""
     app = home / "Applications/LocalFlow Preview.app"
     (app / "Contents/MacOS").mkdir(parents=True)
     plist = raw if raw is not None else plistlib.dumps({"CFBundleIdentifier": bundle_id})
@@ -343,20 +360,157 @@ def _mac_install(home, bundle_id=desktop_launch.MAC_BUNDLE_ID, raw=None):
     return app, exe
 
 
+MAIN_INFO = {
+    "CFBundleIdentifier": "com.cortexrnd.localflow.app",
+    "CFBundleExecutable": "lf-desktop",
+    "LocalFlowRuntime": "rust",
+}
+
+
+def _main_install(home, info=None, raw=None, exe="lf-desktop"):
+    """`~/Applications/LocalFlow.app` (by default the one install.sh installs, C2)."""
+    app = home / "Applications/LocalFlow.app"
+    (app / "Contents/MacOS").mkdir(parents=True)
+    plist = raw if raw is not None else plistlib.dumps(MAIN_INFO if info is None else info)
+    (app / "Contents/Info.plist").write_bytes(plist)
+    path = app / "Contents/MacOS" / exe
+    path.write_text("#!/bin/sh\n")
+    path.chmod(0o755)
+    return app, app / "Contents/MacOS/lf-desktop"
+
+
+def test_mac_constants_follow_the_shared_contract():
+    assert desktop_launch.MAC_APP == ("Applications", "LocalFlow.app")
+    assert desktop_launch.MAC_BUNDLE_ID == "com.cortexrnd.localflow.app"
+    assert desktop_launch.MAC_EXECUTABLE == "lf-desktop"
+    assert desktop_launch.MAC_PREVIEW_APP == ("Applications", "LocalFlow Preview.app")
+    assert desktop_launch.MAC_PREVIEW_BUNDLE_ID == "com.cortexrnd.localflow.desktop-preview"
+    assert (desktop_launch.HANDOFF_FLAG, desktop_launch.HANDOFF_NOT_RUNNING) == ("--handoff", 3)
+    assert desktop_launch.MAC_OPEN == "/usr/bin/open"
+    # Linux and Windows wording is unchanged; macOS names install.sh.
+    assert desktop_launch.not_installed_notice("linux") == desktop_launch.NOTICE_NOT_INSTALLED
+    assert desktop_launch.not_installed_notice("macos") == desktop_launch.NOTICE_NOT_INSTALLED_MACOS
+    assert desktop_launch.NOTICE_NOT_INSTALLED_MACOS == (
+        "lf: LocalFlow isn't installed (see install.sh); opening the legacy window.")
+    for name in ("NOTICE_MAIN_NOT_OWNED", "NOTICE_MAIN_PROBE", "NOTICE_MAIN_SPAWN",
+                 "NOTICE_MAIN_EARLY_EXIT", "NOTICE_NOT_INSTALLED_MACOS"):
+        assert "Preview" not in getattr(desktop_launch, name), name
+
+
+def test_owned_main_app_is_found_before_a_legacy_preview(home):
+    _, preview = _mac_install(home)
+    app, exe = _main_install(home)
+    assert desktop_launch.find_desktop({}, "darwin", home) == (exe, None)
+    assert desktop_launch.native_owner({}, "darwin", home)
+    assert not desktop_launch.candidate_absent({}, "darwin", home)
+    # Never the owner off macOS, with an override, or without an absolute home.
+    assert not desktop_launch.native_owner({}, "linux", home)
+    assert not desktop_launch.native_owner({}, "win32", home)
+    assert not desktop_launch.native_owner({"LOCALFLOW_DESKTOP_BIN": str(preview)}, "darwin", home)
+    assert not desktop_launch.native_owner({}, "darwin", Path("relhome"))
+    # A binary Info.plist (`plutil -convert binary1`) is read as well.
+    (app / "Contents/Info.plist").write_bytes(plistlib.dumps(MAIN_INFO, fmt=plistlib.FMT_BINARY))
+    assert desktop_launch.find_desktop({}, "darwin", home) == (exe, None)
+    assert desktop_launch.native_owner({}, "darwin", home)
+
+
+@pytest.mark.parametrize("info", [
+    {**MAIN_INFO, "CFBundleExecutable": "launcher"},  # the Python runtime's bundle
+    {**MAIN_INFO, "CFBundleExecutable": "lf-hub"},  # the legacy AppKit app (LOCALFLOW_UI=legacy)
+    {"CFBundleIdentifier": "com.cortexrnd.localflow.app", "CFBundleExecutable": "lf-desktop-x"},
+    {k: v for k, v in MAIN_INFO.items() if k != "CFBundleExecutable"},
+    None,  # malformed Info.plist
+])
+def test_main_path_without_lf_desktop_is_no_candidate(home, info):
+    if info is None:
+        _main_install(home, raw=b"<plist><dict><key>CFBundleExecutable")
+    else:
+        _main_install(home, info=info, exe=info.get("CFBundleExecutable") or "launcher")
+    assert desktop_launch.candidate_absent({}, "darwin", home)  # the implicit default stays quiet
+    assert not desktop_launch.native_owner({}, "darwin", home)
+    assert desktop_launch.find_desktop({}, "darwin", home) == (
+        None, desktop_launch.NOTICE_NOT_INSTALLED_MACOS)
+    # A legacy Preview is still found behind it.
+    _, exe = _mac_install(home)
+    assert not desktop_launch.candidate_absent({}, "darwin", home)
+    assert desktop_launch.find_desktop({}, "darwin", home) == (exe, None)
+    assert not desktop_launch.native_owner({}, "darwin", home)
+
+
+@pytest.mark.parametrize("info", [
+    {**MAIN_INFO, "CFBundleIdentifier": "com.cortexrnd.localflow.desktop-preview"},
+    {**MAIN_INFO, "CFBundleIdentifier": "com.example.other"},
+    {**MAIN_INFO, "LocalFlowRuntime": "python"},
+    {k: v for k, v in MAIN_INFO.items() if k != "LocalFlowRuntime"},
+    {k: v for k, v in MAIN_INFO.items() if k != "CFBundleIdentifier"},
+])
+def test_main_lf_desktop_bundle_that_is_not_ours_is_noticed(home, info):
+    _main_install(home, info=info)
+    _mac_install(home)  # the first candidate wins: no fall-through to the Preview
+    assert not desktop_launch.candidate_absent({}, "darwin", home)
+    assert not desktop_launch.native_owner({}, "darwin", home)
+    assert desktop_launch.find_desktop({}, "darwin", home) == (
+        None, desktop_launch.NOTICE_MAIN_NOT_OWNED)
+
+
+def test_owned_main_app_without_its_executable_is_not_installed(home):
+    _, exe = _main_install(home)
+    exe.unlink()
+    # Not the owner either: an implicit `lf setup` goes quietly to the legacy
+    # wizard instead of noticing a broken app first.
+    assert not desktop_launch.native_owner({}, "darwin", home)
+    assert desktop_launch.find_desktop({}, "darwin", home) == (
+        None, desktop_launch.NOTICE_NOT_INSTALLED_MACOS)
+
+
+@posix_only
+def test_a_symlinked_main_bundle_is_never_the_owner(home, tmp_path):
+    real = tmp_path / "elsewhere"
+    real.mkdir()
+    app, _ = _main_install(real)
+    (home / "Applications").mkdir(parents=True)
+    (home / "Applications/LocalFlow.app").symlink_to(app)
+    assert not desktop_launch.native_owner({}, "darwin", home)
+    assert desktop_launch.find_desktop({}, "darwin", home) == (None, desktop_launch.NOTICE_MAIN_NOT_OWNED)
+
+
+@posix_only
+def test_symlinked_main_app_is_not_ours(home, tmp_path):
+    app, _ = _main_install(tmp_path / "real")
+    (home / "Applications").mkdir()
+    (home / "Applications/LocalFlow.app").symlink_to(app)
+    assert not desktop_launch.candidate_absent({}, "darwin", home)
+    assert desktop_launch.find_desktop({}, "darwin", home) == (
+        None, desktop_launch.NOTICE_MAIN_NOT_OWNED)
+    # Its Info.plist must not be a link either.
+    (home / "Applications/LocalFlow.app").unlink()
+    app2, _ = _main_install(home)
+    info = app2 / "Contents/Info.plist"
+    info.unlink()
+    info.symlink_to(app / "Contents/Info.plist")
+    assert desktop_launch.candidate_absent({}, "darwin", home)
+    assert desktop_launch.find_desktop({}, "darwin", home) == (
+        None, desktop_launch.NOTICE_NOT_INSTALLED_MACOS)
+
+
 def test_owned_linux_package_is_found(home):
     _, exe = _linux_install(home)
     assert desktop_launch.find_desktop({}, "linux", home) == (exe, None)
 
 
-def test_owned_mac_bundle_is_found(home):
+def test_legacy_mac_preview_bundle_is_still_found(home):
     _, exe = _mac_install(home)
     assert desktop_launch.find_desktop({}, "darwin", home) == (exe, None)
+    assert not desktop_launch.native_owner({}, "darwin", home)
 
 
 def test_missing_install_says_not_installed(home):
     for platform in ("linux", "darwin"):
         assert desktop_launch.find_desktop({}, platform, home) == (
-            None, desktop_launch.NOTICE_NOT_INSTALLED)
+            None, desktop_launch.not_installed_notice(desktop_launch.platform_key(platform)))
+    assert desktop_launch.find_desktop({}, "linux", home)[1] == desktop_launch.NOTICE_NOT_INSTALLED
+    assert desktop_launch.find_desktop({}, "darwin", home)[1] == (
+        desktop_launch.NOTICE_NOT_INSTALLED_MACOS)
 
 
 def test_relative_home_is_never_searched_but_an_absolute_override_still_works(
@@ -365,9 +519,11 @@ def test_relative_home_is_never_searched_but_an_absolute_override_still_works(
     monkeypatch.chdir(tmp_path)
     _linux_install(Path("relhome"))
     _mac_install(Path("relhome"))
+    _main_install(Path("relhome"))
     for platform in ("linux", "darwin"):
         assert desktop_launch.find_desktop({}, platform, Path("relhome")) == (
-            None, desktop_launch.NOTICE_NOT_INSTALLED)
+            None, desktop_launch.not_installed_notice(desktop_launch.platform_key(platform)))
+        assert not desktop_launch.native_owner({}, platform, Path("relhome"))
     monkeypatch.setenv("HOME", "relhome")
     assert desktop_launch.find_desktop({}, "linux") == (None, desktop_launch.NOTICE_NOT_INSTALLED)
     exe = tmp_path / "abs" / "lf-desktop"
@@ -392,6 +548,7 @@ def test_linux_package_without_our_manifest_is_refused(home, manifest):
 
 @pytest.mark.parametrize("kwargs", [
     {"bundle_id": "com.cortexrnd.localflow"},
+    {"bundle_id": "com.cortexrnd.localflow.app"},  # the main id at the Preview path
     {"bundle_id": "com.cortexrnd.localflow.desktop-preview.evil"},
     {"raw": b"<plist><dict><key>CFBundleIdentifier"},
     {"raw": b""},
@@ -436,6 +593,7 @@ def test_symlinked_or_non_executable_package_parts_are_refused(home, tmp_path):
 def test_invalid_override_never_falls_through_to_the_package(home, tmp_path, platform):
     _linux_install(home)
     _mac_install(home)
+    _main_install(home)
     for override in ("lf-desktop", "relative/lf-desktop", str(tmp_path / "missing"), str(tmp_path)):
         env = {"LOCALFLOW_DESKTOP_BIN": override}
         assert desktop_launch.find_desktop(env, platform, home) == (
@@ -1527,8 +1685,199 @@ def test_help_documents_the_conditional_default(command):
     result = _invoke([command, "--help"])
     assert "--gpui" in result.output and "--legacy" in result.output
     text = " ".join(result.output.split())
+    assert "LocalFlow on macOS, LocalFlow Preview on Linux and Windows" in text
+    assert "the default LocalFlow app on macOS opens for every window, setup included" in text
     assert "only lf hub and lf phrases use it" in text
     assert "once LocalFlow is set up and the preview is installed" in text
     assert "setup and first run stay legacy" in text
     assert "No screen-reader support yet" in text
+    assert "LOCALFLOW_UI=legacy bash install.sh on macOS" in text
     assert "(the default)" not in text
+
+
+# ------------------------------------------------------ macOS default app ---
+
+
+@pytest.fixture
+def mac_app(home, fake, tmp_path, monkeypatch):
+    """macOS with the default app install.sh installs, running a fake
+    `lf-desktop`, and a fake `/usr/bin/open` recording its argv."""
+    monkeypatch.setattr(desktop_launch.sys, "platform", "darwin")
+    opener = fake(name="open", directory=tmp_path / "usr-bin")
+    monkeypatch.setattr(desktop_launch, "MAC_OPEN", str(opener.path))
+
+    def make(handoff=desktop_launch.HANDOFF_NOT_RUNNING, **kwargs):
+        app, _ = _main_install(home)
+        desktop = fake(directory=app / "Contents/MacOS", handoff=handoff, **kwargs)
+        return types.SimpleNamespace(app=app, desktop=desktop, opener=opener)
+
+    return make
+
+
+MAC_ROUTES = [
+    (["hub"], []),
+    (["hub", "--page", "history"], ["--page", "History"]),
+    (["phrases"], ["--page", "Hot Phrases"]),
+    (["setup"], ["--setup"]),
+]
+
+
+@posix_only
+@pytest.mark.parametrize(("args", "child_args"), MAC_ROUTES)
+@pytest.mark.parametrize("config", [None, SET_UP], ids=["first-run", "set-up"])
+def test_default_mac_app_hands_off_then_opens_through_launchservices(
+        args, child_args, config, mac_app, legacy, monkeypatch, tmp_path):
+    # The default app owns dictation: setup and first run open its own wizard,
+    # and the set-up re-check is skipped, so nothing reads the config.
+    _use_config(monkeypatch, tmp_path, config)
+    monkeypatch.setattr(desktop_launch, "configured", _boom)
+    monkeypatch.setattr(desktop_launch, "set_up", _boom)
+    run = mac_app()
+    result = _invoke(args)
+    assert result.exit_code == 0, result.output
+    assert result.output == "" and legacy.calls == []
+    assert run.desktop.argvs() == [["--help"], [*child_args, "--handoff"]]
+    expected = ["-a", str(run.app), *(["--args", *child_args] if child_args else [])]
+    assert run.opener.argvs() == [expected]
+    assert run.opener.runs()[0]["env"]["LOCALFLOW_SANDBOX"] is None
+
+
+@posix_only
+@pytest.mark.parametrize(("args", "child_args"), MAC_ROUTES)
+def test_default_mac_app_already_running_takes_the_request(args, child_args, mac_app, legacy):
+    run = mac_app(handoff=0)
+    result = _invoke(args)
+    assert result.exit_code == 0 and result.output == "" and legacy.calls == []
+    assert run.desktop.argvs() == [["--help"], [*child_args, "--handoff"]]
+    assert run.opener.runs() == []  # nothing started
+
+
+@posix_only
+@pytest.mark.parametrize("opt_in", [["--gpui"], {"LOCALFLOW_UI": "gpui"}])
+def test_explicit_gpui_with_the_mac_app_skips_the_set_up_check(opt_in, mac_app, legacy, monkeypatch):
+    monkeypatch.setattr(desktop_launch, "set_up", _boom)
+    run = mac_app()
+    flags, env = (opt_in, {}) if isinstance(opt_in, list) else ([], opt_in)
+    result = _invoke(["hub", *flags], env=env)
+    assert result.exit_code == 0 and result.output == "" and legacy.calls == []
+    assert run.desktop.argvs() == [["--help"], ["--handoff"]]
+    assert run.opener.argvs() == [["-a", str(run.app)]]
+
+
+@posix_only
+@pytest.mark.parametrize(("kwargs", "open_code", "notice", "argvs", "opened"), [
+    ({"handoff": 1}, 0, desktop_launch.NOTICE_MAIN_EARLY_EXIT.format(code=1),
+     [["--help"], ["--page", "Hot Phrases", "--handoff"]], False),
+    ({"handoff": 2}, 0, desktop_launch.NOTICE_MAIN_EARLY_EXIT.format(code=2),
+     [["--help"], ["--page", "Hot Phrases", "--handoff"]], False),
+    ({"help_text": OLD_HELP}, 0, desktop_launch.NOTICE_MAIN_PROBE, [["--help"]], False),
+    ({"vanish": True}, 0, desktop_launch.NOTICE_MAIN_SPAWN, [["--help"]], False),
+    ({}, 1, desktop_launch.NOTICE_MAIN_EARLY_EXIT.format(code=1),
+     [["--help"], ["--page", "Hot Phrases", "--handoff"]], True),
+])
+def test_default_mac_app_failures_notice_once_then_legacy_once(
+        kwargs, open_code, notice, argvs, opened, mac_app, legacy, fake, tmp_path, monkeypatch):
+    run = mac_app(**kwargs)
+    if open_code:
+        opener = fake(name="open-fails", directory=tmp_path / "usr-bin", launch=f"exit{open_code}")
+        monkeypatch.setattr(desktop_launch, "MAC_OPEN", str(opener.path))
+        run.opener = opener
+    result = _invoke(["phrases"])
+    assert result.exit_code == 0
+    assert legacy.calls == [("phrases", None)]
+    # A failed hand-off (neither 0 nor 3) replays its own stderr first.
+    replayed = kwargs.get("handoff") in (1, 2)
+    expected = (f"SECRET-native-stderr\nHANDOFF-stderr-{kwargs['handoff']}\n" if replayed else "") + notice
+    assert result.output.strip() == expected
+    assert "Preview" not in result.output and "SECRET-native-stdout" not in result.output
+    assert run.desktop.argvs() == argvs
+    assert len(run.opener.runs()) == int(opened)
+
+
+@posix_only
+@pytest.mark.parametrize("code", [0, desktop_launch.HANDOFF_NOT_RUNNING])
+def test_default_mac_app_handoff_stderr_is_not_shown_on_success_or_not_running(
+        code, mac_app, legacy, capfd):
+    # On 3 the app prints "isn't open; nothing was started" -- untrue once the
+    # launcher starts it, so neither 0 nor 3 shows the hand-off's stderr.
+    mac_app(handoff=code)
+    result = _invoke(["hub"])
+    assert result.exit_code == 0 and result.output == "" and legacy.calls == []
+    assert "HANDOFF-stderr" not in capfd.readouterr().err
+
+
+@posix_only
+def test_default_mac_app_hanging_handoff_is_killed(mac_app, legacy, monkeypatch):
+    run = mac_app(launch="stay", handoff=None)  # --handoff behaves like a window that stays
+    monkeypatch.setattr(desktop_launch, "PROBE_TIMEOUT", 1.0)
+    started = time.monotonic()
+    result = _invoke(["hub"])
+    assert time.monotonic() - started < 10
+    assert result.output.strip() == desktop_launch.NOTICE_MAIN_SPAWN
+    assert legacy.calls == [_hub_legacy()]
+    (_, handoff) = run.desktop.runs()
+    with pytest.raises(ProcessLookupError):
+        os.kill(handoff["pid"], 0)
+    assert run.opener.runs() == []
+
+
+@pytest.mark.parametrize("executable", ["launcher", "lf-hub"])
+@pytest.mark.parametrize("command", ["hub", "phrases", "setup"])
+def test_python_or_lf_hub_main_bundle_keeps_the_default_quiet(
+        executable, command, home, legacy, monkeypatch, set_up):
+    monkeypatch.setattr(desktop_launch.sys, "platform", "darwin")
+    _main_install(home, info={**MAIN_INFO, "CFBundleExecutable": executable}, exe=executable)
+    _never_discovered(monkeypatch)
+    result = _invoke([command])
+    assert result.exit_code == 0 and result.output == ""
+    assert legacy.calls == [LEGACY_FOR[command]]
+
+
+@pytest.mark.parametrize("command", ["hub", "phrases"])
+def test_foreign_lf_desktop_main_bundle_is_noticed_once(command, home, legacy, monkeypatch, set_up):
+    monkeypatch.setattr(desktop_launch.sys, "platform", "darwin")
+    _main_install(home, info={**MAIN_INFO, "CFBundleIdentifier": "com.example.other"})
+    monkeypatch.setattr(desktop_launch, "probe", _boom)
+    result = _invoke([command])
+    assert result.exit_code == 0
+    assert result.output == desktop_launch.NOTICE_MAIN_NOT_OWNED + "\n"
+    assert legacy.calls == [LEGACY_FOR[command]]
+    # Not the owner, so setup stays on the legacy wizard, quietly.
+    legacy.calls.clear()
+    result = _invoke(["setup"])
+    assert result.exit_code == 0 and result.output == "" and legacy.calls == [LEGACY_FOR["setup"]]
+
+
+@posix_only
+@pytest.mark.parametrize("command", ["hub", "phrases", "setup"])
+def test_mac_app_is_not_the_owner_with_an_override_or_the_python_runtime(
+        command, mac_app, legacy, fake, monkeypatch, tmp_path):
+    _use_config(monkeypatch, tmp_path)  # first run
+    run = mac_app()
+    # The Python runtime: legacy, nothing probed.
+    result = _invoke([command], env={"LOCALFLOW_RUNTIME": "python"})
+    assert result.exit_code == 0 and result.output == ""
+    assert legacy.calls == [LEGACY_FOR[command]]
+    # An override is used as on Linux: first run and setup stay legacy, unprobed.
+    legacy.calls.clear()
+    override = fake(name="override")
+    result = _invoke([command], env=_gpui_env(override))
+    assert result.exit_code == 0 and result.output == ""
+    assert legacy.calls == [LEGACY_FOR[command]]
+    assert run.desktop.runs() == [] and override.runs() == [] and run.opener.runs() == []
+
+
+@posix_only
+@pytest.mark.parametrize("command", ["hub", "phrases", "setup"])
+def test_sandbox_request_with_the_mac_app_is_refused(command, mac_app, legacy):
+    run = mac_app()
+    result = _invoke([command], env={"LOCALFLOW_SANDBOX": "1"})
+    assert result.exit_code == 1 and "lf-desktop --sandbox" in result.output
+    assert legacy.calls == [] and run.desktop.runs() == [] and run.opener.runs() == []
+
+
+def test_open_argv_uses_launchservices():
+    app = Path("/Users/a b/Applications/LocalFlow.app")
+    assert desktop_launch.open_argv(app, []) == ["/usr/bin/open", "-a", str(app)]
+    assert desktop_launch.open_argv(app, ["--page", "Home"]) == [
+        "/usr/bin/open", "-a", str(app), "--args", "--page", "Home"]

@@ -10,9 +10,7 @@
 #![allow(deprecated)]
 
 use std::cell::{Cell, RefCell};
-use std::os::unix::fs::PermissionsExt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::process::Command;
 use std::rc::{Rc, Weak};
 use std::sync::mpsc;
 
@@ -42,7 +40,8 @@ use super::setup::{
 use super::setup_audio::{NativeSetupPlatform, RecorderMicLevelSource};
 use crate::backends::http::{HttpAskBackend, HttpMeetingClient, HttpPromptQueue, HttpTransport};
 use crate::hub_route::{self, HubWindowState};
-use crate::setup_flow::{FileConfigStore, LaunchAgent, SetupPlatform};
+use crate::launch_agent::NativeLaunchAgent;
+use crate::setup_flow::{FileConfigStore, SetupPlatform};
 
 /// Seconds between page-request polls (`_POLL_SECONDS`).
 pub const POLL_SECONDS: f64 = 0.25;
@@ -226,181 +225,6 @@ fn run_app_with_termination(
     app.activateIgnoringOtherApps(true);
     app.run();
     drop(delegate);
-}
-
-const AGENT_LABEL: &str = "com.cortexrnd.localflow";
-
-struct NativeLaunchAgent;
-
-impl NativeLaunchAgent {
-    fn plist_path() -> Result<std::path::PathBuf> {
-        Ok(lf_core::home::python_home()?
-            .join("Library/LaunchAgents")
-            .join(format!("{AGENT_LABEL}.plist")))
-    }
-
-    fn target() -> String {
-        // SAFETY: getuid only reads the process's real user id.
-        let uid = unsafe { libc::getuid() };
-        format!("gui/{uid}/{AGENT_LABEL}")
-    }
-
-    fn xml(text: &str) -> String {
-        text.replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;")
-    }
-}
-
-impl LaunchAgent for NativeLaunchAgent {
-    fn status(&self) -> std::result::Result<String, String> {
-        let path = Self::plist_path().map_err(|error| error.to_string())?;
-        if !path.exists() {
-            return Ok("not installed".into());
-        }
-        let result = Command::new("launchctl")
-            .args(["print", &Self::target()])
-            .output()
-            .map_err(|error| error.to_string())?;
-        if !result.status.success() {
-            return Ok(format!("not loaded ({AGENT_LABEL})"));
-        }
-        let output = String::from_utf8_lossy(&result.stdout);
-        if output.contains("state = running") {
-            Ok(format!("running ({AGENT_LABEL})"))
-        } else {
-            Ok(format!("loaded, not running ({AGENT_LABEL})"))
-        }
-    }
-
-    fn install(&self) -> std::result::Result<(), String> {
-        let current = std::env::current_exe().map_err(|error| error.to_string())?;
-        if let Some(helper) = crate::launch_agent::bundled_helper(&current) {
-            // Called from this running app: the helper keeps this process
-            // running and defers loading the agent to the next login.
-            let result = Command::new("/bin/bash")
-                .args(crate::launch_agent::install_rust_args(
-                    &helper,
-                    &current,
-                    std::process::id(),
-                ))
-                .output()
-                .map_err(|error| error.to_string())?;
-            return if result.status.success() {
-                Ok(())
-            } else {
-                Err(format!(
-                    "Rust LaunchAgent install failed: {}",
-                    String::from_utf8_lossy(&result.stderr).trim()
-                ))
-            };
-        }
-        let path = Self::plist_path().map_err(|error| error.to_string())?;
-        let parent = path
-            .parent()
-            .ok_or("launch agent has no parent directory")?;
-        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-        let logs = lf_core::home::localflow_dir();
-        std::fs::create_dir_all(&logs).map_err(|error| error.to_string())?;
-        let sibling = std::env::current_exe()
-            .map_err(|error| error.to_string())?
-            .with_file_name("localflow");
-        let exe = std::iter::once(sibling)
-            .chain(
-                std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-                    .map(|directory| directory.join("localflow")),
-            )
-            .find(|path| {
-                path.metadata().is_ok_and(|metadata| {
-                    metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
-                })
-            })
-            .ok_or(
-                "The localflow runtime executable is not installed; cannot enable start on login.",
-            )?;
-        let plist = format!(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>Label</key><string>{AGENT_LABEL}</string><key>ProgramArguments</key><array><string>{}</string></array><key>RunAtLoad</key><true/><key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict><key>LimitLoadToSessionType</key><string>Aqua</string><key>StandardOutPath</key><string>{}</string><key>StandardErrorPath</key><string>{}</string></dict></plist>\n",
-            Self::xml(&exe.to_string_lossy()),
-            Self::xml(&logs.join("agent.out.log").to_string_lossy()),
-            Self::xml(&logs.join("agent.err.log").to_string_lossy()),
-        );
-        std::fs::write(&path, plist).map_err(|error| error.to_string())?;
-        let _ = Command::new("launchctl")
-            .args(["bootout", &Self::target()])
-            .output();
-        // Clear a disable override left by `disable_autostart`.
-        let _ = Command::new("launchctl")
-            .args(["enable", &Self::target()])
-            .output();
-        let domain = format!("gui/{}", unsafe { libc::getuid() });
-        let result = Command::new("launchctl")
-            .arg("bootstrap")
-            .arg(domain)
-            .arg(&path)
-            .output()
-            .map_err(|error| error.to_string())?;
-        if result.status.success() {
-            return Ok(());
-        }
-        let bootstrap_error = String::from_utf8_lossy(&result.stderr).trim().to_string();
-        let fallback = Command::new("launchctl")
-            .arg("load")
-            .arg("-w")
-            .arg(&path)
-            .output()
-            .map_err(|error| error.to_string())?;
-        if fallback.status.success() {
-            Ok(())
-        } else {
-            let load_error = String::from_utf8_lossy(&fallback.stderr).trim().to_string();
-            Err(format!(
-                "launchctl bootstrap failed: {bootstrap_error}; launchctl load fallback also failed: {load_error}"
-            ))
-        }
-    }
-
-    fn uninstall(&self) -> std::result::Result<(), String> {
-        let path = Self::plist_path().map_err(|error| error.to_string())?;
-        crate::launch_agent::uninstall(&path, || {
-            let _ = Command::new("launchctl")
-                .args(["bootout", &Self::target()])
-                .output();
-        })
-        .map_err(|error| error.to_string())
-    }
-
-    fn disable_autostart(&self) -> std::result::Result<(), String> {
-        let current = std::env::current_exe().map_err(|error| error.to_string())?;
-        if let Some(helper) = crate::launch_agent::bundled_helper(&current) {
-            let result = Command::new("/bin/bash")
-                .args(crate::launch_agent::disable_autostart_args(&helper))
-                .output()
-                .map_err(|error| error.to_string())?;
-            return if result.status.success() {
-                Ok(())
-            } else {
-                Err(format!(
-                    "Disabling start on login failed: {}",
-                    String::from_utf8_lossy(&result.stderr).trim()
-                ))
-            };
-        }
-        let path = Self::plist_path().map_err(|error| error.to_string())?;
-        crate::launch_agent::disable_autostart(&path, || {
-            let result = Command::new("launchctl")
-                .args(["disable", &Self::target()])
-                .output()
-                .map_err(|error| error.to_string())?;
-            if result.status.success() {
-                Ok(())
-            } else {
-                Err(format!(
-                    "launchctl disable failed: {}",
-                    String::from_utf8_lossy(&result.stderr).trim()
-                ))
-            }
-        })
-    }
 }
 
 /// Read local stores and prepare the authenticated runtime adapters.

@@ -7,12 +7,14 @@ extern "C" fn request_quit(_signal: libc::c_int) {
     REQUESTED.store(true, Ordering::Relaxed);
 }
 
-pub(crate) struct SignalHandlers {
+/// Installed SIGTERM/SIGINT handlers; dropping restores the previous ones.
+pub struct SignalHandlers {
     previous: Vec<(libc::c_int, libc::sigaction)>,
 }
 
 impl SignalHandlers {
-    pub(crate) fn install() -> io::Result<Self> {
+    /// Route SIGTERM and SIGINT to [`poll`] instead of the default exit.
+    pub fn install() -> io::Result<Self> {
         let mut handlers = Self { previous: vec![] };
         for signal in [libc::SIGTERM, libc::SIGINT] {
             // SAFETY: zeroed sigactions are initialized before use; the handler
@@ -42,7 +44,8 @@ impl Drop for SignalHandlers {
     }
 }
 
-pub(crate) fn poll(terminate: impl FnOnce()) {
+/// Run `terminate` once if a signal arrived since the last poll.
+pub fn poll(terminate: impl FnOnce()) {
     if REQUESTED.swap(false, Ordering::Relaxed) {
         terminate();
     }

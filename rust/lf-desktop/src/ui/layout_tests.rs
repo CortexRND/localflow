@@ -42,7 +42,7 @@ fn cases() -> Vec<Case> {
         Case {
             name: "launch at login",
             label: "Launch at login",
-            description: crate::pages::settings::launch_at_login_description("linux").into(),
+            description: crate::pages::settings::launch_at_login_description("linux", false).into(),
             control_w: 120.,
             segmented: false,
             wraps_only_at_measure: false,

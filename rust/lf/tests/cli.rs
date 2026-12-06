@@ -863,7 +863,11 @@ mod hub_unix {
     }
 
     /// Where `scripts/install_gpui_preview.sh` puts the package, with its
-    /// ownership metadata; `None` where there is no preview package.
+    /// ownership metadata; `None` where there is no preview package. On macOS
+    /// this is a legacy `LocalFlow Preview.app`, still found when the default
+    /// app path holds no `lf-desktop` bundle, and never the dictation owner
+    /// (so first run stays legacy, as on Linux; the default app's own routes
+    /// are covered by `desktop_launch`'s platform-injected unit tests).
     fn install_preview(home: &Path, help: &str, launched: &Path) -> Option<PathBuf> {
         let (root, exe) = if cfg!(target_os = "linux") {
             let root = home.join(".local").join("share").join("localflow-preview");

@@ -82,14 +82,16 @@ pub enum Command {
         /// Hub page to open.  [default: Home]
         #[arg(long, value_name = "PAGE", allow_hyphen_values = true)]
         page: Option<String>,
-        /// Open LocalFlow Preview (native GPUI app) instead of the legacy
-        /// window. Without this flag, only lf hub and lf phrases use it, on
-        /// Linux, macOS and Windows, once LocalFlow is set up and the preview
-        /// is installed; setup and first run stay legacy. No screen-reader
-        /// support yet: use --legacy (or lf-hub on macOS).
+        /// Open the native GPUI app (LocalFlow on macOS, LocalFlow Preview on
+        /// Linux and Windows) instead of the legacy window. Without this flag,
+        /// the default LocalFlow app on macOS opens for every window, setup
+        /// included; elsewhere only lf hub and lf phrases use it, once
+        /// LocalFlow is set up and the preview is installed; setup and first
+        /// run stay legacy. No screen-reader support yet: use --legacy (or
+        /// LOCALFLOW_UI=legacy bash install.sh on macOS).
         #[arg(long)]
         gpui: bool,
-        /// Open the legacy window (also used when LocalFlow Preview isn't
+        /// Open the legacy window (also used when the native app isn't
         /// installed).
         #[arg(long)]
         legacy: bool,

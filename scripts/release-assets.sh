@@ -6,8 +6,14 @@
 # <ver> is the tag without its leading "v" and must match pyproject.toml at
 # that tag. Both archives unpack into localflow-<ver>/.
 #
-# Usage: scripts/release-assets.sh <tag>        e.g. scripts/release-assets.sh v0.2.5
-# Then:  gh release create <tag> dist/release/*
+# Usage: scripts/release-assets.sh <tag>        e.g. scripts/release-assets.sh v0.2.6
+#
+# The tag's "release" job (.github/workflows/mac-installer.yml) runs this
+# first, then appends LocalFlow-Installer.dmg, Install.LocalFlow.cmd and the
+# two macOS app archives (LocalFlow-<ver>-macos-{arm64,x86_64}.tar.gz, staged
+# by scripts/mac_app_assets.sh) to the same SHA256SUMS: the one trust file
+# install.sh checks. It creates the release as a draft, uploads everything in
+# one call and publishes last.
 set -euo pipefail
 
 if [[ $# -ne 1 || -z "$1" || "$1" == -* ]]; then

@@ -13,6 +13,7 @@ on:
       - scripts/verify_gpui_package.sh
       - scripts/install_gpui_preview.sh
       - scripts/gpui_preview_assets.sh
+      - scripts/mac_app_assets.sh
       - rust/lf-ui/src/launch_agent.rs
       - rust/lf-ui/src/mac/app.rs
       - tests/test_rust_packaging.py
@@ -32,6 +33,7 @@ on:
       - scripts/verify_gpui_package.sh
       - scripts/install_gpui_preview.sh
       - scripts/gpui_preview_assets.sh
+      - scripts/mac_app_assets.sh
       - rust/lf-ui/src/launch_agent.rs
       - rust/lf-ui/src/mac/app.rs
       - tests/test_rust_packaging.py
@@ -50,7 +52,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Check install.sh and release-assets.sh
-        run: shellcheck install.sh scripts/release-assets.sh scripts/build_rust_app.sh scripts/macos_launchagent.sh scripts/build_gpui_package.sh scripts/verify_gpui_package.sh scripts/install_gpui_preview.sh scripts/gpui_preview_assets.sh
+        run: shellcheck install.sh scripts/release-assets.sh scripts/build_rust_app.sh scripts/macos_launchagent.sh scripts/build_gpui_package.sh scripts/verify_gpui_package.sh scripts/install_gpui_preview.sh scripts/gpui_preview_assets.sh scripts/mac_app_assets.sh
 
   rust-macos:
     runs-on: macos-latest
@@ -93,16 +95,20 @@ jobs:
           echo PYTHON_INITIAL_AGENT
           plutil -convert json -o - "$HOME/Library/LaunchAgents/com.cortexrnd.localflow.plist"
           echo
-      - name: Install default Rust twice and verify signed relocatable bundle and agent
+      # The legacy AppKit app (lf-hub), built on the Mac from source: now the
+      # LOCALFLOW_UI=legacy opt-in. The default GPUI app (prebuilt
+      # LocalFlow.app archive) is covered by gpui-package.yml's install.sh
+      # smoke test.
+      - name: Install legacy Rust (LOCALFLOW_UI=legacy) twice and verify signed relocatable bundle and agent
         shell: bash
         run: |
           app="$HOME/Applications/LocalFlow.app"
           agent="$HOME/Library/LaunchAgents/com.cortexrnd.localflow.plist"
-          ./install.sh --no-launch
+          LOCALFLOW_UI=legacy ./install.sh --no-launch
           echo RUST_FIRST_AGENT
           plutil -convert json -o - "$agent"
           echo
-          ./install.sh --no-launch
+          LOCALFLOW_UI=legacy ./install.sh --no-launch
           echo RUST_REPEAT_AGENT
           plutil -convert json -o - "$agent"
           echo
