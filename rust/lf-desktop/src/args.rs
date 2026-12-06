@@ -21,7 +21,9 @@ OPTIONS:
                        installed by install.sh owns dictation without it.)
     --background       Start without showing or activating the window (the macOS
                        login agent uses it); the window appears when LocalFlow is
-                       opened. Never with --sandbox*, --agents-launcher or --handoff.
+                       opened. The hidden start is macOS-only: other platforms
+                       show the window. Never with --sandbox*, --agents-launcher
+                       or --handoff.
     --handoff          Only hand the request to the open window; start nothing and
                        exit 3 when none is open. Never with --sandbox*,
                        --agents-launcher or --background.
@@ -512,6 +514,8 @@ mod tests {
         assert!(lines.iter().any(|l| l.starts_with("--page <PAGE> ")));
         assert!(lines.iter().any(|l| l.starts_with("--setup ")));
         assert!(lines.iter().any(|l| l.starts_with("--background ")));
+        // gpui 0.2.2's Linux backends ignore WindowOptions.show.
+        assert!(USAGE.contains("The hidden start is macOS-only: other platforms\n                       show the window."));
         assert!(lines.iter().any(|l| l.starts_with("--handoff ")));
         assert!(lines.contains(&"EXIT STATUS (launch-status: 1):"));
         assert!(lines.iter().any(|l| l.starts_with("3 ")), "exit 3 row");

@@ -3356,7 +3356,7 @@ def test_cli_hub_gpui_notices_and_launches(hub, sandbox, tmp_path):
     # Not set up yet (no active config, then one without the setup marker): the
     # preview would open its own first-run wizard, so neither side spawns it.
     not_set_up = [
-        (("hub", "--gpui"), {}, dl.NOTICE_NOT_INSTALLED, "Home", []),
+        (("hub", "--gpui"), {}, dl.not_installed_notice(dl.platform_key()), "Home", []),
         (("hub", "--gpui"), good, dl.NOTICE_NOT_SET_UP, "Home", [probe]),
         (("hub", "--gpui", "--page", "Home"), good, dl.NOTICE_NOT_SET_UP, "Home", [probe]),
         (("hub", "--page", "hot phrases"), {**good, "LOCALFLOW_UI": "gpui"}, dl.NOTICE_NOT_SET_UP,
@@ -3377,7 +3377,7 @@ def test_cli_hub_gpui_notices_and_launches(hub, sandbox, tmp_path):
     # The default covers a set-up LocalFlow only; rows that reach a launch carry `set_up`.
     set_up = _hub_config(tmp_path, "set-up.toml", "config_version = 2\n\n[setup]\nversion = 1\n")
     cases = [
-        (("hub", "--gpui"), {}, dl.NOTICE_NOT_INSTALLED, "Home", []),
+        (("hub", "--gpui"), {}, dl.not_installed_notice(dl.platform_key()), "Home", []),
         (("hub", "--gpui"), {"LOCALFLOW_DESKTOP_BIN": "lf-desktop"}, dl.NOTICE_BAD_OVERRIDE, "Home", []),
         (("hub", "--gpui", "--page", "ask"), {"LOCALFLOW_DESKTOP_BIN": str(tmp_path / "missing")},
          dl.NOTICE_BAD_OVERRIDE, "Ask", []),
