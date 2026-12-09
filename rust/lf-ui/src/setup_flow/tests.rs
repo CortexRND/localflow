@@ -677,8 +677,14 @@ fn recommend_follows_ram_and_apple_silicon() {
 
 #[test]
 fn fast_llm_is_recommended_for_a_larger_primary_on_16_gb() {
-    assert_eq!(recommend_fast_llm(16.0, Some("llama3.2:3b")), "qwen2.5:1.5b");
-    assert_eq!(recommend_fast_llm(32.0, Some("llama3.1:8b")), "qwen2.5:1.5b");
+    assert_eq!(
+        recommend_fast_llm(16.0, Some("llama3.2:3b")),
+        "qwen2.5:1.5b"
+    );
+    assert_eq!(
+        recommend_fast_llm(32.0, Some("llama3.1:8b")),
+        "qwen2.5:1.5b"
+    );
     assert_eq!(recommend_fast_llm(15.9, Some("llama3.2:3b")), "");
     assert_eq!(recommend_fast_llm(16.0, Some("qwen2.5:1.5b")), "");
     assert_eq!(recommend_fast_llm(16.0, Some("gemma3:1b")), "");
@@ -722,8 +728,15 @@ fn first_run_choices_carry_the_recommended_fast_model() {
 #[test]
 fn config_update_writes_the_fast_model_only_when_it_fits() {
     let current = Config::defaults_for(false);
-    let mut choices =
-        SetupChoices::new_for(false, "fw-base", Some("llama3.2:3b"), "", "alt_l", None, false);
+    let mut choices = SetupChoices::new_for(
+        false,
+        "fw-base",
+        Some("llama3.2:3b"),
+        "",
+        "alt_l",
+        None,
+        false,
+    );
     choices.llm_fast_id = "qwen2.5:1.5b".into();
     let update = config_update(&choices, &current).unwrap();
     assert_eq!(update["llm"]["fast_model"], json!("qwen2.5:1.5b"));
@@ -739,16 +752,29 @@ fn config_update_writes_the_fast_model_only_when_it_fits() {
 
 #[test]
 fn apply_pulls_a_new_fast_model_or_drops_it() {
-    let mut choices =
-        SetupChoices::new_for(false, "fw-base", Some("llama3.2:3b"), "", "alt_l", None, false);
+    let mut choices = SetupChoices::new_for(
+        false,
+        "fw-base",
+        Some("llama3.2:3b"),
+        "",
+        "alt_l",
+        None,
+        false,
+    );
     choices.llm_fast_id = "qwen2.5:1.5b".into();
 
     let mut ready = platform();
     ready.ensure_ollama = Ok(());
     let store = memory_store(Config::defaults_for(false));
     apply(&choices, &store, &ready, &no_agent()).unwrap();
-    assert_eq!(*ready.ensured.lock().unwrap(), vec!["qwen2.5:1.5b".to_string()]);
-    assert_eq!(store.saved()[0].field_str("llm_fast_model"), Some("qwen2.5:1.5b"));
+    assert_eq!(
+        *ready.ensured.lock().unwrap(),
+        vec!["qwen2.5:1.5b".to_string()]
+    );
+    assert_eq!(
+        store.saved()[0].field_str("llm_fast_model"),
+        Some("qwen2.5:1.5b")
+    );
 
     // Ollama unavailable (the default fake): never route light dictation to a
     // model that is not there.
@@ -764,7 +790,10 @@ fn apply_pulls_a_new_fast_model_or_drops_it() {
     kept.forbid_ollama_probe = true;
     let store = memory_store(cfg(&[("llm_fast_model", json!("qwen2.5:1.5b"))]));
     apply(&choices, &store, &kept, &no_agent()).unwrap();
-    assert_eq!(store.saved()[0].field_str("llm_fast_model"), Some("qwen2.5:1.5b"));
+    assert_eq!(
+        store.saved()[0].field_str("llm_fast_model"),
+        Some("qwen2.5:1.5b")
+    );
 }
 
 #[test]

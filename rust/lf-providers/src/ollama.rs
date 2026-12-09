@@ -209,9 +209,7 @@ impl OllamaLlm {
             // request once more without it (Python `_generate`).
             let detail = response.text().map_err(|e| http::error_text(&e))?;
             if !detail.to_lowercase().contains("think") {
-                return Err(format!(
-                    "400 Client Error: Bad Request for url: {url}"
-                ));
+                return Err(format!("400 Client Error: Bad Request for url: {url}"));
             }
             if let Some(fields) = body.as_object_mut() {
                 fields.remove("think");
@@ -351,7 +349,10 @@ mod tests {
             MockResponse::json(400, r#"{"error":"invalid option provided: think"}"#),
             MockResponse::json(200, r#"{"response":"ok"}"#),
         ]);
-        assert_eq!(llm(&server).complete("sys", "text", Some(70)).unwrap(), "ok");
+        assert_eq!(
+            llm(&server).complete("sys", "text", Some(70)).unwrap(),
+            "ok"
+        );
         assert_eq!(server.requests().len(), 2);
         assert_eq!(server.request(0).json()["think"], json!(false));
         let retry = server.request(1).json();
@@ -368,7 +369,10 @@ mod tests {
             MockResponse::json(200, r#"{"response":"unused"}"#),
         ]);
         let err = llm(&server).complete("sys", "text", None).unwrap_err().0;
-        assert!(err.starts_with("Ollama completion failed: 400 Client Error"), "{err}");
+        assert!(
+            err.starts_with("Ollama completion failed: 400 Client Error"),
+            "{err}"
+        );
         assert_eq!(server.requests().len(), 1);
     }
 

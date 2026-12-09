@@ -740,10 +740,7 @@ pub fn ensure_ollama_model_at(base_url: &str, model: &str) -> std::result::Resul
         return Ok(());
     }
     lf_providers::ollama::OllamaLlm::new(base_url, model, 120, 2048)
-        .pull(
-            &|_, _, _| {},
-            &std::sync::atomic::AtomicBool::new(false),
-        )
+        .pull(&|_, _, _| {}, &std::sync::atomic::AtomicBool::new(false))
         .map_err(|e| e.0)
 }
 
@@ -950,7 +947,10 @@ pub fn recommend(hw: &HardwareInfo, platform: &dyn SetupPlatform) -> (String, Op
 pub const FAST_CLEANUP_MODEL: &str = "qwen2.5:1.5b";
 
 fn llm_model_by_id(model_id: &str) -> Option<LlmModel> {
-    LLM_MODELS.iter().find(|model| model.id == model_id).cloned()
+    LLM_MODELS
+        .iter()
+        .find(|model| model.id == model_id)
+        .cloned()
 }
 
 /// `models.recommend_fast_llm`: with at least 16 GB and a catalog primary
@@ -972,7 +972,10 @@ pub fn fast_llm_fits(primary_llm_id: &str, fast_llm_id: &str) -> bool {
     if fast_llm_id.is_empty() || fast_llm_id == primary_llm_id {
         return false;
     }
-    match (llm_model_by_id(primary_llm_id), llm_model_by_id(fast_llm_id)) {
+    match (
+        llm_model_by_id(primary_llm_id),
+        llm_model_by_id(fast_llm_id),
+    ) {
         (Some(primary), Some(fast)) => primary.size_mb > fast.size_mb,
         _ => true,
     }
@@ -1393,8 +1396,7 @@ pub fn initial_choices(
 pub fn effective_fast_model(choices: &SetupChoices) -> String {
     match &choices.llm_id {
         Some(primary)
-            if choices.llm_provider == "ollama"
-                && fast_llm_fits(primary, &choices.llm_fast_id) =>
+            if choices.llm_provider == "ollama" && fast_llm_fits(primary, &choices.llm_fast_id) =>
         {
             choices.llm_fast_id.clone()
         }
