@@ -591,7 +591,7 @@ whole-process wall time and peak RSS, including startup.
 ### Speaker labels
 
 Rust ports the speaker labels, routes and commands of the Python runtime (see the
-[top-level README](../README.md#speaker-labels-and-recognition)), with the differences
+[docs/meetings.md](../docs/meetings.md#speaker-labels-and-recognition)), with the differences
 below.
 
 * **Build and models.** Capture-time labelling needs

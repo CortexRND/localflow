@@ -261,7 +261,7 @@ release notes:
 > this release and open it again:
 > `xattr -d com.apple.quarantine ~/Downloads/LocalFlow-Installer.dmg`.
 > After the DMG opens, allow **Install LocalFlow** and the app under System
-> Settings > Privacy & Security > **Open Anyway**, as described in the README.
+> Settings > Privacy & Security > **Open Anyway**, as described in the [installation guide](https://github.com/CortexRND/localflow/blob/main/docs/installation.md).
 
 ### macOS app note for release notes
 

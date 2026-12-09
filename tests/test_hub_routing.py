@@ -380,7 +380,7 @@ def test_legacy_hot_phrases_app_is_an_alias_for_the_hub_page(tmp_path, monkeypat
     assert routed == [["--page", "Hot Phrases"]]
 
 
-def test_readme_points_at_the_hub_and_the_optional_alias():
-    readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    assert "Hot Phrases page" in readme
-    assert "compatibility alias" in readme
+def test_dictation_docs_point_at_the_hub_and_the_optional_alias():
+    docs = (ROOT / "docs/dictation.md").read_text(encoding="utf-8")
+    assert "Hot Phrases page" in docs
+    assert "compatibility alias" in docs

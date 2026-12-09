@@ -977,7 +977,7 @@ returns to where it was when the dialog closes.
 ## Ask and LocalFlow's MCP tools
 
 Ask answers with the model configured on the Models page, which calls
-LocalFlow's own read-only [MCP server](../../README.md#mcp-server-for-agents)
+LocalFlow's own read-only [MCP server](../../docs/recall-and-mcp.md#mcp-server-for-agents)
 (`search_dictations`, `get_dictation`, `search_prompts`, `get_prompt`). Each call
 is shown inline as a card with its name, arguments, status (Running, Done or
 Error) and, when expanded, a preview of the result. Follow-up questions send
