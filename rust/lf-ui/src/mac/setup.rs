@@ -3732,7 +3732,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(context.choices.stt_id, "fw-tiny");
-        assert_eq!(context.choices.llm_id, None);
+        assert_eq!(context.choices.llm_id.as_deref(), Some("qwen2.5:1.5b"));
         assert_eq!(context.models.len(), 7);
         assert!(context
             .models
