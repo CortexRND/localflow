@@ -1111,6 +1111,7 @@ class SetupWindow:
                 prompt_hotkey=self.choices.prompt_hotkey,
                 pause_media_while_dictating=bool(self.pause_media_var.get()),
                 max_recording_seconds=self.choices.max_recording_seconds,
+                llm_fast_id=self.choices.llm_fast_id,
             )
         self._mic_error = ""
         self.step = min(6, self.step + 1)

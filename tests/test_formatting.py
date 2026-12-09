@@ -99,7 +99,7 @@ def test_cleanup_prompt_snapshots_and_fallback():
     calls = []
 
     class LLM:
-        def complete(self, system, user):
+        def complete(self, system, user, *, max_tokens=None):
             calls.append((system, user))
             return "cleaned"
 
@@ -123,11 +123,11 @@ def test_cleanup_prompt_snapshots_and_fallback():
     )
 
     class EmptyLLM:
-        def complete(self, _system, _user):
+        def complete(self, _system, _user, *, max_tokens=None):
             return ""
 
     class FailedLLM:
-        def complete(self, _system, _user):
+        def complete(self, _system, _user, *, max_tokens=None):
             raise RuntimeError("offline")
 
     assert Cleaner(EmptyLLM()).clean("unchanged") == "unchanged"
@@ -139,7 +139,7 @@ def test_cleaner_strips_one_leading_text_label_and_falls_back_if_empty():
         def __init__(self, response):
             self.response = response
 
-        def complete(self, _system, _user):
+        def complete(self, _system, _user, *, max_tokens=None):
             return self.response
 
     assert Cleaner(LLM("tExT:\n  cleaned output")).clean("input") == "cleaned output"

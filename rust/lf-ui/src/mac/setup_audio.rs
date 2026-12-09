@@ -30,6 +30,9 @@ impl SetupPlatform for NativeSetupPlatform {
     fn ollama_running(&self, url: &str) -> Option<bool> {
         HostPlatform.ollama_running(url)
     }
+    fn ensure_ollama_model(&self, base_url: &str, model: &str) -> Result<(), String> {
+        HostPlatform.ensure_ollama_model(base_url, model)
+    }
     fn input_devices(&self) -> Result<Vec<String>, String> {
         Ok(lf_audio::list_input_devices())
     }

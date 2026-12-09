@@ -22,7 +22,7 @@ BASH = shutil.which("bash") if os.name != "nt" else None
 
 def test_release_versions_and_installer_hashes_are_consistent():
     version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
-    assert version == "0.2.6"
+    assert version == "0.2.7"
     assert f'LOCALFLOW_RELEASE="v{version}"' in (ROOT / "install.sh").read_text(encoding="utf-8")
     assert f"$LocalflowRelease = 'v{version}'" in (ROOT / "install.ps1").read_text(encoding="utf-8")
     cmd = (ROOT / "packaging/windows/Install LocalFlow.cmd").read_bytes()
@@ -93,7 +93,7 @@ def test_install_sh_pins_no_release_commit():
 
 
 # Number of README one-liners expected per installer (install.sh has a plain
-# and a --with-ollama variant).
+# and a --no-ollama variant).
 README_INSTALLER_COMMANDS = {"install.sh": 2, "install.ps1": 1}
 
 

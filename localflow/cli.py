@@ -1588,6 +1588,7 @@ def _setup_cli(
             defaults.prompt_hotkey,
             defaults.pause_media_while_dictating,
             defaults.max_recording_seconds,
+            defaults.llm_fast_id,
         )
         try:
             path = apply(choices)
@@ -1705,6 +1706,7 @@ def _setup_cli(
         defaults.prompt_hotkey,
         pause_media,
         defaults.max_recording_seconds,
+        defaults.llm_fast_id,
     )
     try:
         path = apply(choices)

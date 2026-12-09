@@ -83,7 +83,7 @@ jobs:
       - name: Install Python and seed its login agent without loading it
         shell: bash
         run: |
-          LOCALFLOW_RUNTIME=python ./install.sh --no-launch
+          LOCALFLOW_RUNTIME=python LOCALFLOW_NO_OLLAMA=1 ./install.sh --no-launch
           test ! -f "$HOME/Library/LaunchAgents/com.cortexrnd.localflow.plist"
           .venv/bin/python - <<'PY'
           from localflow.launchagent import _plist_path, plist_content
@@ -104,11 +104,11 @@ jobs:
         run: |
           app="$HOME/Applications/LocalFlow.app"
           agent="$HOME/Library/LaunchAgents/com.cortexrnd.localflow.plist"
-          LOCALFLOW_UI=legacy ./install.sh --no-launch
+          LOCALFLOW_UI=legacy LOCALFLOW_NO_OLLAMA=1 ./install.sh --no-launch
           echo RUST_FIRST_AGENT
           plutil -convert json -o - "$agent"
           echo
-          LOCALFLOW_UI=legacy ./install.sh --no-launch
+          LOCALFLOW_UI=legacy LOCALFLOW_NO_OLLAMA=1 ./install.sh --no-launch
           echo RUST_REPEAT_AGENT
           plutil -convert json -o - "$agent"
           echo
@@ -136,11 +136,11 @@ jobs:
         run: |
           app="$HOME/Applications/LocalFlow.app"
           agent="$HOME/Library/LaunchAgents/com.cortexrnd.localflow.plist"
-          LOCALFLOW_RUNTIME=python ./install.sh --no-launch
+          LOCALFLOW_RUNTIME=python LOCALFLOW_NO_OLLAMA=1 ./install.sh --no-launch
           echo PYTHON_RESTORED_AGENT
           plutil -convert json -o - "$agent"
           echo
-          LOCALFLOW_RUNTIME=python ./install.sh --no-launch
+          LOCALFLOW_RUNTIME=python LOCALFLOW_NO_OLLAMA=1 ./install.sh --no-launch
           echo PYTHON_REPEAT_AGENT
           plutil -convert json -o - "$agent"
           echo
@@ -234,7 +234,7 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         run: |
-          ./install.sh --no-launch
+          LOCALFLOW_NO_OLLAMA=1 ./install.sh --no-launch
           test -f "$HOME/.local/share/applications/localflow-setup.desktop"
           if command -v desktop-file-validate >/dev/null 2>&1; then
             desktop-file-validate "$HOME/.local/share/applications/localflow-setup.desktop"
@@ -245,7 +245,7 @@ jobs:
         if: runner.os == 'macOS'
         shell: bash
         run: |
-          LOCALFLOW_RUNTIME=python ./install.sh --no-launch
+          LOCALFLOW_RUNTIME=python LOCALFLOW_NO_OLLAMA=1 ./install.sh --no-launch
           test -f "$HOME/Applications/LocalFlow Setup.app/Contents/Info.plist"
           .venv/bin/lf --help
       - name: Install and verify on Windows
@@ -356,6 +356,7 @@ jobs:
       LOCALFLOW_REPO_URL: ${{ github.workspace }}
       LOCALFLOW_REF: ${{ github.sha }}
       LOCALFLOW_NO_LAUNCH: '1'
+      LOCALFLOW_NO_OLLAMA: '1'
     steps:
       - uses: actions/checkout@v4
         with:

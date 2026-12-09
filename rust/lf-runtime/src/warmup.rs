@@ -14,8 +14,10 @@ use crate::settings::{bool_field, str_field};
 
 /// A successful warm-up is trusted this long before another is sent.
 pub const WARM_INTERVAL: Duration = Duration::from_secs(60);
-/// Matches Ollama's default; the next real request resets it anyway.
-pub const WARM_KEEP_ALIVE: &str = "5m";
+/// The same keep-alive every cleanup request sends
+/// (`lf_providers::ollama::KEEP_ALIVE`), so a warmed model stays loaded
+/// between dictations.
+pub const WARM_KEEP_ALIVE: &str = lf_providers::ollama::KEEP_ALIVE;
 
 pub type WarmFn = Arc<dyn Fn(&Config) -> Result<(), String> + Send + Sync>;
 
@@ -254,6 +256,12 @@ mod tests {
                 .is_none());
         }
         assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn warm_model_stays_loaded_as_long_as_cleanup_requests_keep_it() {
+        assert_eq!(WARM_KEEP_ALIVE, "30m");
+        assert_eq!(WARM_KEEP_ALIVE, lf_providers::ollama::KEEP_ALIVE);
     }
 
     #[test]

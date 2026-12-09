@@ -15,6 +15,9 @@ pub struct OllamaLlm {
 pub const DEFAULT_TIMEOUT: i64 = 120;
 pub const DEFAULT_NUM_CTX: i64 = 8192;
 pub const HEALTH_TIMEOUT: i64 = 3;
+/// How long Ollama keeps the model loaded after a cleanup request (Python
+/// `llm_ollama.KEEP_ALIVE`; `lf_runtime::warmup::WARM_KEEP_ALIVE`).
+pub const KEEP_ALIVE: &str = "30m";
 
 impl OllamaLlm {
     /// Stream a real pull to completion; EOF without success is an error.
@@ -142,14 +145,19 @@ impl OllamaLlm {
         } else {
             format!("{system}\n\n{user}")
         };
+        // The system prompt and text stay one combined `prompt`; small models
+        // follow it better than a separate `system` field.
         json!({
             "model": self.model,
             "prompt": prompt,
             "options": {
                 "num_ctx": self.num_ctx,
                 "num_predict": max_tokens.unwrap_or(-1),
+                "temperature": 0,
             },
             "stream": false,
+            "keep_alive": KEEP_ALIVE,
+            "think": false,
         })
     }
 
@@ -189,12 +197,34 @@ impl OllamaLlm {
         max_tokens: Option<i64>,
     ) -> Result<String, String> {
         let client = http::client(self.timeout)?;
-        let body = self.generate_body(system, user, max_tokens);
-        let data = http::send_json(
-            client
-                .post(format!("{}/api/generate", self.base_url))
-                .json(&body),
-        )?;
+        let url = format!("{}/api/generate", self.base_url);
+        let mut body = self.generate_body(system, user, max_tokens);
+        let mut response = client
+            .post(&url)
+            .json(&body)
+            .send()
+            .map_err(|e| http::error_text(&e))?;
+        if response.status().as_u16() == 400 {
+            // An Ollama too old for `think` rejects it by name: send the
+            // request once more without it (Python `_generate`).
+            let detail = response.text().map_err(|e| http::error_text(&e))?;
+            if !detail.to_lowercase().contains("think") {
+                return Err(format!(
+                    "400 Client Error: Bad Request for url: {url}"
+                ));
+            }
+            if let Some(fields) = body.as_object_mut() {
+                fields.remove("think");
+            }
+            response = client
+                .post(&url)
+                .json(&body)
+                .send()
+                .map_err(|e| http::error_text(&e))?;
+        }
+        http::raise_for_status(&response)?;
+        let text = response.text().map_err(|e| http::error_text(&e))?;
+        let data: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
         let text = match http::dict_get(&data, "response")? {
             None => "",
             Some(value) => http::as_str(value, "strip")?,
@@ -306,11 +336,51 @@ mod tests {
             json!({
                 "model": "llama3.2:3b",
                 "prompt": "sys\n\nuser text",
-                "options": {"num_ctx": 4096, "num_predict": -1},
+                "options": {"num_ctx": 4096, "num_predict": -1, "temperature": 0},
                 "stream": false,
+                "keep_alive": "30m",
+                "think": false,
             })
         );
         assert!(request.header("authorization").is_none());
+    }
+
+    #[test]
+    fn complete_retries_once_without_think_for_an_older_ollama() {
+        let server = MockServer::start(vec![
+            MockResponse::json(400, r#"{"error":"invalid option provided: think"}"#),
+            MockResponse::json(200, r#"{"response":"ok"}"#),
+        ]);
+        assert_eq!(llm(&server).complete("sys", "text", Some(70)).unwrap(), "ok");
+        assert_eq!(server.requests().len(), 2);
+        assert_eq!(server.request(0).json()["think"], json!(false));
+        let retry = server.request(1).json();
+        assert!(retry.get("think").is_none());
+        assert_eq!(retry["keep_alive"], "30m");
+        assert_eq!(retry["options"]["num_predict"], 70);
+        assert_eq!(retry["options"]["temperature"], 0);
+    }
+
+    #[test]
+    fn complete_does_not_retry_other_bad_requests() {
+        let server = MockServer::start(vec![
+            MockResponse::json(400, r#"{"error":"model is required"}"#),
+            MockResponse::json(200, r#"{"response":"unused"}"#),
+        ]);
+        let err = llm(&server).complete("sys", "text", None).unwrap_err().0;
+        assert!(err.starts_with("Ollama completion failed: 400 Client Error"), "{err}");
+        assert_eq!(server.requests().len(), 1);
+    }
+
+    #[test]
+    fn complete_reports_a_think_retry_that_fails_again() {
+        let server = MockServer::start(vec![
+            MockResponse::json(400, r#"{"error":"think not supported"}"#),
+            MockResponse::json(500, r#"{"error":"boom"}"#),
+        ]);
+        let err = llm(&server).complete("sys", "text", None).unwrap_err().0;
+        assert!(err.contains("500 Server Error"), "{err}");
+        assert_eq!(server.requests().len(), 2);
     }
 
     #[test]

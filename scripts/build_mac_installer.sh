@@ -125,7 +125,7 @@ cat >"$APP/Contents/Info.plist" <<EOF
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.2.6</string>
+    <string>0.2.7</string>
     <key>LSArchitecturePriority</key>
     <array>
         <string>arm64</string>
@@ -175,6 +175,8 @@ echo "Install LocalFlow"
 echo
 echo "Installing LocalFlow — this takes a few minutes; LocalFlow will open when done."
 echo "Afterwards, find it in Applications → LocalFlow."
+echo "It also sets up Ollama with a small local cleanup model when it can"
+echo "(Homebrew and a network connection); otherwise it says so and carries on."
 echo
 bash "$INSTALLER"
 status=$?
@@ -307,7 +309,13 @@ Monitoring for the new app. The previous app is kept in
 For a screen reader (VoiceOver), or on macOS older than 13, install the
 previous AppKit app instead:
   LOCALFLOW_UI=legacy bash ~/.localflow/app/install.sh
-Audio and speech recognition stay on your Mac.
+For local transcript cleanup the installer also installs and starts Ollama
+(with Homebrew) and downloads the small qwen2.5:1.5b cleanup model (about
+1 GB). Without Homebrew or a network connection it prints a warning and
+installs LocalFlow anyway; set up cleanup later in LocalFlow. To skip it, run
+in Terminal:
+  bash ~/.localflow/app/install.sh --no-ollama
+Audio, speech recognition and cleanup stay on your Mac.
 '
 
 if [[ "$(uname -s)" == "Darwin" ]] && command -v hdiutil >/dev/null 2>&1; then

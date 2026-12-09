@@ -3,7 +3,7 @@ set -euo pipefail
 
 # The release a default install downloads and verifies. Keep synchronized
 # with package metadata and the other release launchers.
-LOCALFLOW_RELEASE="v0.2.6"
+LOCALFLOW_RELEASE="v0.2.7"
 LOCALFLOW_VERSION="${LOCALFLOW_RELEASE#v}"
 # Default installs trust only the release's source archive, checked against the
 # release's SHA256SUMS. There is deliberately no pinned git commit: a release is
@@ -16,13 +16,17 @@ RELEASE_BASE_URL="${LOCALFLOW_RELEASE_BASE_URL:-https://github.com/CortexRND/loc
 
 usage() {
     cat <<EOF
-Usage: install.sh [--with-ollama] [--no-launch] [--no-system-deps] [--uninstall] [--rollback] [--help]
+Usage: install.sh [--no-ollama] [--ollama-model <tag>] [--no-launch] [--no-system-deps] [--uninstall] [--rollback] [--help]
 
 Install LocalFlow on macOS or Linux. Piped installs use ~/.localflow/app.
 
 Options:
-  --with-ollama     Install and start Ollama
-  --no-launch       Do not open the setup wizard after installation
+  --no-ollama       Do not install or start Ollama, or pull a cleanup model
+  --with-ollama     Install and start Ollama (the default; kept for
+                    compatibility)
+  --ollama-model <tag>
+                    Ollama cleanup model to pull (default: $DEFAULT_OLLAMA_MODEL)
+  --no-launch      Do not open the setup wizard after installation
   --no-system-deps  Skip Linux package-manager installs
   --uninstall      On macOS, remove either runtime's app bundles, the app
                     backup (~/.localflow/app-backup) and the LaunchAgent
@@ -45,7 +49,9 @@ Environment:
   LOCALFLOW_APP_ARCHIVE    Absolute path of a LocalFlow-<ver>-macos-<arch>.tar.gz
                            app archive (with its .sha256 beside it) to install
                            instead of the release download; not release-verified
+  LOCALFLOW_NO_OLLAMA=1    Same as --no-ollama
   LOCALFLOW_WITH_OLLAMA=1  Same as --with-ollama
+  LOCALFLOW_OLLAMA_MODEL   Same as --ollama-model
   LOCALFLOW_NO_LAUNCH=1    Same as --no-launch
   LOCALFLOW_HOME           Install location
   LOCALFLOW_REPO_URL       Git repository URL or local path (LOCALFLOW_REF git
@@ -88,10 +94,18 @@ for Microphone, Accessibility and Input Monitoring because the app changed.
 LOCALFLOW_UI=legacy needs the Xcode Command Line Tools; accept the dialog when
 prompted. For the Python app, run LOCALFLOW_RUNTIME=python bash install.sh; it
 can provision Python using uv.
+
+By default the installer also installs and starts Ollama and pulls the
+$DEFAULT_OLLAMA_MODEL cleanup model. Any failure there (offline, no Homebrew,
+no sudo) only prints a warning: LocalFlow is installed either way, and
+cleanup can be set up later in the app.
 EOF
 }
 
-WITH_OLLAMA=0
+# The small local cleanup model provisioned by default (models.FAST_CLEANUP_MODEL).
+DEFAULT_OLLAMA_MODEL="qwen2.5:1.5b"
+WITH_OLLAMA=1
+OLLAMA_MODEL="${LOCALFLOW_OLLAMA_MODEL:-$DEFAULT_OLLAMA_MODEL}"
 NO_LAUNCH=0
 NO_SYSTEM_DEPS=0
 UNINSTALL=0
@@ -103,6 +117,9 @@ case "$RUNTIME" in
 esac
 OS="$(uname -s)"
 if [[ "${LOCALFLOW_RUNTIME+x}" != x && "$OS" == Darwin ]]; then RUNTIME=rust; fi
+if [[ "${LOCALFLOW_NO_OLLAMA:-0}" == "1" ]]; then
+    WITH_OLLAMA=0
+fi
 if [[ "${LOCALFLOW_WITH_OLLAMA:-0}" == "1" ]]; then
     WITH_OLLAMA=1
 fi
@@ -110,16 +127,36 @@ if [[ "${LOCALFLOW_NO_LAUNCH:-0}" == "1" ]]; then
     NO_LAUNCH=1
 fi
 
-for arg in "$@"; do
-    case "$arg" in
+# Options apply in order, so the last of --no-ollama / --with-ollama wins.
+while [[ $# -gt 0 ]]; do
+    case "$1" in
         --with-ollama) WITH_OLLAMA=1 ;;
+        --no-ollama) WITH_OLLAMA=0 ;;
+        --ollama-model)
+            if [[ $# -lt 2 || -z "$2" || "$2" == -* ]]; then
+                echo "--ollama-model needs a model tag (e.g. $DEFAULT_OLLAMA_MODEL)." >&2
+                usage >&2
+                exit 2
+            fi
+            OLLAMA_MODEL="$2"
+            shift
+            ;;
+        --ollama-model=*)
+            OLLAMA_MODEL="${1#--ollama-model=}"
+            if [[ -z "$OLLAMA_MODEL" ]]; then
+                echo "--ollama-model needs a model tag (e.g. $DEFAULT_OLLAMA_MODEL)." >&2
+                usage >&2
+                exit 2
+            fi
+            ;;
         --no-launch) NO_LAUNCH=1 ;;
         --no-system-deps) NO_SYSTEM_DEPS=1 ;;
         --uninstall) UNINSTALL=1 ;;
         --rollback) ROLLBACK=1 ;;
         -h|--help) usage; exit 0 ;;
-        *) echo "Unknown option: $arg" >&2; usage >&2; exit 2 ;;
+        *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
     esac
+    shift
 done
 
 # Which native app the Rust runtime installs on macOS: the GPUI app
@@ -927,7 +964,58 @@ wait_for_ollama() {
         sleep 1
     done
     echo "Warning: Ollama did not respond within 30 seconds; LocalFlow setup will show it as unavailable." >&2
-    return 0
+    return 1
+}
+
+# Install (when missing) and start Ollama, then pull $OLLAMA_MODEL unless it
+# is already there. Never fatal: every failure warns and returns non-zero so
+# the LocalFlow install carries on (offline, no Homebrew, no sudo, ...).
+OLLAMA_SKIP_HINT="LocalFlow works without it; install Ollama later from https://ollama.com/download and run: ollama pull $OLLAMA_MODEL"
+provision_ollama() {
+    if ! command -v ollama >/dev/null 2>&1; then
+        if [[ "$OS" == "Darwin" ]]; then
+            if ! command -v brew >/dev/null 2>&1; then
+                echo "Warning: installing Ollama requires Homebrew; skipping Ollama. $OLLAMA_SKIP_HINT" >&2
+                return 1
+            fi
+            if ! brew install ollama; then
+                echo "Warning: could not install Ollama with Homebrew; skipping Ollama. $OLLAMA_SKIP_HINT" >&2
+                return 1
+            fi
+        else
+            local ollama_installer
+            ollama_installer="$(curl -fsSL https://ollama.com/install.sh)" || ollama_installer=""
+            if [[ -z "$ollama_installer" ]] || ! printf '%s\n' "$ollama_installer" | sh; then
+                echo "Warning: could not install Ollama (offline or no permission); skipping Ollama. $OLLAMA_SKIP_HINT" >&2
+                return 1
+            fi
+        fi
+        if ! command -v ollama >/dev/null 2>&1; then
+            echo "Warning: Ollama is not on PATH after installing it; skipping Ollama. $OLLAMA_SKIP_HINT" >&2
+            return 1
+        fi
+    fi
+    if ! pgrep -x ollama >/dev/null 2>&1; then
+        local ollama_log
+        if [[ "$OS" == "Darwin" ]]; then
+            ollama_log="$HOME/Library/Logs/localflow-ollama.log"
+        else
+            ollama_log="$HOME/.local/state/localflow/ollama.log"
+        fi
+        mkdir -p "$(dirname "$ollama_log")" || true
+        nohup ollama serve >"$ollama_log" 2>&1 </dev/null &
+    fi
+    wait_for_ollama || return 1
+    # grep reads everything (no -q), so pipefail never sees an early SIGPIPE.
+    if ollama list 2>/dev/null | awk 'NR > 1 { print $1 }' | grep -Fx -- "$OLLAMA_MODEL" >/dev/null; then
+        echo "Ollama model $OLLAMA_MODEL is already installed."
+        return 0
+    fi
+    echo "Pulling the Ollama cleanup model $OLLAMA_MODEL..."
+    if ! ollama pull "$OLLAMA_MODEL"; then
+        echo "Warning: could not pull $OLLAMA_MODEL (offline?); LocalFlow setup can download a cleanup model later, or run: ollama pull $OLLAMA_MODEL" >&2
+        return 1
+    fi
 }
 
 APP_HINTS="Use LOCALFLOW_UI=legacy bash install.sh (the AppKit app, built on this Mac) or LOCALFLOW_RUNTIME=python bash install.sh."
@@ -1319,26 +1407,7 @@ fi
 fi
 
 if [[ "$WITH_OLLAMA" -eq 1 ]]; then
-    if [[ "$OS" == "Darwin" ]]; then
-        if ! command -v ollama >/dev/null 2>&1; then
-            command -v brew >/dev/null 2>&1 || { echo "Installing Ollama requires Homebrew. Install Ollama from https://ollama.com/download/mac or rerun without --with-ollama." >&2; exit 1; }
-            brew install ollama
-        fi
-        if ! pgrep -x ollama >/dev/null 2>&1; then
-            mkdir -p "$HOME/Library/Logs"
-            nohup ollama serve >"$HOME/Library/Logs/localflow-ollama.log" 2>&1 </dev/null &
-        fi
-    else
-        if ! command -v ollama >/dev/null 2>&1; then
-            curl -fsSL https://ollama.com/install.sh | sh
-        fi
-        if ! pgrep -x ollama >/dev/null 2>&1; then
-            mkdir -p "$HOME/.local/state/localflow"
-            nohup ollama serve >"$HOME/.local/state/localflow/ollama.log" \
-                2>&1 </dev/null &
-        fi
-    fi
-    wait_for_ollama
+    provision_ollama || true
 fi
 
 if [[ "$RUNTIME" == rust ]]; then

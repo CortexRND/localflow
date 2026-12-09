@@ -258,14 +258,36 @@ pub fn stt_models() -> Vec<SttModel> {
     models
 }
 
-/// Ollama manifest sizes measured 2026-10-30 (`models.LLM_MODELS`).
-pub const LLM_MODELS: [LlmModel; 7] = [
+/// Ollama manifest sizes measured 2026-10-30; the small qwen2.5/gemma3
+/// entries on Ollama 0.40.21 (`models.LLM_MODELS`).
+pub const LLM_MODELS: [LlmModel; 10] = [
+    LlmModel {
+        id: "qwen2.5:0.5b",
+        label: "Qwen 2.5 · 0.5B",
+        size_mb: 398,
+        min_ram_gb: 4,
+        blurb: "Ultra-fast lightweight cleanup for low-RAM machines.",
+    },
+    LlmModel {
+        id: "gemma3:1b",
+        label: "Gemma 3 · 1B",
+        size_mb: 806,
+        min_ram_gb: 4,
+        blurb: "Compact Google model for light dictation cleanup.",
+    },
+    LlmModel {
+        id: "qwen2.5:1.5b",
+        label: "Qwen 2.5 · 1.5B",
+        size_mb: 986,
+        min_ram_gb: 4,
+        blurb: "Fast, accurate default for local dictation cleanup.",
+    },
     LlmModel {
         id: "llama3.2:1b",
         label: "Llama 3.2 · 1B",
         size_mb: 1321,
         min_ram_gb: 8,
-        blurb: "The lightest cleanup option.",
+        blurb: "A light Llama cleanup option.",
     },
     LlmModel {
         id: "llama3.2:3b",
@@ -392,6 +414,14 @@ pub trait SetupPlatform {
     fn input_monitoring_granted(&self) -> Option<bool>;
     /// `models.detect_hardware()`.
     fn detect_hardware(&self) -> std::result::Result<HardwareInfo, String>;
+
+    /// `setup_flow.ensure_fast_model`'s Ollama step: list the installed
+    /// models and pull `model` when it is missing (blocking). The default
+    /// reports Ollama unavailable, so nothing is pulled.
+    fn ensure_ollama_model(&self, base_url: &str, model: &str) -> std::result::Result<(), String> {
+        let _ = (base_url, model);
+        Err("Ollama is not available here".to_string())
+    }
 
     /// `sys.platform == "darwin"`.
     fn is_darwin(&self) -> bool {
@@ -688,6 +718,33 @@ impl SetupPlatform for HostPlatform {
     fn detect_hardware(&self) -> std::result::Result<HardwareInfo, String> {
         detect_host_hardware()
     }
+    fn ensure_ollama_model(&self, base_url: &str, model: &str) -> std::result::Result<(), String> {
+        ensure_ollama_model_at(base_url, model)
+    }
+}
+
+/// The real Ollama step of [`SetupPlatform::ensure_ollama_model`]: list the
+/// installed models (`OllamaClient.installed`) and pull `model` without
+/// progress when it is missing.
+pub fn ensure_ollama_model_at(base_url: &str, model: &str) -> std::result::Result<(), String> {
+    use lf_providers::LlmProvider as _;
+    let base_url = if base_url.is_empty() {
+        "http://localhost:11434"
+    } else {
+        base_url
+    };
+    let installed = lf_providers::ollama::OllamaLlm::new(base_url, "", 5, 2048)
+        .list_models()
+        .map_err(|e| e.0)?;
+    if installed.iter().any(|m| m.id == model) {
+        return Ok(());
+    }
+    lf_providers::ollama::OllamaLlm::new(base_url, model, 120, 2048)
+        .pull(
+            &|_, _, _| {},
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+        .map_err(|e| e.0)
 }
 
 /// Scriptable in-memory [`SetupPlatform`] for tests and previews.
@@ -709,6 +766,11 @@ pub struct FakeSetupPlatform {
     pub hardware: std::result::Result<HardwareInfo, String>,
     /// Calls that must not happen (Python tests' `AssertionError` probes).
     pub forbid_ollama_probe: bool,
+    /// What [`SetupPlatform::ensure_ollama_model`] answers (default: Ollama
+    /// unavailable, nothing pulled).
+    pub ensure_ollama: std::result::Result<(), String>,
+    /// Every model `ensure_ollama_model` was asked for.
+    pub ensured: Arc<Mutex<Vec<String>>>,
 }
 
 impl Default for FakeSetupPlatform {
@@ -726,6 +788,8 @@ impl Default for FakeSetupPlatform {
             input_monitoring: None,
             hardware: Ok(HardwareInfo::new("Linux", "x86_64", 8.0, false, 50.0)),
             forbid_ollama_probe: false,
+            ensure_ollama: Err("Ollama is not available here".to_string()),
+            ensured: Arc::new(Mutex::new(Vec::new())),
         }
     }
 }
@@ -765,6 +829,13 @@ impl SetupPlatform for FakeSetupPlatform {
     }
     fn detect_hardware(&self) -> std::result::Result<HardwareInfo, String> {
         self.hardware.clone()
+    }
+    fn ensure_ollama_model(&self, _base_url: &str, model: &str) -> std::result::Result<(), String> {
+        assert!(!self.forbid_ollama_probe, "must not probe Ollama");
+        if let Ok(mut ensured) = self.ensured.lock() {
+            ensured.push(model.to_string());
+        }
+        self.ensure_ollama.clone()
     }
 }
 
@@ -867,12 +938,44 @@ pub fn recommend(hw: &HardwareInfo, platform: &dyn SetupPlatform) -> (String, Op
     };
     let llm_id = if hw.ram_gb >= 16.0 {
         Some("llama3.2:3b".to_string())
-    } else if hw.ram_gb >= 8.0 {
-        Some("llama3.2:1b".to_string())
+    } else if hw.ram_gb >= 4.0 {
+        Some(FAST_CLEANUP_MODEL.to_string())
     } else {
         None
     };
     (stt_id.to_string(), llm_id)
+}
+
+/// The small model light dictation routes to (`models.FAST_CLEANUP_MODEL`).
+pub const FAST_CLEANUP_MODEL: &str = "qwen2.5:1.5b";
+
+fn llm_model_by_id(model_id: &str) -> Option<LlmModel> {
+    LLM_MODELS.iter().find(|model| model.id == model_id).cloned()
+}
+
+/// `models.recommend_fast_llm`: with at least 16 GB and a catalog primary
+/// larger than [`FAST_CLEANUP_MODEL`] (e.g. `llama3.2:3b`), light dictation
+/// routes to the faster model; otherwise `""`.
+pub fn recommend_fast_llm(ram_gb: f64, primary_llm_id: Option<&str>) -> String {
+    let fast = llm_model_by_id(FAST_CLEANUP_MODEL);
+    match (primary_llm_id.and_then(llm_model_by_id), fast) {
+        (Some(primary), Some(fast)) if ram_gb >= 16.0 && primary.size_mb > fast.size_mb => {
+            fast.id.to_string()
+        }
+        _ => String::new(),
+    }
+}
+
+/// `models.fast_llm_fits`: the fast model differs from the primary and,
+/// when both are catalog models, is the smaller download.
+pub fn fast_llm_fits(primary_llm_id: &str, fast_llm_id: &str) -> bool {
+    if fast_llm_id.is_empty() || fast_llm_id == primary_llm_id {
+        return false;
+    }
+    match (llm_model_by_id(primary_llm_id), llm_model_by_id(fast_llm_id)) {
+        (Some(primary), Some(fast)) => primary.size_mb > fast.size_mb,
+        _ => true,
+    }
 }
 
 /// `models.stt_config`: the `{"stt": {...}}` config update for a model.
@@ -975,6 +1078,9 @@ pub struct SetupChoices {
     pub prompt_hotkey: String,
     pub pause_media_while_dictating: bool,
     pub max_recording_seconds: i64,
+    /// The light-dictation model (`llm.fast_model`); written only when it
+    /// fits the chosen primary ([`effective_fast_model`]).
+    pub llm_fast_id: String,
 }
 
 impl SetupChoices {
@@ -1026,6 +1132,7 @@ impl SetupChoices {
             prompt_hotkey: "<ctrl>+<alt>+2".to_string(),
             pause_media_while_dictating: false,
             max_recording_seconds: 1200,
+            llm_fast_id: String::new(),
         }
     }
 }
@@ -1232,6 +1339,7 @@ pub fn initial_choices(
             .field_bool("pause_media_while_dictating")
             .unwrap_or(false),
         max_recording_seconds: cfg.field_i64("max_recording_seconds").unwrap_or(1200),
+        llm_fast_id: String::new(),
     };
     if cfg.field_i64("setup_version").unwrap_or(0) > 0 {
         let mut stt_id = current_stt_id(cfg, platform);
@@ -1257,15 +1365,65 @@ pub fn initial_choices(
                 start_on_login = status != "not installed";
             }
         }
-        return Ok(common(stt_id, llm_id, start_on_login));
+        return Ok(SetupChoices {
+            llm_fast_id: text("llm_fast_model"),
+            ..common(stt_id, llm_id, start_on_login)
+        });
     }
+    let llm_fast_id = if provider == "ollama" {
+        recommend_fast_llm(hw.ram_gb, recommended_llm.as_deref())
+    } else {
+        String::new()
+    };
     let llm_id = if provider == "ollama" && platform.ollama_installed() {
         recommended_llm
     } else {
         None
     };
     // First run: start on login is checked by default on macOS.
-    Ok(common(recommended_stt, llm_id, hw.system == "Darwin"))
+    Ok(SetupChoices {
+        llm_fast_id,
+        ..common(recommended_stt, llm_id, hw.system == "Darwin")
+    })
+}
+
+/// `effective_fast_model`: the `llm.fast_model` the choices write — the
+/// chosen fast model when Ollama cleanup is on and it fits the primary,
+/// else `""`.
+pub fn effective_fast_model(choices: &SetupChoices) -> String {
+    match &choices.llm_id {
+        Some(primary)
+            if choices.llm_provider == "ollama"
+                && fast_llm_fits(primary, &choices.llm_fast_id) =>
+        {
+            choices.llm_fast_id.clone()
+        }
+        _ => String::new(),
+    }
+}
+
+/// `ensure_fast_model`: pull a newly chosen fast model Ollama does not have
+/// yet (blocking; call off the UI thread). A fast model already in
+/// `current` is kept as is without asking Ollama; a new one that cannot be
+/// listed or pulled is dropped, so light dictation never routes to a model
+/// Ollama would answer with 404.
+pub fn ensure_fast_model(
+    choices: &SetupChoices,
+    current: &Config,
+    platform: &dyn SetupPlatform,
+) -> SetupChoices {
+    let fast = effective_fast_model(choices);
+    if fast.is_empty() || Some(fast.as_str()) == current.field_str("llm_fast_model") {
+        return choices.clone();
+    }
+    let base_url = current.field_str("llm_base_url").unwrap_or("");
+    match platform.ensure_ollama_model(base_url, &fast) {
+        Ok(()) => choices.clone(),
+        Err(_) => SetupChoices {
+            llm_fast_id: String::new(),
+            ..choices.clone()
+        },
+    }
 }
 
 /// `stt_config_from_id`: the STT config update for a catalog id.
@@ -1314,10 +1472,11 @@ pub fn config_update(
             .llm_id
             .clone()
             .unwrap_or_else(|| current.field_str("llm_model").unwrap_or("").to_string());
-        root.insert(
-            "llm".into(),
-            json!({"model": model, "cleanup_enabled": choices.llm_id.is_some()}),
-        );
+        let mut llm = json!({"model": model, "cleanup_enabled": choices.llm_id.is_some()});
+        if choices.llm_id.is_some() {
+            llm["fast_model"] = json!(effective_fast_model(choices));
+        }
+        root.insert("llm".into(), llm);
     }
     Ok(updates)
 }
@@ -1411,6 +1570,9 @@ pub fn apply(
     platform: &dyn SetupPlatform,
     launch_agent: &dyn LaunchAgent,
 ) -> Result<PathBuf> {
+    // A pull can take minutes: settle the fast model before taking the
+    // config lock.
+    let choices = &ensure_fast_model(choices, &store.load()?, platform);
     let path = crate::config_write::with_lock(|| -> Result<PathBuf> {
         let current = store.load()?;
         let updates = config_update(choices, &current)?;

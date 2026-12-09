@@ -694,10 +694,8 @@ class _OllamaResponse:
 
 
 def _ollama_complete(monkeypatch, reply):
-    monkeypatch.setattr(
-        llm_ollama, "requests",
-        SimpleNamespace(post=lambda *_args, **_kwargs: _OllamaResponse(reply)),
-    )
+    session = SimpleNamespace(post=lambda *_args, **_kwargs: _OllamaResponse(reply))
+    monkeypatch.setattr(llm_ollama, "requests", SimpleNamespace(Session=lambda: session))
     return llm_ollama.OllamaLLM("http://localhost:11434", "model").complete("system", "user")
 
 

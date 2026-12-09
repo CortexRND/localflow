@@ -6,7 +6,7 @@ import shutil
 import sys
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Callable
 
 import numpy as np
@@ -21,8 +21,10 @@ from localflow.models import (
     available_stt_models,
     current_stt_id,
     detect_hardware,
+    fast_llm_fits,
     ollama_installed,
     recommend,
+    recommend_fast_llm,
     stt_config,
 )
 
@@ -55,6 +57,9 @@ class SetupChoices:
     prompt_hotkey: str = "<ctrl>+<alt>+2"
     pause_media_while_dictating: bool = False
     max_recording_seconds: int = 1200
+    # The light-dictation model (`llm.fast_model`); written only when it fits
+    # the chosen primary (`effective_fast_model`).
+    llm_fast_id: str = ""
 
 
 HOTKEY_OPTIONS = [
@@ -221,6 +226,7 @@ def initial_choices(cfg: Config, hw: HardwareInfo) -> SetupChoices:
             prompt_hotkey=cfg.prompt_hotkey,
             pause_media_while_dictating=cfg.pause_media_while_dictating,
             max_recording_seconds=cfg.max_recording_seconds,
+            llm_fast_id=cfg.llm_fast_model,
         )
     return SetupChoices(
         stt_id=recommended_stt,
@@ -241,11 +247,44 @@ def initial_choices(cfg: Config, hw: HardwareInfo) -> SetupChoices:
         prompt_hotkey=cfg.prompt_hotkey,
         pause_media_while_dictating=cfg.pause_media_while_dictating,
         max_recording_seconds=cfg.max_recording_seconds,
+        llm_fast_id=(
+            recommend_fast_llm(hw.ram_gb, recommended_llm)
+            if cfg.llm_provider == "ollama"
+            else ""
+        ),
     )
+
+
+def effective_fast_model(choices: SetupChoices) -> str:
+    """The `llm.fast_model` the choices write: the chosen fast model when
+    Ollama cleanup is on and it fits the primary, else ""."""
+    if choices.llm_provider != "ollama" or choices.llm_id is None:
+        return ""
+    return choices.llm_fast_id if fast_llm_fits(choices.llm_id, choices.llm_fast_id) else ""
+
+
+def ensure_fast_model(choices: SetupChoices, current: Config) -> SetupChoices:
+    """Pull a newly chosen fast model that Ollama does not have yet.
+
+    A fast model already in the config is kept as is (no network). A new one
+    that cannot be listed or pulled is dropped, so light dictation never
+    routes to a model Ollama would answer with 404.
+    """
+    fast = effective_fast_model(choices)
+    if not fast or fast == current.llm_fast_model:
+        return choices
+    client = OllamaClient(current.llm_base_url)
+    try:
+        if fast not in client.installed():
+            client.pull(fast, lambda _done, _total, _status: None)
+    except Exception:  # noqa: BLE001 - any failure only drops the fast model
+        return replace(choices, llm_fast_id="")
+    return choices
 
 
 def apply(choices: SetupChoices):
     current = load_config()
+    choices = ensure_fast_model(choices, current)
     updates = stt_config_from_id(choices.stt_id)
     updates.update({
         "dictation": {
@@ -269,6 +308,8 @@ def apply(choices: SetupChoices):
             "model": choices.llm_id or current.llm_model,
             "cleanup_enabled": choices.llm_id is not None,
         }
+        if choices.llm_id is not None:
+            updates["llm"]["fast_model"] = effective_fast_model(choices)
     path = save_config(apply_config_update(current, updates))
     if platform.system() == "Darwin":
         from localflow import launchagent

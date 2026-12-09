@@ -43,6 +43,14 @@ def _vocabulary_line(vocabulary: Sequence[str]) -> str | None:
     return _VOCAB_PREFIX + ", ".join(terms) + "." if terms else None
 
 
+def cleanup_max_tokens(text: str) -> int:
+    """A bound on the cleaned reply: ~3 UTF-8 bytes per token for the input,
+    half again for formatting, plus a fixed margin. Keep in step with rust
+    `cleanup::max_tokens`."""
+    est_tokens = (len(text.encode("utf-8")) + 2) // 3
+    return (est_tokens * 3) // 2 + 64
+
+
 class Cleaner:
     def __init__(self, llm: LLMProvider, fast_llm: LLMProvider | None = None):
         self.llm = llm
@@ -66,7 +74,9 @@ class Cleaner:
             prompt += "\n\n" + vocabulary_line
         try:
             llm = self.fast_llm if level == "light" and self.fast_llm is not None else self.llm
-            cleaned = llm.complete(prompt, f"Text:\n{text}")
+            cleaned = llm.complete(
+                prompt, f"Text:\n{text}", max_tokens=cleanup_max_tokens(text)
+            )
             if not cleaned:
                 return text
             cleaned = re.sub(
