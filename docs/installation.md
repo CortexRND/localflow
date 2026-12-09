@@ -15,7 +15,7 @@ can't be opened", with only **Cancel** and **Move to Trash**. There is no
 **Cancel**, not **Move to Trash**, then either:
 
 - use the verified one-line Terminal install under
-  [macOS and Linux](#macos-and-linux) (recommended; it does not need the DMG), or
+  [macOS and Linux](../README.md#macos-and-linux) (recommended; it does not need the DMG), or
 - remove the download quarantine from the DMG you got from the official
   release:
 

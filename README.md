@@ -72,7 +72,7 @@ To skip the optional Ollama cleanup-model install, use the `--no-ollama` variant
 curl -fsSLO https://raw.githubusercontent.com/CortexRND/localflow/v0.2.7/install.sh && echo "29e4862fc9379e78bbf6c0cf2a95a4ba4edee6c459cd70f32853fae3c080e2a2  install.sh" | sh -c 'if command -v sha256sum >/dev/null 2>&1; then sha256sum -c -; else shasum -a 256 -c -; fi' && bash install.sh --no-ollama
 ```
 
-The installer is pinned to release `v0.2.7`. It downloads `localflow-0.2.7.tar.gz` from that release and verifies it against the release's `SHA256SUMS` before unpacking; on macOS it also verifies the native app archive before replacing the current app. See the [installation guide](docs/installation.md#macos-and-linux) for the full verification, checkout, override, and rollback behavior.
+The installer is pinned to release `v0.2.7`. It downloads `localflow-0.2.7.tar.gz` from that release and verifies it against the release's `SHA256SUMS` before unpacking; on macOS it also verifies the native app archive before replacing the current app. See the [installation guide](docs/installation.md#macos-and-linux) for the full verification, checkout, and override behavior.
 
 ### Windows
 
