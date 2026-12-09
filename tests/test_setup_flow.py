@@ -1,21 +1,119 @@
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
 from localflow import setup_flow
 from localflow.config import Config
-from localflow.models import HardwareInfo
+from localflow.models import DownloadError, HardwareInfo
 from localflow.setup_flow import SetupChoices
 
 
-def test_initial_choices_use_hardware_recommendations_before_setup():
+def test_initial_choices_use_hardware_recommendations_before_setup(monkeypatch):
+    monkeypatch.setattr(setup_flow, "ollama_installed", lambda: True)
     choices = setup_flow.initial_choices(
         Config(),
-        HardwareInfo("Linux", "x86_64", 4, False, 50),
+        HardwareInfo("Linux", "x86_64", 3, False, 50),
     )
 
     assert choices.stt_id == "fw-tiny"
     assert choices.llm_id is None
     assert choices.hotkey == "alt_l"
+
+    small = setup_flow.initial_choices(
+        Config(), HardwareInfo("Linux", "x86_64", 4, False, 50),
+    )
+    assert (small.stt_id, small.llm_id, small.llm_fast_id) == ("fw-tiny", "qwen2.5:1.5b", "")
+
+
+def test_first_run_choices_carry_the_recommended_fast_model(monkeypatch):
+    # Kept in step with rust `first_run_choices_carry_the_recommended_fast_model`.
+    monkeypatch.setattr(setup_flow, "ollama_installed", lambda: True)
+    monkeypatch.setattr(setup_flow.platform, "system", lambda: "Linux")
+
+    big = setup_flow.initial_choices(Config(), HardwareInfo("Linux", "x86_64", 16, False, 50))
+    assert (big.llm_id, big.llm_fast_id) == ("llama3.2:3b", "qwen2.5:1.5b")
+    mid = setup_flow.initial_choices(Config(), HardwareInfo("Linux", "x86_64", 8, False, 50))
+    assert (mid.llm_id, mid.llm_fast_id) == ("qwen2.5:1.5b", "")
+    cloud = setup_flow.initial_choices(
+        Config(llm_provider="openai-compatible"), HardwareInfo("Linux", "x86_64", 16, False, 50),
+    )
+    assert cloud.llm_fast_id == ""
+    again = setup_flow.initial_choices(
+        Config(setup_version=1, llm_fast_model="my-fast"),
+        HardwareInfo("Linux", "x86_64", 16, False, 50),
+    )
+    assert again.llm_fast_id == "my-fast"
+
+
+def test_effective_fast_model_only_when_it_fits_the_primary():
+    choices = SetupChoices(
+        "fw-base", "llama3.2:3b", "", "alt_l", None, False, llm_fast_id="qwen2.5:1.5b",
+    )
+    assert setup_flow.effective_fast_model(choices) == "qwen2.5:1.5b"
+    assert setup_flow.effective_fast_model(replace(choices, llm_id="qwen2.5:1.5b")) == ""
+    assert setup_flow.effective_fast_model(replace(choices, llm_id=None)) == ""
+    assert setup_flow.effective_fast_model(
+        replace(choices, llm_provider="openai-compatible")
+    ) == ""
+
+
+class _FakeOllama:
+    """`OllamaClient` for `ensure_fast_model`: `installed` and `pull`."""
+
+    def __init__(self, models=(), error=None):
+        self.models = list(models)
+        self.error = error
+        self.pulled = []
+
+    def __call__(self, base_url):
+        self.base_url = base_url
+        return self
+
+    def installed(self):
+        if self.error:
+            raise self.error
+        return list(self.models)
+
+    def pull(self, tag, on_progress, cancel=None):
+        self.pulled.append(tag)
+        self.models.append(tag)
+
+
+def _apply_with(monkeypatch, current, client):
+    written = []
+    monkeypatch.setattr(setup_flow, "load_config", lambda: current)
+    monkeypatch.setattr(
+        setup_flow, "save_config", lambda config: written.append(config) or Path("config")
+    )
+    monkeypatch.setattr(setup_flow.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(setup_flow, "OllamaClient", client)
+    setup_flow.apply(SetupChoices(
+        "fw-base", "llama3.2:3b", "", "alt_l", None, False, llm_fast_id="qwen2.5:1.5b",
+    ))
+    return written[0]
+
+
+def test_apply_pulls_a_new_fast_model_or_drops_it(monkeypatch):
+    # Kept in step with rust `apply_pulls_a_new_fast_model_or_drops_it`.
+    missing = _FakeOllama(["llama3.2:3b"])
+    saved = _apply_with(monkeypatch, Config(), missing)
+    assert missing.pulled == ["qwen2.5:1.5b"]
+    assert (saved.llm_model, saved.llm_fast_model) == ("llama3.2:3b", "qwen2.5:1.5b")
+
+    present = _FakeOllama(["llama3.2:3b", "qwen2.5:1.5b"])
+    saved = _apply_with(monkeypatch, Config(), present)
+    assert present.pulled == []
+    assert saved.llm_fast_model == "qwen2.5:1.5b"
+
+    offline = _FakeOllama(error=DownloadError("Could not list Ollama models"))
+    saved = _apply_with(monkeypatch, Config(), offline)
+    assert (saved.llm_model, saved.llm_fast_model) == ("llama3.2:3b", "")
+
+    def never(_base_url):
+        raise AssertionError("must not probe Ollama")
+
+    saved = _apply_with(monkeypatch, Config(llm_fast_model="qwen2.5:1.5b"), never)
+    assert saved.llm_fast_model == "qwen2.5:1.5b"
 
 
 def test_initial_choices_reuse_existing_config_after_setup(monkeypatch):

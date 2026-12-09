@@ -79,7 +79,7 @@ pub fn build_ollama<C: LlmConfig>(config: &C, options: &BuildOptions) -> Option<
             &config.get_str("llm_base_url"),
             &config.get_str("llm_model"),
             or_config(options.timeout, config, "cleanup_timeout", 120),
-            or_config(options.num_ctx, config, "cleanup_num_ctx", 8192),
+            or_config(options.num_ctx, config, "cleanup_num_ctx", 2048),
         )
     })
 }

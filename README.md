@@ -4,7 +4,7 @@ Local push-to-talk dictation for macOS, with best-effort Linux and Windows suppo
 
 See the [Wispr Flow feature parity comparison](docs/wispr-parity.md) for a feature-by-feature overview.
 
-Release maintainers: [v0.2.6 asset build and publishing](docs/releasing.md).
+Release maintainers: [v0.2.7 asset build and publishing](docs/releasing.md).
 
 ## Easiest install (no Terminal needed)
 
@@ -78,8 +78,12 @@ LOCALFLOW_RUNTIME=python bash install.sh
 
 The Python fallback provisions Python with uv when needed. All apps share
 settings, history and notes. Speech models are downloaded by the selected app's
-setup wizard on first launch, not redundantly by the installer. Ollama is
-optional (`--with-ollama` requires Homebrew on macOS).
+setup wizard on first launch, not redundantly by the installer. By default
+the installer also installs and starts Ollama (with Homebrew on macOS) and
+pulls the small `qwen2.5:1.5b` cleanup model (`--ollama-model <tag>` picks
+another). That step never fails the install: offline, without Homebrew or
+without permission it prints a warning and continues. Skip it with
+`--no-ollama` (or `LOCALFLOW_NO_OLLAMA=1`).
 
 The installer puts **LocalFlow** in `~/Applications` (Applications → LocalFlow)
 and starts it at login (a login agent runs it in the background). The first
@@ -135,24 +139,25 @@ speech recognition stay local.
 Download the installer for the pinned release, check its SHA-256, then run it:
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/CortexRND/localflow/v0.2.6/install.sh && echo "b0207fa166a89dd8970a407be76fcc46abee68a54817360b9b3fb99638bf7c61  install.sh" | sh -c 'if command -v sha256sum >/dev/null 2>&1; then sha256sum -c -; else shasum -a 256 -c -; fi' && bash install.sh
+curl -fsSLO https://raw.githubusercontent.com/CortexRND/localflow/v0.2.7/install.sh && echo "29e4862fc9379e78bbf6c0cf2a95a4ba4edee6c459cd70f32853fae3c080e2a2  install.sh" | sh -c 'if command -v sha256sum >/dev/null 2>&1; then sha256sum -c -; else shasum -a 256 -c -; fi' && bash install.sh
 ```
 
 (The check uses `sha256sum -c -` when available and falls back to
-`shasum -a 256 -c -`, so it works on Linux and macOS.) To install and start Ollama for optional
-transcript cleanup, use the same chain with `bash install.sh --with-ollama` as
-the final command:
+`shasum -a 256 -c -`, so it works on Linux and macOS.) It also installs and
+starts Ollama and pulls the small `qwen2.5:1.5b` cleanup model for local
+transcript cleanup. To skip Ollama, use the same chain with
+`bash install.sh --no-ollama` as the final command:
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/CortexRND/localflow/v0.2.6/install.sh && echo "b0207fa166a89dd8970a407be76fcc46abee68a54817360b9b3fb99638bf7c61  install.sh" | sh -c 'if command -v sha256sum >/dev/null 2>&1; then sha256sum -c -; else shasum -a 256 -c -; fi' && bash install.sh --with-ollama
+curl -fsSLO https://raw.githubusercontent.com/CortexRND/localflow/v0.2.7/install.sh && echo "29e4862fc9379e78bbf6c0cf2a95a4ba4edee6c459cd70f32853fae3c080e2a2  install.sh" | sh -c 'if command -v sha256sum >/dev/null 2>&1; then sha256sum -c -; else shasum -a 256 -c -; fi' && bash install.sh --no-ollama
 ```
 
-The installer is pinned to release `v0.2.6`. Whether or not git is installed,
-it downloads `localflow-0.2.6.tar.gz` from that release and verifies it against
+The installer is pinned to release `v0.2.7`. Whether or not git is installed,
+it downloads `localflow-0.2.7.tar.gz` from that release and verifies it against
 the release's `SHA256SUMS` before unpacking; it stops and deletes the download
 if the checksum file or hash is missing or does not match. On macOS it then
-downloads `LocalFlow-0.2.6-macos-arm64.tar.gz` or
-`LocalFlow-0.2.6-macos-x86_64.tar.gz` (the app, matching your Mac; Apple
+downloads `LocalFlow-0.2.7-macos-arm64.tar.gz` or
+`LocalFlow-0.2.7-macos-x86_64.tar.gz` (the app, matching your Mac; Apple
 silicon gets arm64 even from a Rosetta Terminal), checks it against the same
 `SHA256SUMS`, checks every file in the archive and the app itself (identity,
 version, signature, minimum macOS, and that it starts), and only then replaces
@@ -220,15 +225,15 @@ installer prints a warning saying so.
 Download the installer for the pinned release, check its SHA-256, then run it:
 
 ```powershell
-Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/CortexRND/localflow/v0.2.6/install.ps1 -OutFile install.ps1; if ((Get-FileHash install.ps1 -Algorithm SHA256).Hash -eq '5C37AD86FDCAE1926022BFDE2BD71B163374414E10A2E62E6528A3165404B7B5') { powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 } else { Write-Error 'install.ps1 checksum mismatch; not running it' }
+Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/CortexRND/localflow/v0.2.7/install.ps1 -OutFile install.ps1; if ((Get-FileHash install.ps1 -Algorithm SHA256).Hash -eq '3F493CBC949BB004E11591C85A326A2AD25BE41AA6BB283749BB934DAFE4CA7A') { powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 } else { Write-Error 'install.ps1 checksum mismatch; not running it' }
 ```
 
 To install and start Ollama for optional transcript cleanup, add
 `-WithOllama` to the `powershell` command inside the success branch.
 
-Without git, the installer downloads `localflow-0.2.6.zip` from the `v0.2.6`
+Without git, the installer downloads `localflow-0.2.7.zip` from the `v0.2.7`
 release and verifies it against the release's `SHA256SUMS`
-(`Get-FileHash -Algorithm SHA256`); with git it checks out the `v0.2.6` tag.
+(`Get-FileHash -Algorithm SHA256`); with git it checks out the `v0.2.7` tag.
 As on macOS and Linux, `LOCALFLOW_REF` is an unverified override.
 
 Or run from a checkout:
@@ -275,16 +280,18 @@ model.
 
 ### Set up a fast local model for dictation
 
-On a machine with around 16 GB of RAM or more, start with `qwen2.5:7b` for
-general text tasks and `llama3.2:3b` for light cleanup and automatic meeting
-titles. `llama3.1:8b` is an alternative general model; try `qwen2.5:3b` as the
-fast model for multilingual dictation. These are starting points: leave memory
-for speech recognition and the OS rather than putting a 27B model on the
-dictation path.
+On a machine with around 16 GB of RAM or more, setup recommends `llama3.2:3b`
+as the main model with `qwen2.5:1.5b` as the fast model: in our CPU benchmark
+of 16 dictation scenarios, `qwen2.5:1.5b` cleaned light dictation about twice
+as fast as `llama3.2:3b` and passed more scenarios. For heavier general text
+tasks, `qwen2.5:7b` or `llama3.1:8b` are alternatives as the main model; try
+`qwen2.5:3b` as the fast model for multilingual dictation. These are starting
+points: leave memory for speech recognition and the OS rather than putting a
+27B model on the dictation path.
 
 ```bash
 ollama pull qwen2.5:7b
-ollama pull llama3.2:3b
+ollama pull qwen2.5:1.5b
 ```
 
 Edit the existing sections in your [LocalFlow config file](#configuration):
@@ -294,7 +301,7 @@ Edit the existing sections in your [LocalFlow config file](#configuration):
 provider = "ollama"
 base_url = "http://localhost:11434"
 model = "qwen2.5:7b"
-fast_model = "llama3.2:3b"
+fast_model = "qwen2.5:1.5b"
 cleanup_enabled = true
 
 [cleanup]
@@ -303,7 +310,7 @@ level = "light"
 
 `fast_model` is optional and uses the same provider and URL as `model`. Leave it
 unset or empty to use `model` for everything, as before. If you use the CLI,
-you can also set it with `lf config set llm.fast_model llama3.2:3b`. Medium cleanup, voice
+you can also set it with `lf config set llm.fast_model qwen2.5:1.5b`. Medium cleanup, voice
 commands, selection transforms, meeting notes, transcript Q&A and Recall
 answers still use `model`. Whole-utterance hot phrases expand without LLM
 generation, dictionary replacements are deterministic, and hotkey dictation skips
@@ -311,8 +318,10 @@ cleanup for transcripts under five words (HTTP uploads can clean shorter text).
 Switching providers or endpoints through LocalFlow clears the saved `fast_model`,
 so set it again afterward if you want to use one.
 
-On an 8 GB machine, try a single model: run `ollama pull llama3.2:1b`, set
-`model = "llama3.2:1b"` and leave `fast_model` empty. Or set
+On a 4–15 GB machine, use a single small model: run
+`ollama pull qwen2.5:1.5b` (the installer's default), set
+`model = "qwen2.5:1.5b"` and leave `fast_model` empty; `qwen2.5:0.5b` is an
+even lighter option for low-RAM machines. Or set
 `[cleanup].level = "none"` to skip dictation cleanup altogether. A local Ollama
 configuration does not change the separate Fireworks meeting work-prompt
 feature: if you have a Fireworks key configured and want all meeting processing
@@ -842,10 +851,10 @@ device = "auto"
 provider = "ollama"                # ollama | openai-compatible
 base_url = "http://localhost:11434"
 model = "llama3.2:3b"
-# fast_model = "llama3.2:1b"       # only light cleanup and automatic meeting titles
+# fast_model = "qwen2.5:1.5b"      # only light cleanup and automatic meeting titles
 cleanup_enabled = true
 cleanup_timeout = 120
-num_ctx = 8192
+num_ctx = 2048
 
 [hotkey]
 key = "alt_l"                      # bare key = hold-to-talk; combo = toggle

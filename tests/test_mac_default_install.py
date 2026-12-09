@@ -318,6 +318,8 @@ class Mac:
             "LOCALFLOW_RELEASE_BASE_URL": self.release.as_uri(),
             "REAL_CURL": shutil.which("curl") or "curl",
             "LANG": "C",
+            # Ollama provisioning is on by default; these tests cover the app.
+            "LOCALFLOW_NO_OLLAMA": "1",
             **env,
         }
         if not launchctl:

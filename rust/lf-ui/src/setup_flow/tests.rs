@@ -468,13 +468,13 @@ fn windows_hardware_reports_python_system_and_host_units() {
     assert!(!hw.apple_silicon);
     assert_eq!(
         recommend(&hw, &platform()),
-        ("fw-base".to_string(), Some("llama3.2:1b".to_string()))
+        ("fw-base".to_string(), Some("qwen2.5:1.5b".to_string()))
     );
-    // 17.07e9 bytes is 15.9 GiB: Python's 8 GB tier, not the 16 GB one.
+    // 17.07e9 bytes is 15.9 GiB: Python's 4-15 GB tier, not the 16 GB one.
     let hw = windows_hardware("AMD64", 17_070_000_000, GIB);
     assert_eq!(
         recommend(&hw, &platform()),
-        ("fw-base".to_string(), Some("llama3.2:1b".to_string()))
+        ("fw-base".to_string(), Some("qwen2.5:1.5b".to_string()))
     );
 }
 
@@ -627,19 +627,40 @@ fn catalog_matches_the_python_models() {
     assert!(parakeet.english_only && parakeet.apple_silicon_only);
     assert_eq!(stt_model_by_id("mlx-large-v3-turbo").unwrap().size_mb, 1614);
     assert!(models.iter().all(|m| m.size_mb > 0 && !m.repo.is_empty()));
-    assert_eq!(LLM_MODELS[1].id, "llama3.2:3b");
-    assert_eq!(LLM_MODELS[1].min_ram_gb, 16);
-    assert_eq!(LLM_MODELS.len(), 7);
+    let small: Vec<_> = LLM_MODELS[..3]
+        .iter()
+        .map(|m| (m.id, m.label, m.size_mb, m.min_ram_gb))
+        .collect();
+    assert_eq!(
+        small,
+        vec![
+            ("qwen2.5:0.5b", "Qwen 2.5 · 0.5B", 398, 4),
+            ("gemma3:1b", "Gemma 3 · 1B", 806, 4),
+            ("qwen2.5:1.5b", "Qwen 2.5 · 1.5B", 986, 4),
+        ]
+    );
+    assert_eq!(
+        LLM_MODELS[2].blurb,
+        "Fast, accurate default for local dictation cleanup."
+    );
+    assert_eq!(LLM_MODELS[4].id, "llama3.2:3b");
+    assert_eq!(LLM_MODELS[4].min_ram_gb, 16);
+    assert_eq!(LLM_MODELS.len(), 10);
+    assert_eq!(FAST_CLEANUP_MODEL, "qwen2.5:1.5b");
     assert!(stt_model_by_id("nope").is_none());
 }
 
 #[test]
 fn recommend_follows_ram_and_apple_silicon() {
     let mut p = platform();
-    assert_eq!(recommend(&linux(4.0), &p), ("fw-tiny".to_string(), None));
+    assert_eq!(recommend(&linux(3.9), &p), ("fw-tiny".to_string(), None));
+    assert_eq!(
+        recommend(&linux(4.0), &p),
+        ("fw-tiny".to_string(), Some("qwen2.5:1.5b".to_string()))
+    );
     assert_eq!(
         recommend(&linux(8.0), &p),
-        ("fw-base".to_string(), Some("llama3.2:1b".to_string()))
+        ("fw-base".to_string(), Some("qwen2.5:1.5b".to_string()))
     );
     assert_eq!(
         recommend(&linux(16.0), &p),
@@ -652,6 +673,127 @@ fn recommend_follows_ram_and_apple_silicon() {
     assert_eq!(recommend(&mac, &p).0, "mlx-small");
     let small = HardwareInfo::new("Darwin", "arm64", 8.0, true, 50.0);
     assert_eq!(recommend(&small, &p).0, "mlx-base");
+}
+
+#[test]
+fn fast_llm_is_recommended_for_a_larger_primary_on_16_gb() {
+    assert_eq!(
+        recommend_fast_llm(16.0, Some("llama3.2:3b")),
+        "qwen2.5:1.5b"
+    );
+    assert_eq!(
+        recommend_fast_llm(32.0, Some("llama3.1:8b")),
+        "qwen2.5:1.5b"
+    );
+    assert_eq!(recommend_fast_llm(15.9, Some("llama3.2:3b")), "");
+    assert_eq!(recommend_fast_llm(16.0, Some("qwen2.5:1.5b")), "");
+    assert_eq!(recommend_fast_llm(16.0, Some("gemma3:1b")), "");
+    assert_eq!(recommend_fast_llm(16.0, Some("custom:model")), "");
+    assert_eq!(recommend_fast_llm(16.0, None), "");
+
+    assert!(fast_llm_fits("llama3.2:3b", "qwen2.5:1.5b"));
+    assert!(!fast_llm_fits("qwen2.5:1.5b", "qwen2.5:1.5b"));
+    assert!(!fast_llm_fits("gemma3:1b", "qwen2.5:1.5b"));
+    assert!(!fast_llm_fits("llama3.2:3b", ""));
+    assert!(fast_llm_fits("custom:model", "qwen2.5:1.5b"));
+}
+
+#[test]
+fn first_run_choices_carry_the_recommended_fast_model() {
+    let mut p = platform();
+    p.ollama_installed = true;
+    let big = initial_choices(&cfg(&[]), &linux(16.0), &p, &no_agent()).unwrap();
+    assert_eq!(
+        (big.llm_id.as_deref(), big.llm_fast_id.as_str()),
+        (Some("llama3.2:3b"), "qwen2.5:1.5b")
+    );
+    let mid = initial_choices(&cfg(&[]), &linux(8.0), &p, &no_agent()).unwrap();
+    assert_eq!(
+        (mid.llm_id.as_deref(), mid.llm_fast_id.as_str()),
+        (Some("qwen2.5:1.5b"), "")
+    );
+    let other = cfg(&[("llm_provider", json!("openai-compatible"))]);
+    p.forbid_ollama_probe = true;
+    let cloud = initial_choices(&other, &linux(16.0), &p, &no_agent()).unwrap();
+    assert_eq!(cloud.llm_fast_id, "");
+    // After setup the configured fast model is kept.
+    let saved = cfg(&[
+        ("setup_version", json!(1)),
+        ("llm_fast_model", json!("my-fast")),
+    ]);
+    let again = initial_choices(&saved, &linux(16.0), &platform(), &no_agent()).unwrap();
+    assert_eq!(again.llm_fast_id, "my-fast");
+}
+
+#[test]
+fn config_update_writes_the_fast_model_only_when_it_fits() {
+    let current = Config::defaults_for(false);
+    let mut choices = SetupChoices::new_for(
+        false,
+        "fw-base",
+        Some("llama3.2:3b"),
+        "",
+        "alt_l",
+        None,
+        false,
+    );
+    choices.llm_fast_id = "qwen2.5:1.5b".into();
+    let update = config_update(&choices, &current).unwrap();
+    assert_eq!(update["llm"]["fast_model"], json!("qwen2.5:1.5b"));
+    // The user switched the primary to the fast model itself.
+    choices.llm_id = Some("qwen2.5:1.5b".into());
+    let update = config_update(&choices, &current).unwrap();
+    assert_eq!(update["llm"]["fast_model"], json!(""));
+    // Cleanup off: the fast model is left as configured.
+    choices.llm_id = None;
+    let update = config_update(&choices, &current).unwrap();
+    assert!(update["llm"].get("fast_model").is_none());
+}
+
+#[test]
+fn apply_pulls_a_new_fast_model_or_drops_it() {
+    let mut choices = SetupChoices::new_for(
+        false,
+        "fw-base",
+        Some("llama3.2:3b"),
+        "",
+        "alt_l",
+        None,
+        false,
+    );
+    choices.llm_fast_id = "qwen2.5:1.5b".into();
+
+    let mut ready = platform();
+    ready.ensure_ollama = Ok(());
+    let store = memory_store(Config::defaults_for(false));
+    apply(&choices, &store, &ready, &no_agent()).unwrap();
+    assert_eq!(
+        *ready.ensured.lock().unwrap(),
+        vec!["qwen2.5:1.5b".to_string()]
+    );
+    assert_eq!(
+        store.saved()[0].field_str("llm_fast_model"),
+        Some("qwen2.5:1.5b")
+    );
+
+    // Ollama unavailable (the default fake): never route light dictation to a
+    // model that is not there.
+    let offline = platform();
+    let store = memory_store(Config::defaults_for(false));
+    apply(&choices, &store, &offline, &no_agent()).unwrap();
+    assert_eq!(offline.ensured.lock().unwrap().len(), 1);
+    assert_eq!(store.saved()[0].field_str("llm_fast_model"), Some(""));
+    assert_eq!(store.saved()[0].field_str("llm_model"), Some("llama3.2:3b"));
+
+    // Already configured: kept without asking Ollama.
+    let mut kept = platform();
+    kept.forbid_ollama_probe = true;
+    let store = memory_store(cfg(&[("llm_fast_model", json!("qwen2.5:1.5b"))]));
+    apply(&choices, &store, &kept, &no_agent()).unwrap();
+    assert_eq!(
+        store.saved()[0].field_str("llm_fast_model"),
+        Some("qwen2.5:1.5b")
+    );
 }
 
 #[test]

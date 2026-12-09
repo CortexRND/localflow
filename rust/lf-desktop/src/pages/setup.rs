@@ -562,6 +562,7 @@ impl SetupView {
         let services = &self.pcx.services;
         let manages_login = services.setup.manages_login;
         let launch_agent = services.setup.launch_agent.clone();
+        let platform = services.setup.platform.clone();
         let path = services.root.config_path.clone();
         // No preparatory write: a missing file starts from this root's own
         // defaults inside the locked transaction on the worker.
@@ -571,6 +572,14 @@ impl SetupView {
             let result = cx
                 .background_executor()
                 .spawn(async move {
+                    // Pull a newly recommended fast model first (or drop it),
+                    // outside the config lock.
+                    let mut job = job;
+                    job.choices = lf_ui::setup_flow::ensure_fast_model(
+                        &job.choices,
+                        &job.opened,
+                        platform.as_ref(),
+                    );
                     let result = ctl::apply(&job, &path, || crate::data::load_config_at(&root));
                     drop(write);
                     // Start at login follows only a saved setup.

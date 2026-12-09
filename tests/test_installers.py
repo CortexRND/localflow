@@ -48,8 +48,74 @@ def test_install_sh_help_lists_supported_options() -> None:
     )
 
     assert "--with-ollama" in result.stdout
+    assert "--no-ollama" in result.stdout
+    assert "--ollama-model <tag>" in result.stdout
+    assert "qwen2.5:1.5b" in result.stdout
     assert "--no-launch" in result.stdout
     assert "--no-system-deps" in result.stdout
+
+
+def _ollama_options(tmp_path: Path, *args: str, **env: str) -> subprocess.CompletedProcess[str]:
+    """Run install.sh's option handling only and print the Ollama settings."""
+    uname = tmp_path / "uname"
+    uname.write_text("#!/bin/sh\necho Linux\n")
+    uname.chmod(0o755)
+    preflight = INSTALL_SH.read_text(encoding="utf-8").split('\nPYTHON=""', 1)[0]
+    return subprocess.run(
+        [BASH, "-c", preflight + '\nprintf "%s|%s" "$WITH_OLLAMA" "$OLLAMA_MODEL"',
+         "install.sh", *args],
+        env={"PATH": f"{tmp_path}{os.pathsep}/usr/bin{os.pathsep}/bin", **env},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+@pytest.mark.skipif(BASH is None or os.name == "nt", reason="needs a POSIX Bash")
+@pytest.mark.parametrize(
+    ("args", "env", "expected"),
+    [
+        ((), {}, "1|qwen2.5:1.5b"),
+        (("--no-ollama",), {}, "0|qwen2.5:1.5b"),
+        (("--with-ollama",), {}, "1|qwen2.5:1.5b"),
+        ((), {"LOCALFLOW_NO_OLLAMA": "1"}, "0|qwen2.5:1.5b"),
+        (("--with-ollama",), {"LOCALFLOW_NO_OLLAMA": "1"}, "1|qwen2.5:1.5b"),
+        (("--no-ollama", "--with-ollama"), {}, "1|qwen2.5:1.5b"),
+        (("--with-ollama", "--no-ollama"), {}, "0|qwen2.5:1.5b"),
+        (("--ollama-model", "gemma3:1b"), {}, "1|gemma3:1b"),
+        (("--ollama-model=qwen2.5:0.5b", "--no-launch"), {}, "1|qwen2.5:0.5b"),
+        ((), {"LOCALFLOW_OLLAMA_MODEL": "llama3.2:3b"}, "1|llama3.2:3b"),
+        (("--ollama-model", "gemma3:1b"), {"LOCALFLOW_OLLAMA_MODEL": "llama3.2:3b"},
+         "1|gemma3:1b"),
+    ],
+)
+def test_install_sh_ollama_options(tmp_path: Path, args, env, expected) -> None:
+    result = _ollama_options(tmp_path, *args, **env)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == expected
+
+
+@pytest.mark.skipif(BASH is None or os.name == "nt", reason="needs a POSIX Bash")
+@pytest.mark.parametrize(
+    "args", [("--ollama-model",), ("--ollama-model", "--no-launch"), ("--ollama-model=",)],
+)
+def test_install_sh_ollama_model_needs_a_tag(tmp_path: Path, args) -> None:
+    result = _ollama_options(tmp_path, *args)
+
+    assert result.returncode == 2
+    assert "--ollama-model needs a model tag" in result.stderr
+
+
+def test_install_sh_ollama_provisioning_is_never_fatal() -> None:
+    script = INSTALL_SH.read_text(encoding="utf-8")
+    block = script.split("\nprovision_ollama() {\n", 1)[1].split("\n}\n", 1)[0]
+
+    # Every failure warns and returns; nothing in it exits the installer.
+    assert "exit" not in block
+    assert 'ollama pull "$OLLAMA_MODEL"' in block
+    assert "ollama list" in block
+    assert 'if [[ "$WITH_OLLAMA" -eq 1 ]]; then\n    provision_ollama || true\nfi' in script
 
 
 @pytest.mark.skipif(BASH is None, reason="Bash is not installed")

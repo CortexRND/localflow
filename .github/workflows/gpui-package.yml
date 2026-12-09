@@ -247,7 +247,7 @@ jobs:
           plutil -insert ProgramArguments.0 -string "$app/Contents/MacOS/lf-hub" "$agent"
           run() {
             env HOME="$smoke_home" PATH="$PATH" LOCALFLOW_APP_ARCHIVE="$archive" \
-              LOCALFLOW_SKIP_LAUNCHCTL=1 /bin/bash install.sh "$@"
+              LOCALFLOW_SKIP_LAUNCHCTL=1 LOCALFLOW_NO_OLLAMA=1 /bin/bash install.sh "$@"
           }
           check_app() {
             codesign --verify --deep --strict "$app"
@@ -321,7 +321,7 @@ jobs:
           (cd "$release" && shasum -a 256 "localflow-$version.tar.gz" "$ASSET" > SHA256SUMS)
           url="file://$(printf '%s' "$release" | sed 's/ /%20/g')"
           env HOME="$dl_home" PATH="$PATH" LOCALFLOW_RELEASE_BASE_URL="$url" \
-            LOCALFLOW_SKIP_LAUNCHCTL=1 /bin/bash "$outside/install.sh" --no-launch 2>&1 | tee "$RUNNER_TEMP/download.log"
+            LOCALFLOW_SKIP_LAUNCHCTL=1 LOCALFLOW_NO_OLLAMA=1 /bin/bash "$outside/install.sh" --no-launch 2>&1 | tee "$RUNNER_TEMP/download.log"
           app="$dl_home/Applications/LocalFlow.app"
           grep -q "Verified SHA-256 of $ASSET" "$RUNNER_TEMP/download.log"
           codesign --verify --deep --strict "$app"
@@ -333,7 +333,7 @@ jobs:
           printf 'x' >> "$release/$ASSET"
           before="$(shasum -a 256 "$app/Contents/MacOS/lf-desktop")"
           if env HOME="$dl_home" PATH="$PATH" LOCALFLOW_RELEASE_BASE_URL="$url" \
-            LOCALFLOW_SKIP_LAUNCHCTL=1 /bin/bash "$outside/install.sh" --no-launch; then
+            LOCALFLOW_SKIP_LAUNCHCTL=1 LOCALFLOW_NO_OLLAMA=1 /bin/bash "$outside/install.sh" --no-launch; then
             echo "a tampered archive must be refused" >&2
             exit 1
           fi

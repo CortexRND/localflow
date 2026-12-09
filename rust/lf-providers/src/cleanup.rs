@@ -88,6 +88,14 @@ pub fn system_prompt(level: &str, style: Option<&str>, vocabulary: &[String]) ->
     prompt
 }
 
+/// A bound on the cleaned reply: ~3 UTF-8 bytes per token for the input,
+/// half again for formatting, plus a fixed margin (Python
+/// `cleanup.cleanup_max_tokens`).
+pub fn max_tokens(text: &str) -> i64 {
+    let est_tokens = (text.len() as i64 + 2) / 3;
+    est_tokens * 3 / 2 + 64
+}
+
 pub struct Cleaner<'a> {
     pub llm: &'a dyn LlmProvider,
 }
@@ -110,7 +118,8 @@ impl<'a> Cleaner<'a> {
             return text.to_string();
         }
         let prompt = system_prompt(level, style, vocabulary);
-        match self.llm.complete(&prompt, &format!("Text:\n{text}"), None) {
+        let limit = (self.llm.id() == "ollama").then(|| max_tokens(text));
+        match self.llm.complete(&prompt, &format!("Text:\n{text}"), limit) {
             Ok(cleaned) if !cleaned.is_empty() => {
                 let cleaned = text_prefix().replace(&cleaned, "").into_owned();
                 if py_strip(&cleaned).is_empty() {
@@ -131,13 +140,15 @@ mod tests {
     use std::cell::RefCell;
 
     struct Fake {
+        provider_id: &'static str,
         reply: Result<String, ProviderError>,
         seen: RefCell<Vec<(String, String)>>,
+        limits: RefCell<Vec<Option<i64>>>,
     }
 
     impl LlmProvider for Fake {
         fn id(&self) -> &'static str {
-            "fake"
+            self.provider_id
         }
         fn offline(&self) -> bool {
             true
@@ -146,9 +157,10 @@ mod tests {
             &self,
             system: &str,
             user: &str,
-            _: Option<i64>,
+            max_tokens: Option<i64>,
         ) -> Result<String, ProviderError> {
             self.seen.borrow_mut().push((system.into(), user.into()));
+            self.limits.borrow_mut().push(max_tokens);
             self.reply.clone()
         }
         fn list_models(&self) -> Result<Vec<ModelInfo>, ProviderError> {
@@ -159,11 +171,36 @@ mod tests {
         }
     }
 
-    fn fake(reply: Result<&str, &str>) -> Fake {
+    fn fake_with_id(provider_id: &'static str, reply: Result<&str, &str>) -> Fake {
         Fake {
+            provider_id,
             reply: reply.map(String::from).map_err(|e| ProviderError(e.into())),
             seen: RefCell::new(vec![]),
+            limits: RefCell::new(vec![]),
         }
+    }
+
+    fn fake(reply: Result<&str, &str>) -> Fake {
+        fake_with_id("fake", reply)
+    }
+
+    /// The vectors shared with Python `test_cleanup_max_tokens_is_bounded`.
+    #[test]
+    fn max_tokens_is_bounded_by_the_utf8_length() {
+        assert_eq!(max_tokens(""), 64);
+        assert_eq!(max_tokens("a"), 65);
+        assert_eq!(max_tokens("hello world"), 70); // 11 bytes -> 4 -> 6 + 64
+        assert_eq!(max_tokens("日本語"), 68); // 9 bytes -> 3 -> 4 + 64
+        assert_eq!(max_tokens(&"x".repeat(3000)), 1564); // 1000 -> 1500 + 64
+
+        let ollama = fake_with_id("ollama", Ok("Hello, world."));
+        Cleaner::new(&ollama).clean("hello world", "light", None, &[]);
+        Cleaner::new(&ollama).clean("hello world", "medium", Some("casual"), &[]);
+        assert_eq!(*ollama.limits.borrow(), vec![Some(70), Some(70)]);
+
+        let cloud = fake_with_id("openai", Ok("Hello, world."));
+        Cleaner::new(&cloud).clean("hello world", "light", None, &[]);
+        assert_eq!(*cloud.limits.borrow(), vec![None]);
     }
 
     #[test]

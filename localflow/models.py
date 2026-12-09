@@ -145,9 +145,22 @@ STT_MODELS = tuple(
     ]
 )
 
-# Ollama manifest sizes measured 2026-10-30 by summing manifest layer sizes.
+# Ollama manifest sizes measured 2026-10-30 by summing manifest layer sizes
+# (the small qwen2.5/gemma3 entries on Ollama 0.40.21).
 LLM_MODELS = (
-    LlmModel("llama3.2:1b", "Llama 3.2 · 1B", 1321, 8, "The lightest cleanup option."),
+    LlmModel(
+        "qwen2.5:0.5b", "Qwen 2.5 · 0.5B", 398, 4,
+        "Ultra-fast lightweight cleanup for low-RAM machines.",
+    ),
+    LlmModel(
+        "gemma3:1b", "Gemma 3 · 1B", 806, 4,
+        "Compact Google model for light dictation cleanup.",
+    ),
+    LlmModel(
+        "qwen2.5:1.5b", "Qwen 2.5 · 1.5B", 986, 4,
+        "Fast, accurate default for local dictation cleanup.",
+    ),
+    LlmModel("llama3.2:1b", "Llama 3.2 · 1B", 1321, 8, "A light Llama cleanup option."),
     LlmModel("llama3.2:3b", "Llama 3.2 · 3B", 2019, 16, "Strong cleanup in a compact model."),
     LlmModel("qwen2.5:3b", "Qwen 2.5 · 3B", 1930, 8, "Compact multilingual cleanup."),
     LlmModel("qwen3:4b", "Qwen 3 · 4B", 2497, 8, "A capable small reasoning model."),
@@ -155,6 +168,9 @@ LLM_MODELS = (
     LlmModel("qwen2.5:7b", "Qwen 2.5 · 7B", 4683, 16, "Higher quality, with a larger memory footprint."),
     LlmModel("llama3.1:8b", "Llama 3.1 · 8B", 4921, 16, "A larger, capable cleanup model."),
 )
+
+# The small model light dictation routes to (`llm_fast_model`).
+FAST_CLEANUP_MODEL = "qwen2.5:1.5b"
 
 _STT_BY_ID = {model.id: model for model in STT_MODELS}
 _LLM_BY_ID = {model.id: model for model in LLM_MODELS}
@@ -237,11 +253,40 @@ def recommend(hw: HardwareInfo) -> tuple[str, str | None]:
         stt_id = "fw-base" if hw.ram_gb >= 8 else "fw-tiny"
     if hw.ram_gb >= 16:
         llm_id = "llama3.2:3b"
-    elif hw.ram_gb >= 8:
-        llm_id = "llama3.2:1b"
+    elif hw.ram_gb >= 4:
+        llm_id = FAST_CLEANUP_MODEL
     else:
         llm_id = None
     return stt_id, llm_id
+
+
+def recommend_fast_llm(ram_gb: float, primary_llm_id: str | None) -> str:
+    """The light-dictation model to pair with an Ollama primary, or "".
+
+    With at least 16 GB and a catalog primary larger than FAST_CLEANUP_MODEL
+    (e.g. llama3.2:3b), light dictation routes to the faster model. Keep in
+    step with rust/lf-ui/src/setup_flow.rs `recommend_fast_llm`.
+    """
+    primary = _LLM_BY_ID.get(primary_llm_id or "")
+    fast = _LLM_BY_ID[FAST_CLEANUP_MODEL]
+    if ram_gb >= 16 and primary is not None and primary.size_mb > fast.size_mb:
+        return fast.id
+    return ""
+
+
+def fast_llm_fits(primary_llm_id: str, fast_llm_id: str) -> bool:
+    """Whether `fast_llm_id` can serve light dictation for `primary_llm_id`.
+
+    It must differ from the primary and, when both are catalog models, be
+    the smaller download. Keep in step with rust `fast_llm_fits`.
+    """
+    if not fast_llm_id or fast_llm_id == primary_llm_id:
+        return False
+    primary = _LLM_BY_ID.get(primary_llm_id)
+    fast = _LLM_BY_ID.get(fast_llm_id)
+    if primary is None or fast is None:
+        return True
+    return primary.size_mb > fast.size_mb
 
 
 def stt_config(model: SttModel) -> dict:

@@ -32,15 +32,58 @@ def test_catalog_repos_are_consistent_and_ids_unique():
 @pytest.mark.parametrize(
     ("hw", "expected"),
     [
-        (models.HardwareInfo("Linux", "x86_64", 4, False, 10), ("fw-tiny", None)),
-        (models.HardwareInfo("Linux", "x86_64", 8, False, 10), ("fw-base", "llama3.2:1b")),
-        (models.HardwareInfo("Darwin", "arm64", 8, True, 10), ("mlx-base", "llama3.2:1b")),
+        (models.HardwareInfo("Linux", "x86_64", 3.9, False, 10), ("fw-tiny", None)),
+        (models.HardwareInfo("Linux", "x86_64", 4, False, 10), ("fw-tiny", "qwen2.5:1.5b")),
+        (models.HardwareInfo("Linux", "x86_64", 8, False, 10), ("fw-base", "qwen2.5:1.5b")),
+        (models.HardwareInfo("Darwin", "arm64", 8, True, 10), ("mlx-base", "qwen2.5:1.5b")),
+        (models.HardwareInfo("Linux", "x86_64", 15.9, False, 10), ("fw-base", "qwen2.5:1.5b")),
+        (models.HardwareInfo("Linux", "x86_64", 16, False, 10), ("fw-base", "llama3.2:3b")),
         (models.HardwareInfo("Darwin", "arm64", 16, True, 10), ("mlx-small", "llama3.2:3b")),
     ],
 )
 def test_recommendations(hw, expected, monkeypatch):
     monkeypatch.setattr(models, "runtime_available", lambda _backend: True)
     assert models.recommend(hw) == expected
+
+
+def test_small_cleanup_models_lead_the_catalog():
+    # Kept in step with rust `catalog_matches_the_python_models`.
+    assert [
+        (m.id, m.label, m.size_mb, m.min_ram_gb) for m in models.LLM_MODELS[:3]
+    ] == [
+        ("qwen2.5:0.5b", "Qwen 2.5 · 0.5B", 398, 4),
+        ("gemma3:1b", "Gemma 3 · 1B", 806, 4),
+        ("qwen2.5:1.5b", "Qwen 2.5 · 1.5B", 986, 4),
+    ]
+    assert models.LLM_MODELS[2].blurb == "Fast, accurate default for local dictation cleanup."
+    assert models.LLM_MODELS[4].id == "llama3.2:3b"
+    assert models.LLM_MODELS[4].min_ram_gb == 16
+    assert len(models.LLM_MODELS) == 10
+    assert models.FAST_CLEANUP_MODEL == "qwen2.5:1.5b"
+
+
+@pytest.mark.parametrize(
+    ("ram_gb", "primary", "expected"),
+    [
+        (16, "llama3.2:3b", "qwen2.5:1.5b"),
+        (32, "llama3.1:8b", "qwen2.5:1.5b"),
+        (15.9, "llama3.2:3b", ""),
+        (16, "qwen2.5:1.5b", ""),
+        (16, "gemma3:1b", ""),
+        (16, "custom:model", ""),
+        (16, None, ""),
+    ],
+)
+def test_recommend_fast_llm(ram_gb, primary, expected):
+    assert models.recommend_fast_llm(ram_gb, primary) == expected
+
+
+def test_fast_llm_fits():
+    assert models.fast_llm_fits("llama3.2:3b", "qwen2.5:1.5b")
+    assert not models.fast_llm_fits("qwen2.5:1.5b", "qwen2.5:1.5b")
+    assert not models.fast_llm_fits("gemma3:1b", "qwen2.5:1.5b")
+    assert not models.fast_llm_fits("llama3.2:3b", "")
+    assert models.fast_llm_fits("custom:model", "qwen2.5:1.5b")
 
 
 def test_available_stt_models_filters_apple_silicon_only(monkeypatch):

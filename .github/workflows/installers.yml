@@ -60,6 +60,7 @@ jobs:
     env:
       # Headless installer checks must not start TCC-protected dictation/UI services.
       LOCALFLOW_SKIP_LAUNCHCTL: '1'
+      LOCALFLOW_NO_OLLAMA: '1'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -234,7 +235,7 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         run: |
-          ./install.sh --no-launch
+          LOCALFLOW_NO_OLLAMA=1 ./install.sh --no-launch
           test -f "$HOME/.local/share/applications/localflow-setup.desktop"
           if command -v desktop-file-validate >/dev/null 2>&1; then
             desktop-file-validate "$HOME/.local/share/applications/localflow-setup.desktop"
@@ -245,7 +246,7 @@ jobs:
         if: runner.os == 'macOS'
         shell: bash
         run: |
-          LOCALFLOW_RUNTIME=python ./install.sh --no-launch
+          LOCALFLOW_RUNTIME=python LOCALFLOW_NO_OLLAMA=1 ./install.sh --no-launch
           test -f "$HOME/Applications/LocalFlow Setup.app/Contents/Info.plist"
           .venv/bin/lf --help
       - name: Install and verify on Windows
@@ -356,6 +357,7 @@ jobs:
       LOCALFLOW_REPO_URL: ${{ github.workspace }}
       LOCALFLOW_REF: ${{ github.sha }}
       LOCALFLOW_NO_LAUNCH: '1'
+      LOCALFLOW_NO_OLLAMA: '1'
     steps:
       - uses: actions/checkout@v4
         with:

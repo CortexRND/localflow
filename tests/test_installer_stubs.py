@@ -220,6 +220,9 @@ class Sandbox:
             "LOCALFLOW_HOME": str(self.dest),
             "LOCALFLOW_RUNTIME": "python",
             "LOCALFLOW_REPO_URL": "https://example.invalid/localflow.git",
+            # Ollama provisioning is on by default; these tests cover the
+            # LocalFlow install itself (Ollama has its own tests).
+            "LOCALFLOW_NO_OLLAMA": "1",
             **(env or {}),
         }
         return subprocess.run(

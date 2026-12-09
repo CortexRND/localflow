@@ -1385,6 +1385,7 @@ const INTENT_GROUPS: [&[&str]; 2] = [
         "llm_base_url",
         "llm_key_ref",
         "llm_model",
+        "llm_fast_model",
         "cleanup_enabled",
     ],
 ];
@@ -1402,9 +1403,8 @@ fn field_label(key: &str) -> &str {
         "hotkey" => "Shortcut",
         "input_device" => "Microphone",
         "stt_backend" | "model_size" | "language" | "stt_device" => "Speech model",
-        "llm_model" | "cleanup_enabled" | "llm_provider" | "llm_base_url" | "llm_key_ref" => {
-            "Cleanup"
-        }
+        "llm_model" | "llm_fast_model" | "cleanup_enabled" | "llm_provider" | "llm_base_url"
+        | "llm_key_ref" => "Cleanup",
         "cleanup_level" => "Cleanup level",
         "paste_last_hotkey" => "Paste last",
         "command_hotkey" => "Command mode",
@@ -1692,6 +1692,9 @@ impl SetupPlatform for DesktopPlatform {
     }
     fn detect_hardware(&self) -> Result<HardwareInfo, String> {
         self.host.detect_hardware()
+    }
+    fn ensure_ollama_model(&self, base_url: &str, model: &str) -> Result<(), String> {
+        self.host.ensure_ollama_model(base_url, model)
     }
 }
 

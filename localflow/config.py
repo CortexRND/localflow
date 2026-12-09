@@ -149,7 +149,7 @@ class Config:
     style_other: str = "formal"
     app_category_overrides: list[str] = field(default_factory=list)
     cleanup_timeout: int = 120
-    cleanup_num_ctx: int = 8192
+    cleanup_num_ctx: int = 2048
     # Bare pynput Key name ('alt_l' = left Option) = hold-to-talk;
     # GlobalHotKeys combo ('<cmd>+<shift>+<space>') = toggle.
     hotkey: str = "alt_l"
