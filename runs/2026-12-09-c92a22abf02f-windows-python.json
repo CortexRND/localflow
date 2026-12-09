@@ -1,0 +1,2822 @@
+{
+  "cases": [
+    {
+      "case": "faster-whisper-tiny.en-cpu/parakeet-0",
+      "dims": {
+        "clip": "parakeet-0",
+        "engine": "faster-whisper",
+        "model": "tiny.en",
+        "provider": "cpu"
+      },
+      "error": null,
+      "evidence": {
+        "effective_provider": "cpu",
+        "transcript": "Well, I don't wish to see it anymore. Observe Phoebe turning away her eyes. It is certainly very like the old portrait"
+      },
+      "metrics": {
+        "download_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 0.0
+        },
+        "first_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 423.0281999999761
+        },
+        "latency_ms": {
+          "better": "lower",
+          "median": 429.9715000000788,
+          "p95": 433.72733999995035,
+          "samples": [
+            423.0281999999761,
+            429.9715000000788,
+            433.7538999999424,
+            415.85329999998066,
+            433.6210999999821
+          ],
+          "unit": "ms"
+        },
+        "load_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 2821.3071000000127
+        },
+        "rss_after_unload": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 150753280
+        },
+        "rss_before": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 34017280
+        },
+        "rss_loaded": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 161079296
+        },
+        "rtf": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.05783073301951295
+        },
+        "wer": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 1.2222222222222223
+        }
+      },
+      "status": "ok",
+      "suite": "stt"
+    },
+    {
+      "case": "faster-whisper-tiny.en-cpu/6930-75918-0000",
+      "dims": {
+        "clip": "6930-75918-0000",
+        "engine": "faster-whisper",
+        "model": "tiny.en",
+        "provider": "cpu"
+      },
+      "error": null,
+      "evidence": {
+        "effective_provider": "cpu",
+        "transcript": "Concorde returned to its place amidst the tents."
+      },
+      "metrics": {
+        "download_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 0.0
+        },
+        "first_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 325.2034999999296
+        },
+        "latency_ms": {
+          "better": "lower",
+          "median": 332.74310000001606,
+          "p95": 340.1093400000491,
+          "samples": [
+            325.2034999999296,
+            338.23229999995874,
+            340.5786000000717,
+            328.8635000000113,
+            332.74310000001606
+          ],
+          "unit": "ms"
+        },
+        "load_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 2821.3071000000127
+        },
+        "rss_after_unload": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 150753280
+        },
+        "rss_before": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 34017280
+        },
+        "rss_loaded": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 161079296
+        },
+        "rtf": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.09493383737518289
+        },
+        "wer": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.125
+        }
+      },
+      "status": "ok",
+      "suite": "stt"
+    },
+    {
+      "case": "faster-whisper-tiny.en-cpu/6930-75918-0007",
+      "dims": {
+        "clip": "6930-75918-0007",
+        "engine": "faster-whisper",
+        "model": "tiny.en",
+        "provider": "cpu"
+      },
+      "error": null,
+      "evidence": {
+        "effective_provider": "cpu",
+        "transcript": "You will be frank with me. I always am"
+      },
+      "metrics": {
+        "download_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 0.0
+        },
+        "first_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 337.780700000053
+        },
+        "latency_ms": {
+          "better": "lower",
+          "median": 335.76899999991383,
+          "p95": 340.7991799999536,
+          "samples": [
+            337.780700000053,
+            341.55379999992874,
+            322.7501999999731,
+            335.76899999991383,
+            326.339399999938
+          ],
+          "unit": "ms"
+        },
+        "load_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 2821.3071000000127
+        },
+        "rss_after_unload": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 150753280
+        },
+        "rss_before": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 34017280
+        },
+        "rss_loaded": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 161079296
+        },
+        "rtf": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.10128778280540388
+        },
+        "wer": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.0
+        }
+      },
+      "status": "ok",
+      "suite": "stt"
+    },
+    {
+      "case": "faster-whisper-tiny.en-cpu/6930-75918-0010",
+      "dims": {
+        "clip": "6930-75918-0010",
+        "engine": "faster-whisper",
+        "model": "tiny.en",
+        "provider": "cpu"
+      },
+      "error": null,
+      "evidence": {
+        "effective_provider": "cpu",
+        "transcript": "I can perceive love clearly enough."
+      },
+      "metrics": {
+        "download_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 0.0
+        },
+        "first_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 336.3576000000421
+        },
+        "latency_ms": {
+          "better": "lower",
+          "median": 323.58700000008866,
+          "p95": 340.58504000001903,
+          "samples": [
+            336.3576000000421,
+            315.1937000000089,
+            323.58700000008866,
+            319.6222999999918,
+            341.64190000001327
+          ],
+          "unit": "ms"
+        },
+        "load_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 2821.3071000000127
+        },
+        "rss_after_unload": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 150753280
+        },
+        "rss_before": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 34017280
+        },
+        "rss_loaded": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 161079296
+        },
+        "rtf": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.10661845140035871
+        },
+        "wer": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.0
+        }
+      },
+      "status": "ok",
+      "suite": "stt"
+    },
+    {
+      "case": "faster-whisper-tiny.en-cpu/6930-75918-0011",
+      "dims": {
+        "clip": "6930-75918-0011",
+        "engine": "faster-whisper",
+        "model": "tiny.en",
+        "provider": "cpu"
+      },
+      "error": null,
+      "evidence": {
+        "effective_provider": "cpu",
+        "transcript": "I am convinced of what I say, said the count."
+      },
+      "metrics": {
+        "download_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 0.0
+        },
+        "first_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 335.30750000011267
+        },
+        "latency_ms": {
+          "better": "lower",
+          "median": 343.5279000000264,
+          "p95": 351.9815799999833,
+          "samples": [
+            335.30750000011267,
+            343.5279000000264,
+            352.5918999999931,
+            340.981900000088,
+            349.5402999999442
+          ],
+          "unit": "ms"
+        },
+        "load_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 2821.3071000000127
+        },
+        "rss_after_unload": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 150753280
+        },
+        "rss_before": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 34017280
+        },
+        "rss_loaded": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 161079296
+        },
+        "rtf": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.10752046948357634
+        },
+        "wer": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.0
+        }
+      },
+      "status": "ok",
+      "suite": "stt"
+    },
+    {
+      "case": "faster-whisper-tiny.en-cpu/6930-75918-0002",
+      "dims": {
+        "clip": "6930-75918-0002",
+        "engine": "faster-whisper",
+        "model": "tiny.en",
+        "provider": "cpu"
+      },
+      "error": null,
+      "evidence": {
+        "effective_provider": "cpu",
+        "transcript": "Congratulations, we're poured in upon the princess everywhere during her journey."
+      },
+      "metrics": {
+        "download_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 0.0
+        },
+        "first_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 373.0813000000808
+        },
+        "latency_ms": {
+          "better": "lower",
+          "median": 362.89269999997487,
+          "p95": 373.1127400000105,
+          "samples": [
+            373.0813000000808,
+            362.89269999997487,
+            358.6463999999978,
+            373.1205999999929,
+            357.06630000004225
+          ],
+          "unit": "ms"
+        },
+        "load_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 2821.3071000000127
+        },
+        "rss_after_unload": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 150753280
+        },
+        "rss_before": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 34017280
+        },
+        "rss_loaded": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 161079296
+        },
+        "rtf": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.0722174527363134
+        },
+        "wer": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.18181818181818182
+        }
+      },
+      "status": "ok",
+      "suite": "stt"
+    },
+    {
+      "case": "faster-whisper-tiny.en-cpu/6930-75918-0006",
+      "dims": {
+        "clip": "6930-75918-0006",
+        "engine": "faster-whisper",
+        "model": "tiny.en",
+        "provider": "cpu"
+      },
+      "error": null,
+      "evidence": {
+        "effective_provider": "cpu",
+        "transcript": "This has indeed been a harassing day continued the young man his eyes fixed upon his friend"
+      },
+      "metrics": {
+        "download_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 0.0
+        },
+        "first_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 367.9072999999562
+        },
+        "latency_ms": {
+          "better": "lower",
+          "median": 367.9452000000083,
+          "p95": 375.6674600000224,
+          "samples": [
+            367.9072999999562,
+            367.9452000000083,
+            377.0726000000195,
+            370.04690000003393,
+            367.0564999999897
+          ],
+          "unit": "ms"
+        },
+        "load_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 2821.3071000000127
+        },
+        "rss_after_unload": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 150753280
+        },
+        "rss_before": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 34017280
+        },
+        "rss_loaded": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 161079296
+        },
+        "rtf": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.0628966153846168
+        },
+        "wer": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.0
+        }
+      },
+      "status": "ok",
+      "suite": "stt"
+    },
+    {
+      "case": "faster-whisper-tiny.en-cpu/6930-75918-0015",
+      "dims": {
+        "clip": "6930-75918-0015",
+        "engine": "faster-whisper",
+        "model": "tiny.en",
+        "provider": "cpu"
+      },
+      "error": null,
+      "evidence": {
+        "effective_provider": "cpu",
+        "transcript": "Thus, it is that the honor of three is saved, our country, our masters, and our own."
+      },
+      "metrics": {
+        "download_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 0.0
+        },
+        "first_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 377.51120000007177
+        },
+        "latency_ms": {
+          "better": "lower",
+          "median": 383.21529999996073,
+          "p95": 402.37234000003355,
+          "samples": [
+            377.51120000007177,
+            379.69060000000354,
+            383.7041000000454,
+            383.21529999996073,
+            407.0394000000306
+          ],
+          "unit": "ms"
+        },
+        "load_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 2821.3071000000127
+        },
+        "rss_after_unload": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 150753280
+        },
+        "rss_before": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 34017280
+        },
+        "rss_loaded": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 161079296
+        },
+        "rtf": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.060065094043880995
+        },
+        "wer": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.15789473684210525
+        }
+      },
+      "status": "ok",
+      "suite": "stt"
+    },
+    {
+      "case": "faster-whisper-tiny.en-cpu/6930-75918-0004",
+      "dims": {
+        "clip": "6930-75918-0004",
+        "engine": "faster-whisper",
+        "model": "tiny.en",
+        "provider": "cpu"
+      },
+      "error": null,
+      "evidence": {
+        "effective_provider": "cpu",
+        "transcript": "She taught her daughter, then, by her own affection for it, that love for a country where they had both been hospitably received and where a brilliant future opened for them."
+      },
+      "metrics": {
+        "download_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 0.0
+        },
+        "first_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 495.5175000000054
+        },
+        "latency_ms": {
+          "better": "lower",
+          "median": 536.4153000000442,
+          "p95": 545.6794799999443,
+          "samples": [
+            495.5175000000054,
+            536.4153000000442,
+            540.9614000000147,
+            546.8589999999267,
+            507.2684000000436
+          ],
+          "unit": "ms"
+        },
+        "load_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 2821.3071000000127
+        },
+        "rss_after_unload": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 150753280
+        },
+        "rss_before": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 34017280
+        },
+        "rss_loaded": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 161079296
+        },
+        "rtf": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.048478563036605894
+        },
+        "wer": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.03225806451612903
+        }
+      },
+      "status": "ok",
+      "suite": "stt"
+    },
+    {
+      "case": "faster-whisper-tiny.en-cpu/6930-75918-0005",
+      "dims": {
+        "clip": "6930-75918-0005",
+        "engine": "faster-whisper",
+        "model": "tiny.en",
+        "provider": "cpu"
+      },
+      "error": null,
+      "evidence": {
+        "effective_provider": "cpu",
+        "transcript": "The Count had thrown himself back on his seat, leaning his shoulders against the partition of the tent and remained thus. His face buried in his hands, with heaving chest and restless limbs."
+      },
+      "metrics": {
+        "download_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 0.0
+        },
+        "first_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 490.2315000000499
+        },
+        "latency_ms": {
+          "better": "lower",
+          "median": 481.6626000000497,
+          "p95": 519.643740000015,
+          "samples": [
+            490.2315000000499,
+            526.9968000000063,
+            464.17750000000524,
+            481.6626000000497,
+            474.0815999999768
+          ],
+          "unit": "ms"
+        },
+        "load_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 2821.3071000000127
+        },
+        "rss_after_unload": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 150753280
+        },
+        "rss_before": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 34017280
+        },
+        "rss_loaded": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 161079296
+        },
+        "rtf": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.03660050151976062
+        },
+        "wer": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.0
+        }
+      },
+      "status": "ok",
+      "suite": "stt"
+    },
+    {
+      "case": "faster-whisper-tiny.en-cpu/6930-75918-0001",
+      "dims": {
+        "clip": "6930-75918-0001",
+        "engine": "faster-whisper",
+        "model": "tiny.en",
+        "provider": "cpu"
+      },
+      "error": null,
+      "evidence": {
+        "effective_provider": "cpu",
+        "transcript": "The English voted to the French baskets of flowers of which they had made a plentiful provision to greet the arrival of the young princess. The French, in return, invited the English to a supper, which was to be given the next day."
+      },
+      "metrics": {
+        "download_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 0.0
+        },
+        "first_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 532.0272000000159
+        },
+        "latency_ms": {
+          "better": "lower",
+          "median": 549.002499999915,
+          "p95": 570.0640600000725,
+          "samples": [
+            532.0272000000159,
+            549.002499999915,
+            570.7930000000943,
+            537.6843000000235,
+            567.1482999999853
+          ],
+          "unit": "ms"
+        },
+        "load_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 2821.3071000000127
+        },
+        "rss_after_unload": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 150753280
+        },
+        "rss_before": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 34017280
+        },
+        "rss_loaded": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 161079296
+        },
+        "rtf": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.038594200351487876
+        },
+        "wer": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.023255813953488372
+        }
+      },
+      "status": "ok",
+      "suite": "stt"
+    },
+    {
+      "case": "faster-whisper-base.en-cpu/parakeet-0",
+      "dims": {
+        "clip": "parakeet-0",
+        "engine": "faster-whisper",
+        "model": "base.en",
+        "provider": "cpu"
+      },
+      "error": null,
+      "evidence": {
+        "effective_provider": "cpu",
+        "transcript": "Well, I don't wish to see it anymore observed Phoebe turning away her eyes. It is certainly very likely old portrait."
+      },
+      "metrics": {
+        "download_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 0.0
+        },
+        "first_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 954.3449000000237
+        },
+        "latency_ms": {
+          "better": "lower",
+          "median": 954.3449000000237,
+          "p95": 1084.351939999965,
+          "samples": [
+            954.3449000000237,
+            951.0745999999699,
+            840.4189000000315,
+            1099.2437999999538,
+            1024.7845000000098
+          ],
+          "unit": "ms"
+        },
+        "load_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 2351.2762000000293
+        },
+        "rss_after_unload": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 147959808
+        },
+        "rss_before": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 35176448
+        },
+        "rss_loaded": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 196919296
+        },
+        "rtf": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.12835842636180547
+        },
+        "wer": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 1.2222222222222223
+        }
+      },
+      "status": "ok",
+      "suite": "stt"
+    },
+    {
+      "case": "faster-whisper-base.en-cpu/6930-75918-0000",
+      "dims": {
+        "clip": "6930-75918-0000",
+        "engine": "faster-whisper",
+        "model": "base.en",
+        "provider": "cpu"
+      },
+      "error": null,
+      "evidence": {
+        "effective_provider": "cpu",
+        "transcript": "Concorde returned to its place amidst the tents."
+      },
+      "metrics": {
+        "download_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 0.0
+        },
+        "first_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 896.8761999999515
+        },
+        "latency_ms": {
+          "better": "lower",
+          "median": 869.8820000000751,
+          "p95": 892.8240599999526,
+          "samples": [
+            896.8761999999515,
+            869.8820000000751,
+            876.6154999999571,
+            867.1381000000338,
+            854.3855000000349
+          ],
+          "unit": "ms"
+        },
+        "load_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 2351.2762000000293
+        },
+        "rss_after_unload": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 147959808
+        },
+        "rss_before": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 35176448
+        },
+        "rss_loaded": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 196919296
+        },
+        "rtf": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.24818316690444367
+        },
+        "wer": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.125
+        }
+      },
+      "status": "ok",
+      "suite": "stt"
+    },
+    {
+      "case": "faster-whisper-base.en-cpu/6930-75918-0007",
+      "dims": {
+        "clip": "6930-75918-0007",
+        "engine": "faster-whisper",
+        "model": "base.en",
+        "provider": "cpu"
+      },
+      "error": null,
+      "evidence": {
+        "effective_provider": "cpu",
+        "transcript": "You will be frank with me I always am"
+      },
+      "metrics": {
+        "download_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 0.0
+        },
+        "first_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 851.8472999999176
+        },
+        "latency_ms": {
+          "better": "lower",
+          "median": 835.9781999999996,
+          "p95": 886.2558599999829,
+          "samples": [
+            851.8472999999176,
+            894.8579999999993,
+            833.2943999999998,
+            828.5132000000885,
+            835.9781999999996
+          ],
+          "unit": "ms"
+        },
+        "load_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 2351.2762000000293
+        },
+        "rss_after_unload": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 147959808
+        },
+        "rss_before": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 35176448
+        },
+        "rss_loaded": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 196919296
+        },
+        "rtf": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.25218045248868765
+        },
+        "wer": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.0
+        }
+      },
+      "status": "ok",
+      "suite": "stt"
+    },
+    {
+      "case": "faster-whisper-base.en-cpu/6930-75918-0010",
+      "dims": {
+        "clip": "6930-75918-0010",
+        "engine": "faster-whisper",
+        "model": "base.en",
+        "provider": "cpu"
+      },
+      "error": null,
+      "evidence": {
+        "effective_provider": "cpu",
+        "transcript": "I can perceive love clearly enough."
+      },
+      "metrics": {
+        "download_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 0.0
+        },
+        "first_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 824.0837000000738
+        },
+        "latency_ms": {
+          "better": "lower",
+          "median": 824.0837000000738,
+          "p95": 856.0167600000113,
+          "samples": [
+            824.0837000000738,
+            818.1902000000036,
+            835.0121999999374,
+            810.5290999999397,
+            861.2679000000298
+          ],
+          "unit": "ms"
+        },
+        "load_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 2351.2762000000293
+        },
+        "rss_after_unload": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 147959808
+        },
+        "rss_before": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 35176448
+        },
+        "rss_loaded": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 196919296
+        },
+        "rtf": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.27152675453050207
+        },
+        "wer": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.0
+        }
+      },
+      "status": "ok",
+      "suite": "stt"
+    },
+    {
+      "case": "faster-whisper-base.en-cpu/6930-75918-0011",
+      "dims": {
+        "clip": "6930-75918-0011",
+        "engine": "faster-whisper",
+        "model": "base.en",
+        "provider": "cpu"
+      },
+      "error": null,
+      "evidence": {
+        "effective_provider": "cpu",
+        "transcript": "I am convinced of what I say, said the count."
+      },
+      "metrics": {
+        "download_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 0.0
+        },
+        "first_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 796.5551999999434
+        },
+        "latency_ms": {
+          "better": "lower",
+          "median": 794.6505999999545,
+          "p95": 818.1104000000005,
+          "samples": [
+            796.5551999999434,
+            699.6695999999929,
+            679.8992000000226,
+            823.4992000000148,
+            794.6505999999545
+          ],
+          "unit": "ms"
+        },
+        "load_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 2351.2762000000293
+        },
+        "rss_after_unload": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 147959808
+        },
+        "rss_before": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 35176448
+        },
+        "rss_loaded": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 196919296
+        },
+        "rtf": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.248716932707341
+        },
+        "wer": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.0
+        }
+      },
+      "status": "ok",
+      "suite": "stt"
+    },
+    {
+      "case": "faster-whisper-base.en-cpu/6930-75918-0002",
+      "dims": {
+        "clip": "6930-75918-0002",
+        "engine": "faster-whisper",
+        "model": "base.en",
+        "provider": "cpu"
+      },
+      "error": null,
+      "evidence": {
+        "effective_provider": "cpu",
+        "transcript": "Congratulations were poured in upon the princess everywhere during her journey."
+      },
+      "metrics": {
+        "download_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 0.0
+        },
+        "first_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 820.8174000000099
+        },
+        "latency_ms": {
+          "better": "lower",
+          "median": 820.8174000000099,
+          "p95": 874.8353199999883,
+          "samples": [
+            820.8174000000099,
+            876.3165999999956,
+            813.0240000000413,
+            868.9101999999593,
+            793.9940999999635
+          ],
+          "unit": "ms"
+        },
+        "load_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 2351.2762000000293
+        },
+        "rss_after_unload": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 147959808
+        },
+        "rss_before": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 35176448
+        },
+        "rss_loaded": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 196919296
+        },
+        "rtf": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.1633467462686587
+        },
+        "wer": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.0
+        }
+      },
+      "status": "ok",
+      "suite": "stt"
+    },
+    {
+      "case": "faster-whisper-base.en-cpu/6930-75918-0006",
+      "dims": {
+        "clip": "6930-75918-0006",
+        "engine": "faster-whisper",
+        "model": "base.en",
+        "provider": "cpu"
+      },
+      "error": null,
+      "evidence": {
+        "effective_provider": "cpu",
+        "transcript": "This has indeed been a harassing day continued the young man his eyes fixed upon his friend"
+      },
+      "metrics": {
+        "download_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 0.0
+        },
+        "first_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 856.1573000000635
+        },
+        "latency_ms": {
+          "better": "lower",
+          "median": 879.3588999999429,
+          "p95": 946.1576200000309,
+          "samples": [
+            856.1573000000635,
+            817.1651000000111,
+            879.3588999999429,
+            959.3644000000268,
+            893.3305000000473
+          ],
+          "unit": "ms"
+        },
+        "load_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 2351.2762000000293
+        },
+        "rss_after_unload": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 147959808
+        },
+        "rss_before": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 35176448
+        },
+        "rss_loaded": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 196919296
+        },
+        "rtf": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.1503177606837509
+        },
+        "wer": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.0
+        }
+      },
+      "status": "ok",
+      "suite": "stt"
+    },
+    {
+      "case": "faster-whisper-base.en-cpu/6930-75918-0015",
+      "dims": {
+        "clip": "6930-75918-0015",
+        "engine": "faster-whisper",
+        "model": "base.en",
+        "provider": "cpu"
+      },
+      "error": null,
+      "evidence": {
+        "effective_provider": "cpu",
+        "transcript": "Thus, it is that the honor of three is saved, our country, our masters, and our own."
+      },
+      "metrics": {
+        "download_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 0.0
+        },
+        "first_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 941.0891999999649
+        },
+        "latency_ms": {
+          "better": "lower",
+          "median": 951.9098000000668,
+          "p95": 1017.3864399999957,
+          "samples": [
+            941.0891999999649,
+            951.9098000000668,
+            967.4062000000276,
+            935.85250000001,
+            1029.8814999999877
+          ],
+          "unit": "ms"
+        },
+        "load_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 2351.2762000000293
+        },
+        "rss_after_unload": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 147959808
+        },
+        "rss_before": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 35176448
+        },
+        "rss_loaded": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 196919296
+        },
+        "rtf": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.14920216300941486
+        },
+        "wer": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.15789473684210525
+        }
+      },
+      "status": "ok",
+      "suite": "stt"
+    },
+    {
+      "case": "faster-whisper-base.en-cpu/6930-75918-0004",
+      "dims": {
+        "clip": "6930-75918-0004",
+        "engine": "faster-whisper",
+        "model": "base.en",
+        "provider": "cpu"
+      },
+      "error": null,
+      "evidence": {
+        "effective_provider": "cpu",
+        "transcript": "She taught her daughter, then, by her own affection for it, that love for a country where they had both been hospitably received and where a brilliant future opened for them."
+      },
+      "metrics": {
+        "download_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 0.0
+        },
+        "first_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 1164.1274000000976
+        },
+        "latency_ms": {
+          "better": "lower",
+          "median": 1154.0041000000656,
+          "p95": 1162.8113800000847,
+          "samples": [
+            1164.1274000000976,
+            1157.547300000033,
+            1154.0041000000656,
+            1023.0411000000004,
+            808.7040000000343
+          ],
+          "unit": "ms"
+        },
+        "load_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 2351.2762000000293
+        },
+        "rss_after_unload": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 147959808
+        },
+        "rss_before": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 35176448
+        },
+        "rss_loaded": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 196919296
+        },
+        "rtf": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.104293185720747
+        },
+        "wer": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.03225806451612903
+        }
+      },
+      "status": "ok",
+      "suite": "stt"
+    },
+    {
+      "case": "faster-whisper-base.en-cpu/6930-75918-0005",
+      "dims": {
+        "clip": "6930-75918-0005",
+        "engine": "faster-whisper",
+        "model": "base.en",
+        "provider": "cpu"
+      },
+      "error": null,
+      "evidence": {
+        "effective_provider": "cpu",
+        "transcript": "The Count had thrown himself back on his seat, leaning his shoulders against the partition of the tent and remained thus. His face buried in his hands with heaving chest and restless limbs."
+      },
+      "metrics": {
+        "download_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 0.0
+        },
+        "first_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 846.4774999999918
+        },
+        "latency_ms": {
+          "better": "lower",
+          "median": 848.702000000003,
+          "p95": 971.9067200000154,
+          "samples": [
+            846.4774999999918,
+            844.7409000000334,
+            850.8448000000044,
+            848.702000000003,
+            1002.1722000000182
+          ],
+          "unit": "ms"
+        },
+        "load_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 2351.2762000000293
+        },
+        "rss_after_unload": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 147959808
+        },
+        "rss_before": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 35176448
+        },
+        "rss_loaded": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 196919296
+        },
+        "rtf": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.06449103343465068
+        },
+        "wer": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.0
+        }
+      },
+      "status": "ok",
+      "suite": "stt"
+    },
+    {
+      "case": "faster-whisper-base.en-cpu/6930-75918-0001",
+      "dims": {
+        "clip": "6930-75918-0001",
+        "engine": "faster-whisper",
+        "model": "base.en",
+        "provider": "cpu"
+      },
+      "error": null,
+      "evidence": {
+        "effective_provider": "cpu",
+        "transcript": "The English forwarded to the French baskets of flowers of which they had made a plentiful provision to greet the arrival of the young princess. The French, in return, invited the English to a supper which was to be given the next day."
+      },
+      "metrics": {
+        "download_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 0.0
+        },
+        "first_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 927.2425999999996
+        },
+        "latency_ms": {
+          "better": "lower",
+          "median": 953.1738000000587,
+          "p95": 968.1050799999866,
+          "samples": [
+            927.2425999999996,
+            954.1813999999249,
+            953.1738000000587,
+            938.4555999999975,
+            971.5860000000021
+          ],
+          "unit": "ms"
+        },
+        "load_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 2351.2762000000293
+        },
+        "rss_after_unload": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 147959808
+        },
+        "rss_before": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 35176448
+        },
+        "rss_loaded": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 196919296
+        },
+        "rtf": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.06700694551845755
+        },
+        "wer": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.0
+        }
+      },
+      "status": "ok",
+      "suite": "stt"
+    },
+    {
+      "case": "faster-whisper-small-cpu/parakeet-0",
+      "dims": {
+        "clip": "parakeet-0",
+        "engine": "faster-whisper",
+        "model": "small",
+        "provider": "cpu"
+      },
+      "error": null,
+      "evidence": {
+        "effective_provider": "cpu",
+        "transcript": "Well, I don't wish to see it anymore, observed Phoebe, turning away her eyes. It is certainly very like the old portrait."
+      },
+      "metrics": {
+        "download_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 0.0
+        },
+        "first_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 3906.3339999999016
+        },
+        "latency_ms": {
+          "better": "lower",
+          "median": 3952.195300000085,
+          "p95": 3983.812699999976,
+          "samples": [
+            3906.3339999999016,
+            3912.63390000006,
+            3970.54229999992,
+            3952.195300000085,
+            3987.13029999999
+          ],
+          "unit": "ms"
+        },
+        "load_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 3984.7038999999995
+        },
+        "rss_after_unload": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 132411392
+        },
+        "rss_before": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 34983936
+        },
+        "rss_loaded": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 376377344
+        },
+        "rtf": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.5315662811029032
+        },
+        "wer": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 1.2222222222222223
+        }
+      },
+      "status": "ok",
+      "suite": "stt"
+    },
+    {
+      "case": "faster-whisper-small-cpu/6930-75918-0000",
+      "dims": {
+        "clip": "6930-75918-0000",
+        "engine": "faster-whisper",
+        "model": "small",
+        "provider": "cpu"
+      },
+      "error": null,
+      "evidence": {
+        "effective_provider": "cpu",
+        "transcript": "Concord returned to its place amidst the tents."
+      },
+      "metrics": {
+        "download_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 0.0
+        },
+        "first_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 3541.8707999999697
+        },
+        "latency_ms": {
+          "better": "lower",
+          "median": 3591.3557000000083,
+          "p95": 3664.940919999981,
+          "samples": [
+            3541.8707999999697,
+            3604.3302000000494,
+            3554.144000000065,
+            3680.0935999999638,
+            3591.3557000000083
+          ],
+          "unit": "ms"
+        },
+        "load_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 3984.7038999999995
+        },
+        "rss_after_unload": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 132411392
+        },
+        "rss_before": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 34983936
+        },
+        "rss_loaded": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 376377344
+        },
+        "rtf": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 1.024637860199717
+        },
+        "wer": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.0
+        }
+      },
+      "status": "ok",
+      "suite": "stt"
+    },
+    {
+      "case": "faster-whisper-small-cpu/6930-75918-0007",
+      "dims": {
+        "clip": "6930-75918-0007",
+        "engine": "faster-whisper",
+        "model": "small",
+        "provider": "cpu"
+      },
+      "error": null,
+      "evidence": {
+        "effective_provider": "cpu",
+        "transcript": "You will be frank with me. I always am"
+      },
+      "metrics": {
+        "download_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 0.0
+        },
+        "first_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 3591.3386999999375
+        },
+        "latency_ms": {
+          "better": "lower",
+          "median": 3592.2471000000087,
+          "p95": 3646.1058200000252,
+          "samples": [
+            3591.3386999999375,
+            3624.998699999992,
+            3651.3826000000336,
+            3592.2471000000087,
+            3570.8832000000257
+          ],
+          "unit": "ms"
+        },
+        "load_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 3984.7038999999995
+        },
+        "rss_after_unload": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 132411392
+        },
+        "rss_before": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 34983936
+        },
+        "rss_loaded": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 376377344
+        },
+        "rtf": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 1.0836341176470614
+        },
+        "wer": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.0
+        }
+      },
+      "status": "ok",
+      "suite": "stt"
+    },
+    {
+      "case": "faster-whisper-small-cpu/6930-75918-0010",
+      "dims": {
+        "clip": "6930-75918-0010",
+        "engine": "faster-whisper",
+        "model": "small",
+        "provider": "cpu"
+      },
+      "error": null,
+      "evidence": {
+        "effective_provider": "cpu",
+        "transcript": "I can perceive love clearly enough."
+      },
+      "metrics": {
+        "download_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 0.0
+        },
+        "first_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 3586.6472999999814
+        },
+        "latency_ms": {
+          "better": "lower",
+          "median": 3579.2602000000215,
+          "p95": 3585.8022599999913,
+          "samples": [
+            3586.6472999999814,
+            3582.4221000000307,
+            3535.4741999999533,
+            3522.2668000000112,
+            3579.2602000000215
+          ],
+          "unit": "ms"
+        },
+        "load_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 3984.7038999999995
+        },
+        "rss_after_unload": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 132411392
+        },
+        "rss_before": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 34983936
+        },
+        "rss_loaded": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 376377344
+        },
+        "rtf": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 1.1793279077430054
+        },
+        "wer": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.0
+        }
+      },
+      "status": "ok",
+      "suite": "stt"
+    },
+    {
+      "case": "faster-whisper-small-cpu/6930-75918-0011",
+      "dims": {
+        "clip": "6930-75918-0011",
+        "engine": "faster-whisper",
+        "model": "small",
+        "provider": "cpu"
+      },
+      "error": null,
+      "evidence": {
+        "effective_provider": "cpu",
+        "transcript": "I am convinced of what I say,\" said the Count."
+      },
+      "metrics": {
+        "download_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 0.0
+        },
+        "first_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 3614.3349999999828
+        },
+        "latency_ms": {
+          "better": "lower",
+          "median": 3609.0180999999575,
+          "p95": 3635.429079999949,
+          "samples": [
+            3614.3349999999828,
+            3609.0180999999575,
+            3640.7025999999405,
+            3608.0619000000524,
+            3593.1650999999647
+          ],
+          "unit": "ms"
+        },
+        "load_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 3984.7038999999995
+        },
+        "rss_after_unload": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 132411392
+        },
+        "rss_before": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 34983936
+        },
+        "rss_loaded": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 376377344
+        },
+        "rtf": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 1.1295831298904406
+        },
+        "wer": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.0
+        }
+      },
+      "status": "ok",
+      "suite": "stt"
+    },
+    {
+      "case": "faster-whisper-small-cpu/6930-75918-0002",
+      "dims": {
+        "clip": "6930-75918-0002",
+        "engine": "faster-whisper",
+        "model": "small",
+        "provider": "cpu"
+      },
+      "error": null,
+      "evidence": {
+        "effective_provider": "cpu",
+        "transcript": "Congratulations were poured in upon the princess everywhere during her journey."
+      },
+      "metrics": {
+        "download_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 0.0
+        },
+        "first_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 3673.091500000055
+        },
+        "latency_ms": {
+          "better": "lower",
+          "median": 3644.274199999927,
+          "p95": 3667.395060000058,
+          "samples": [
+            3673.091500000055,
+            3644.60930000007,
+            3642.844000000082,
+            3628.369799999973,
+            3644.274199999927
+          ],
+          "unit": "ms"
+        },
+        "load_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 3984.7038999999995
+        },
+        "rss_after_unload": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 132411392
+        },
+        "rss_before": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 34983936
+        },
+        "rss_loaded": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 376377344
+        },
+        "rtf": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.7252286965173984
+        },
+        "wer": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.0
+        }
+      },
+      "status": "ok",
+      "suite": "stt"
+    },
+    {
+      "case": "faster-whisper-small-cpu/6930-75918-0006",
+      "dims": {
+        "clip": "6930-75918-0006",
+        "engine": "faster-whisper",
+        "model": "small",
+        "provider": "cpu"
+      },
+      "error": null,
+      "evidence": {
+        "effective_provider": "cpu",
+        "transcript": "This has indeed been a harassing day continued the young man his eyes fixed upon his friend"
+      },
+      "metrics": {
+        "download_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 0.0
+        },
+        "first_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 3781.6775000000007
+        },
+        "latency_ms": {
+          "better": "lower",
+          "median": 3824.594100000013,
+          "p95": 3882.480780000037,
+          "samples": [
+            3781.6775000000007,
+            3824.594100000013,
+            3890.5723000000307,
+            3850.114700000063,
+            3797.985199999971
+          ],
+          "unit": "ms"
+        },
+        "load_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 3984.7038999999995
+        },
+        "rss_after_unload": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 132411392
+        },
+        "rss_before": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 34983936
+        },
+        "rss_loaded": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 376377344
+        },
+        "rtf": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.6537767692307714
+        },
+        "wer": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.0
+        }
+      },
+      "status": "ok",
+      "suite": "stt"
+    },
+    {
+      "case": "faster-whisper-small-cpu/6930-75918-0015",
+      "dims": {
+        "clip": "6930-75918-0015",
+        "engine": "faster-whisper",
+        "model": "small",
+        "provider": "cpu"
+      },
+      "error": null,
+      "evidence": {
+        "effective_provider": "cpu",
+        "transcript": "Thus, it is that the honor of three is saved, our country, our masters, and our own."
+      },
+      "metrics": {
+        "download_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 0.0
+        },
+        "first_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 3824.8762000000625
+        },
+        "latency_ms": {
+          "better": "lower",
+          "median": 3824.8762000000625,
+          "p95": 3851.402680000001,
+          "samples": [
+            3824.8762000000625,
+            3818.053299999974,
+            3856.460900000002,
+            3831.169799999998,
+            3820.6246999999394
+          ],
+          "unit": "ms"
+        },
+        "load_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 3984.7038999999995
+        },
+        "rss_after_unload": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 132411392
+        },
+        "rss_before": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 34983936
+        },
+        "rss_loaded": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 376377344
+        },
+        "rtf": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.5995103761755584
+        },
+        "wer": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.15789473684210525
+        }
+      },
+      "status": "ok",
+      "suite": "stt"
+    },
+    {
+      "case": "faster-whisper-small-cpu/6930-75918-0004",
+      "dims": {
+        "clip": "6930-75918-0004",
+        "engine": "faster-whisper",
+        "model": "small",
+        "provider": "cpu"
+      },
+      "error": null,
+      "evidence": {
+        "effective_provider": "cpu",
+        "transcript": "She taught her daughter, then, by her own affection for it, that love for a country where they had both been hospitably received and where a brilliant future opened for them."
+      },
+      "metrics": {
+        "download_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 0.0
+        },
+        "first_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 4106.847199999947
+        },
+        "latency_ms": {
+          "better": "lower",
+          "median": 4106.847199999947,
+          "p95": 4133.5591399999885,
+          "samples": [
+            4106.847199999947,
+            4112.564499999962,
+            4138.807799999995,
+            4077.6935000000094,
+            4083.5759999999937
+          ],
+          "unit": "ms"
+        },
+        "load_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 3984.7038999999995
+        },
+        "rss_after_unload": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 132411392
+        },
+        "rss_before": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 34983936
+        },
+        "rss_loaded": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 376377344
+        },
+        "rtf": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.37115654767283757
+        },
+        "wer": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.03225806451612903
+        }
+      },
+      "status": "ok",
+      "suite": "stt"
+    },
+    {
+      "case": "faster-whisper-small-cpu/6930-75918-0005",
+      "dims": {
+        "clip": "6930-75918-0005",
+        "engine": "faster-whisper",
+        "model": "small",
+        "provider": "cpu"
+      },
+      "error": null,
+      "evidence": {
+        "effective_provider": "cpu",
+        "transcript": "The Count had thrown himself back on his seat, leaning his shoulders against the partition of the tent, and remained thus, his face buried in his hands with heaving chest and restless limbs."
+      },
+      "metrics": {
+        "download_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 0.0
+        },
+        "first_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 5061.083399999916
+        },
+        "latency_ms": {
+          "better": "lower",
+          "median": 4205.876499999931,
+          "p95": 4952.995599999917,
+          "samples": [
+            5061.083399999916,
+            4520.644399999924,
+            4205.876499999931,
+            4196.348899999975,
+            4177.650700000072
+          ],
+          "unit": "ms"
+        },
+        "load_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 3984.7038999999995
+        },
+        "rss_after_unload": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 132411392
+        },
+        "rss_before": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 34983936
+        },
+        "rss_loaded": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 376377344
+        },
+        "rtf": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.31959547872339905
+        },
+        "wer": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.0
+        }
+      },
+      "status": "ok",
+      "suite": "stt"
+    },
+    {
+      "case": "faster-whisper-small-cpu/6930-75918-0001",
+      "dims": {
+        "clip": "6930-75918-0001",
+        "engine": "faster-whisper",
+        "model": "small",
+        "provider": "cpu"
+      },
+      "error": null,
+      "evidence": {
+        "effective_provider": "cpu",
+        "transcript": "The English forwarded to the French baskets of flowers of which they had made a plentiful provision to greet the arrival of the young princess. The French, in return, invited the English to a supper, which was to be given the next day."
+      },
+      "metrics": {
+        "download_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 0.0
+        },
+        "first_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 4556.026699999961
+        },
+        "latency_ms": {
+          "better": "lower",
+          "median": 4462.487200000055,
+          "p95": 4546.200699999986,
+          "samples": [
+            4556.026699999961,
+            4506.896700000084,
+            4462.487200000055,
+            4413.960000000088,
+            4402.1878000000925
+          ],
+          "unit": "ms"
+        },
+        "load_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 3984.7038999999995
+        },
+        "rss_after_unload": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 132411392
+        },
+        "rss_before": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 34983936
+        },
+        "rss_loaded": {
+          "better": "lower",
+          "unit": "bytes",
+          "value": 376377344
+        },
+        "rtf": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.31370736028119894
+        },
+        "wer": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.0
+        }
+      },
+      "status": "ok",
+      "suite": "stt"
+    },
+    {
+      "case": "text/python",
+      "dims": {
+        "mode": "text",
+        "runtime": "python"
+      },
+      "error": null,
+      "evidence": {
+        "mismatches": 0,
+        "n_cases": 41,
+        "passes": 10,
+        "repeat": 20,
+        "source": "py_dictation_text",
+        "warmup": 1
+      },
+      "metrics": {
+        "case_us": {
+          "better": "lower",
+          "median": 6.7295,
+          "p95": 6.89515,
+          "samples": [
+            6.749,
+            6.767,
+            6.744,
+            6.715,
+            6.637,
+            6.685,
+            6.964,
+            6.811,
+            6.694,
+            6.652
+          ],
+          "unit": "us"
+        },
+        "corpus_ms": {
+          "better": "lower",
+          "median": 0.27590000000000003,
+          "p95": 0.282665,
+          "samples": [
+            0.2767,
+            0.2774,
+            0.2765,
+            0.2753,
+            0.2721,
+            0.2741,
+            0.2855,
+            0.2792,
+            0.2744,
+            0.2727
+          ],
+          "unit": "ms"
+        },
+        "exact_match_rate": {
+          "better": "higher",
+          "unit": "ratio",
+          "value": 1.0
+        }
+      },
+      "status": "ok",
+      "suite": "dictation"
+    },
+    {
+      "case": "http/python/tiny.en",
+      "dims": {
+        "mode": "http",
+        "model": "tiny.en",
+        "runtime": "python"
+      },
+      "error": null,
+      "evidence": {
+        "cold_server_ms": 1609.0,
+        "errors": 0,
+        "requests": 33,
+        "server": "lf serve",
+        "transcripts": {
+          "6930-75918-0000": "Concorde returned to its place amidst the tents.",
+          "6930-75918-0001": "The English voted to the French baskets of flowers of which they had made a plentiful provision to greet the arrival of the young princess. The French, in return, invited the English to a supper, which was to be given the next day.",
+          "6930-75918-0002": "Congratulations, we're poured in upon the princess everywhere during her journey.",
+          "6930-75918-0004": "She taught her daughter, then, by her own affection for it, that love for a country where they had both been hospitably received and where a brilliant future opened for them.",
+          "6930-75918-0005": "The Count had thrown himself back on his seat, leaning his shoulders against the partition of the tent and remained thus. His face buried in his hands, with heaving chest and restless limbs.",
+          "6930-75918-0006": "This has indeed been a harassing day continued the young man his eyes fixed upon his friend",
+          "6930-75918-0007": "You will be frank with me. I always am",
+          "6930-75918-0010": "I can perceive love clearly enough.",
+          "6930-75918-0011": "I am convinced of what I say, said the count.",
+          "6930-75918-0015": "Thus, it is that the honor of three is saved, our country, our masters, and our own.",
+          "parakeet-0": "Well, I don't wish to see it anymore. Observe Phoebe turning away her eyes. It is certainly very like the old portrait"
+        }
+      },
+      "metrics": {
+        "client_wall_ms": {
+          "better": "lower",
+          "median": 517.017,
+          "p95": 662.61105,
+          "samples": [
+            422.149,
+            435.557,
+            442.525,
+            476.417,
+            460.244,
+            539.44,
+            531.543,
+            645.186,
+            592.563,
+            647.523,
+            544.715,
+            443.096,
+            459.872,
+            442.302,
+            447.94,
+            585.567,
+            482.929,
+            592.244,
+            595.08,
+            639.401,
+            681.052,
+            566.598,
+            462.105,
+            465.211,
+            507.767,
+            448.271,
+            469.197,
+            502.076,
+            526.267,
+            605.978,
+            630.7,
+            695.056
+          ],
+          "unit": "ms"
+        },
+        "cold_first_request_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 1612.854
+        },
+        "error_rate": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.0
+        },
+        "server_ms": {
+          "better": "lower",
+          "median": 507.5,
+          "p95": 654.4,
+          "samples": [
+            422.0,
+            422.0,
+            437.0,
+            468.0,
+            453.0,
+            530.0,
+            515.0,
+            639.0,
+            594.0,
+            640.0,
+            547.0,
+            437.0,
+            452.0,
+            437.0,
+            453.0,
+            578.0,
+            468.0,
+            562.0,
+            577.0,
+            625.0,
+            672.0,
+            561.0,
+            452.0,
+            469.0,
+            500.0,
+            437.0,
+            468.0,
+            500.0,
+            531.0,
+            608.0,
+            625.0,
+            687.0
+          ],
+          "unit": "ms"
+        },
+        "startup_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 1539.002
+        },
+        "wer": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.14634146341463414
+        }
+      },
+      "status": "ok",
+      "suite": "dictation"
+    },
+    {
+      "case": "http/python/base.en",
+      "dims": {
+        "mode": "http",
+        "model": "base.en",
+        "runtime": "python"
+      },
+      "error": null,
+      "evidence": {
+        "cold_server_ms": 2250.0,
+        "errors": 0,
+        "requests": 33,
+        "server": "lf serve",
+        "transcripts": {
+          "6930-75918-0000": "Concorde returned to its place amidst the tents.",
+          "6930-75918-0001": "The English forwarded to the French baskets of flowers of which they had made a plentiful provision to greet the arrival of the young princess. The French, in return, invited the English to a supper which was to be given the next day.",
+          "6930-75918-0002": "Congratulations were poured in upon the princess everywhere during her journey.",
+          "6930-75918-0004": "She taught her daughter, then, by her own affection for it, that love for a country where they had both been hospitably received and where a brilliant future opened for them.",
+          "6930-75918-0005": "The Count had thrown himself back on his seat, leaning his shoulders against the partition of the tent and remained thus. His face buried in his hands with heaving chest and restless limbs.",
+          "6930-75918-0006": "This has indeed been a harassing day continued the young man his eyes fixed upon his friend",
+          "6930-75918-0007": "You will be frank with me I always am",
+          "6930-75918-0010": "I can perceive love clearly enough.",
+          "6930-75918-0011": "I am convinced of what I say, said the count.",
+          "6930-75918-0015": "Thus, it is that the honor of three is saved, our country, our masters, and our own.",
+          "parakeet-0": "Well, I don't wish to see it anymore observed Phoebe turning away her eyes. It is certainly very likely old portrait."
+        }
+      },
+      "metrics": {
+        "client_wall_ms": {
+          "better": "lower",
+          "median": 867.856,
+          "p95": 1150.7655,
+          "samples": [
+            768.251,
+            849.021,
+            950.207,
+            873.101,
+            763.695,
+            832.662,
+            863.113,
+            1015.548,
+            991.703,
+            1196.001,
+            917.904,
+            872.599,
+            757.063,
+            747.697,
+            804.568,
+            873.046,
+            828.12,
+            902.212,
+            1144.58,
+            988.049,
+            1149.573,
+            927.4,
+            795.633,
+            760.595,
+            734.119,
+            751.857,
+            789.544,
+            850.324,
+            854.123,
+            971.311,
+            1020.234,
+            1152.223
+          ],
+          "unit": "ms"
+        },
+        "cold_first_request_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 2251.439
+        },
+        "error_rate": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.0
+        },
+        "server_ms": {
+          "better": "lower",
+          "median": 858.5,
+          "p95": 1140.0,
+          "samples": [
+            765.0,
+            844.0,
+            952.0,
+            875.0,
+            765.0,
+            828.0,
+            859.0,
+            1015.0,
+            984.0,
+            1202.0,
+            905.0,
+            858.0,
+            750.0,
+            750.0,
+            796.0,
+            859.0,
+            828.0,
+            875.0,
+            1140.0,
+            984.0,
+            1140.0,
+            922.0,
+            780.0,
+            750.0,
+            734.0,
+            750.0,
+            797.0,
+            843.0,
+            844.0,
+            969.0,
+            1015.0,
+            1140.0
+          ],
+          "unit": "ms"
+        },
+        "startup_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 1040.818
+        },
+        "wer": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.13170731707317074
+        }
+      },
+      "status": "ok",
+      "suite": "dictation"
+    },
+    {
+      "case": "http/python/small",
+      "dims": {
+        "mode": "http",
+        "model": "small",
+        "runtime": "python"
+      },
+      "error": null,
+      "evidence": {
+        "cold_server_ms": 5890.0,
+        "errors": 0,
+        "requests": 33,
+        "server": "lf serve",
+        "transcripts": {
+          "6930-75918-0000": "Concord returned to its place amidst the tents.",
+          "6930-75918-0001": "The English forwarded to the French baskets of flowers of which they had made a plentiful provision to greet the arrival of the young princess. The French, in return, invited the English to a supper, which was to be given the next day.",
+          "6930-75918-0002": "Congratulations were poured in upon the princess everywhere during her journey.",
+          "6930-75918-0004": "She taught her daughter, then, by her own affection for it, that love for a country where they had both been hospitably received and where a brilliant future opened for them.",
+          "6930-75918-0005": "The Count had thrown himself back on his seat, leaning his shoulders against the partition of the tent, and remained thus, his face buried in his hands with heaving chest and restless limbs.",
+          "6930-75918-0006": "This has indeed been a harassing day continued the young man his eyes fixed upon his friend",
+          "6930-75918-0007": "You will be frank with me. I always am",
+          "6930-75918-0010": "I can perceive love clearly enough.",
+          "6930-75918-0011": "I am convinced of what I say,\" said the Count.",
+          "6930-75918-0015": "Thus, it is that the honor of three is saved, our country, our masters, and our own.",
+          "parakeet-0": "Well, I don't wish to see it anymore, observed Phoebe, turning away her eyes. It is certainly very like the old portrait."
+        }
+      },
+      "metrics": {
+        "client_wall_ms": {
+          "better": "lower",
+          "median": 3971.6310000000003,
+          "p95": 4763.3243,
+          "samples": [
+            3693.014,
+            3764.089,
+            3746.042,
+            3941.398,
+            3790.292,
+            4014.542,
+            4064.372,
+            4349.217,
+            4508.271,
+            4820.483,
+            4192.257,
+            3789.544,
+            3771.391,
+            3735.028,
+            3815.644,
+            3781.185,
+            4070.823,
+            3928.651,
+            4280.837,
+            4443.43,
+            4767.116,
+            4195.505,
+            3815.33,
+            3758.711,
+            3719.765,
+            3779.772,
+            3806.68,
+            4001.864,
+            4080.328,
+            4311.439,
+            4438.49,
+            4760.222
+          ],
+          "unit": "ms"
+        },
+        "cold_first_request_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 5881.436
+        },
+        "error_rate": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.0
+        },
+        "server_ms": {
+          "better": "lower",
+          "median": 3968.5,
+          "p95": 4756.75,
+          "samples": [
+            3687.0,
+            3765.0,
+            3750.0,
+            3937.0,
+            3797.0,
+            4000.0,
+            4062.0,
+            4344.0,
+            4515.0,
+            4812.0,
+            4187.0,
+            3780.0,
+            3766.0,
+            3734.0,
+            3812.0,
+            3780.0,
+            4062.0,
+            3921.0,
+            4281.0,
+            4437.0,
+            4750.0,
+            4187.0,
+            3812.0,
+            3765.0,
+            3719.0,
+            3780.0,
+            3797.0,
+            4000.0,
+            4077.0,
+            4312.0,
+            4437.0,
+            4765.0
+          ],
+          "unit": "ms"
+        },
+        "startup_ms": {
+          "better": "lower",
+          "unit": "ms",
+          "value": 1037.902
+        },
+        "wer": {
+          "better": "lower",
+          "unit": "ratio",
+          "value": 0.12682926829268293
+        }
+      },
+      "status": "ok",
+      "suite": "dictation"
+    }
+  ],
+  "run": {
+    "arch": "x86_64",
+    "harness": "1",
+    "id": "ab4fb1a17c7f4a278398e9c8a11797e6",
+    "os": "windows",
+    "ref": "main",
+    "runner": {
+      "cores": 4,
+      "cpu": "AMD64 Family 25 Model 17 Stepping 1, AuthenticAMD",
+      "label": "windows-latest",
+      "ram_gb": 16
+    },
+    "runtime": "python",
+    "sha": "c92a22abf02f50392563344711ca54ed640ff1ab",
+    "started_at": "2026-12-09T22:15:48Z",
+    "tier": "nightly"
+  },
+  "schema": "lf-perf-result/v1"
+}
