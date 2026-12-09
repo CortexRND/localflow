@@ -74,9 +74,8 @@ class Cleaner:
             prompt += "\n\n" + vocabulary_line
         try:
             llm = self.fast_llm if level == "light" and self.fast_llm is not None else self.llm
-            cleaned = llm.complete(
-                prompt, f"Text:\n{text}", max_tokens=cleanup_max_tokens(text)
-            )
+            limit = cleanup_max_tokens(text) if getattr(llm, "id", None) == "ollama" else None
+            cleaned = llm.complete(prompt, f"Text:\n{text}", max_tokens=limit)
             if not cleaned:
                 return text
             cleaned = re.sub(

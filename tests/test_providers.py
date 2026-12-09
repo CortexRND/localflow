@@ -403,10 +403,16 @@ def test_cleanup_max_tokens_is_bounded():
     assert cleanup_max_tokens("日本語") == 68  # 9 bytes -> 3 -> 4 + 64
     assert cleanup_max_tokens("x" * 3000) == 1564  # 1000 -> 1500 + 64
 
-    llm = FakeLLM(result="Hello, world.")
-    Cleaner(llm).clean("hello world")
-    Cleaner(llm).clean("hello world", level="medium", style="casual")
-    assert [call[2] for call in llm.calls] == [70, 70]
+    ollama = FakeLLM(result="Hello, world.")
+    ollama.id = "ollama"
+    Cleaner(ollama).clean("hello world")
+    Cleaner(ollama).clean("hello world", level="medium", style="casual")
+    assert [call[2] for call in ollama.calls] == [70, 70]
+
+    cloud = FakeLLM(result="Hello, world.")
+    cloud.id = "openai"
+    Cleaner(cloud).clean("hello world")
+    assert [call[2] for call in cloud.calls] == [None]
 
 
 @pytest.mark.parametrize("fast_model", ["", "  ", "  fast-model  "])

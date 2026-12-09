@@ -118,10 +118,8 @@ impl<'a> Cleaner<'a> {
             return text.to_string();
         }
         let prompt = system_prompt(level, style, vocabulary);
-        match self
-            .llm
-            .complete(&prompt, &format!("Text:\n{text}"), Some(max_tokens(text)))
-        {
+        let limit = (self.llm.id() == "ollama").then(|| max_tokens(text));
+        match self.llm.complete(&prompt, &format!("Text:\n{text}"), limit) {
             Ok(cleaned) if !cleaned.is_empty() => {
                 let cleaned = text_prefix().replace(&cleaned, "").into_owned();
                 if py_strip(&cleaned).is_empty() {
@@ -142,6 +140,7 @@ mod tests {
     use std::cell::RefCell;
 
     struct Fake {
+        provider_id: &'static str,
         reply: Result<String, ProviderError>,
         seen: RefCell<Vec<(String, String)>>,
         limits: RefCell<Vec<Option<i64>>>,
@@ -149,7 +148,7 @@ mod tests {
 
     impl LlmProvider for Fake {
         fn id(&self) -> &'static str {
-            "fake"
+            self.provider_id
         }
         fn offline(&self) -> bool {
             true
@@ -172,12 +171,17 @@ mod tests {
         }
     }
 
-    fn fake(reply: Result<&str, &str>) -> Fake {
+    fn fake_with_id(provider_id: &'static str, reply: Result<&str, &str>) -> Fake {
         Fake {
+            provider_id,
             reply: reply.map(String::from).map_err(|e| ProviderError(e.into())),
             seen: RefCell::new(vec![]),
             limits: RefCell::new(vec![]),
         }
+    }
+
+    fn fake(reply: Result<&str, &str>) -> Fake {
+        fake_with_id("fake", reply)
     }
 
     /// The vectors shared with Python `test_cleanup_max_tokens_is_bounded`.
@@ -189,10 +193,14 @@ mod tests {
         assert_eq!(max_tokens("日本語"), 68); // 9 bytes -> 3 -> 4 + 64
         assert_eq!(max_tokens(&"x".repeat(3000)), 1564); // 1000 -> 1500 + 64
 
-        let llm = fake(Ok("Hello, world."));
-        Cleaner::new(&llm).clean("hello world", "light", None, &[]);
-        Cleaner::new(&llm).clean("hello world", "medium", Some("casual"), &[]);
-        assert_eq!(*llm.limits.borrow(), vec![Some(70), Some(70)]);
+        let ollama = fake_with_id("ollama", Ok("Hello, world."));
+        Cleaner::new(&ollama).clean("hello world", "light", None, &[]);
+        Cleaner::new(&ollama).clean("hello world", "medium", Some("casual"), &[]);
+        assert_eq!(*ollama.limits.borrow(), vec![Some(70), Some(70)]);
+
+        let cloud = fake_with_id("openai", Ok("Hello, world."));
+        Cleaner::new(&cloud).clean("hello world", "light", None, &[]);
+        assert_eq!(*cloud.limits.borrow(), vec![None]);
     }
 
     #[test]
