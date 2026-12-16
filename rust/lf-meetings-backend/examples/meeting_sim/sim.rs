@@ -1,7 +1,7 @@
 //! Scripted-transcript meeting sim for the Rust runtime (eval/test only).
 //!
 //! The Rust counterpart of `evals/meeting_sim/driver.py`. It lives in an example
-//! so no test hook ships in `lf-rs` / `lf-hub`: the seam is the crate's public
+//! so no test hook ships in `lf-rs` or `lf-desktop`: the seam is the crate's public
 //! injection points (`CaptureFactory`, `ProviderFactory`), driven through the real
 //! `lf-server` router and `MeetingsBackend` lifecycle:
 //!

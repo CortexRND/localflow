@@ -96,7 +96,7 @@ fn acquire_main_app_at(
     if instance.is_none() && page == Some("Setup") && !rust_owner(dir) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::AlreadyExists,
-            "LocalFlow is already running; Setup cannot be handed to a possibly Python owner. Run `lf setup` to open standalone setup, or close LocalFlow and retry `lf-hub --setup`.",
+            "LocalFlow is already running; Setup cannot be handed to a possibly Python owner. Run `lf setup` to open standalone setup, or close LocalFlow and retry `lf-desktop --setup`.",
         ));
     }
     if instance.is_none()

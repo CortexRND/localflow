@@ -1,5 +1,4 @@
-//! Portable meeting flow over `MeetingClient` (the AppKit page's state machine
-//! lives in `lf_ui::mac`, which cannot build here). Blocking calls; the page
+//! Portable meeting flow over `MeetingClient`. Blocking calls; the page
 //! runs them on the background executor and applies results on the UI thread.
 
 use lf_ui::backends::meeting::{

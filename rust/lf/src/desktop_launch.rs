@@ -22,9 +22,7 @@
 //! first run open it too, the set-up re-check is skipped, and the request goes
 //! to a running app first (`--handoff`, exit 3 when none is open), then
 //! through LaunchServices (`open -a <bundle> --args ...`).
-//! Notices are byte-identical to Python's. `lf-hub` keeps its own
-//! copy of the probe in `lf_ui::desktop_launch` (different messages, no
-//! fallback), so the shared constants are checked against it in the tests.
+//! Notices are byte-identical to Python's.
 
 use std::ffi::OsString;
 use std::io::{self, Read};
@@ -873,19 +871,6 @@ mod tests {
     fn env_path(name: &'static str, path: &Path) -> Env {
         let value = path.as_os_str().to_owned();
         Box::new(move |key| (key == name).then(|| value.clone()))
-    }
-
-    #[test]
-    fn shared_constants_match_lf_ui() {
-        let ui = include_str!("../../lf-ui/src/desktop_launch.rs");
-        for needle in [
-            format!("LAUNCH_STATUS_MARKER: &str = \"{LAUNCH_STATUS_MARKER}\";"),
-            format!("LINUX_MANIFEST_NAME: &str = \"{LINUX_MANIFEST_NAME}\";"),
-            format!("BIN_ENV: &str = \"{BIN_ENV}\";"),
-            format!("LINUX_ROOT: [&str; 3] = {LINUX_ROOT:?};"),
-        ] {
-            assert!(ui.contains(&needle), "{needle}");
-        }
     }
 
     #[test]

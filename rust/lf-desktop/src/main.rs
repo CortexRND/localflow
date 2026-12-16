@@ -321,8 +321,8 @@ fn opens_setup(request: &Request, configured: bool) -> bool {
 /// The same-executable speech helper (`lf-desktop --speech-helper`).
 ///
 /// On macOS `lf_stt::runtime::hub_speech` runs the speech model in a child
-/// process spawned as `current_exe() --speech-helper`, exactly as `lf-hub`
-/// does, so the packaged app keeps one signed identity. It is dispatched
+/// process spawned as `current_exe() --speech-helper`, so the packaged app
+/// keeps one signed identity. It is dispatched
 /// before argument parsing, data resolution or any window, takes no other
 /// argument and is never part of the sandbox (which never starts a speech
 /// engine). Returns `None` when this process is not the helper. Not listed in

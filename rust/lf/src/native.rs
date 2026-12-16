@@ -1,8 +1,7 @@
 //! The native (Rust) macOS install that `setup install-app` and the darwin
 //! `agent install` must leave alone: the `LocalFlow.app` bundle written by
-//! `scripts/build_rust_app.sh` (`lf-hub`, the legacy app) or
-//! `scripts/build_gpui_package.sh` (`lf-desktop`, the default app) and the
-//! login agent written by
+//! `scripts/build_gpui_package.sh` (`lf-desktop`, or a pre-upgrade `lf-hub`
+//! bundle) and the login agent written by
 //! `scripts/macos_launchagent.sh`, which share their paths and label with the
 //! Python install's.
 
