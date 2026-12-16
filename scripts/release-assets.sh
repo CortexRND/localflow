@@ -33,8 +33,9 @@ if ! git rev-parse --verify --quiet "refs/tags/$tag^{commit}" >/dev/null; then
 fi
 
 toml_section_version() {
-    local ref_path="$1" section="$2"
-    git show "$ref_path" | awk -v sec="$section" '
+    local ref_path="$1" section="$2" content
+    content="$(git show "$ref_path")" || return 1
+    awk -v sec="$section" '
         /^[[:space:]]*\[/ {
             s = $0
             sub(/^[[:space:]]*/, "", s)
@@ -42,14 +43,14 @@ toml_section_version() {
             in_sec = (s == sec)
             next
         }
-        in_sec && /^[[:space:]]*version[[:space:]]*=[[:space:]]*"[^"]*"/ {
+        !found && in_sec && /^[[:space:]]*version[[:space:]]*=[[:space:]]*"[^"]*"/ {
             v = $0
             sub(/^[^"]*"/, "", v)
             sub(/".*$/, "", v)
             print v
-            exit
+            found = 1
         }
-    '
+    ' <<< "$content"
 }
 
 workspace_version="$(toml_section_version "refs/tags/$tag:rust/Cargo.toml" "[workspace.package]")"

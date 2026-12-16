@@ -44,10 +44,8 @@ unicode-width = "0.2"
 chrono = { workspace = true }
 # Facade for lf-core's warnings; `run_main` installs a small stderr logger.
 log = { workspace = true }
-# `status` talks to the loopback server; `speakers download` downloads pinned HF blobs.
+# `status` talks to the loopback server.
 reqwest = { workspace = true }
-# `speakers download` verifies pinned SHA-256 digests and stages atomic temp files.
-sha2 = "0.10"
 tempfile = { workspace = true }
 # Clipboard for `history copy`/`history raw`; image support is not needed.
 arboard = { version = "3", default-features = false }

@@ -6,8 +6,6 @@
 //! pinned sizes and SHA-256 digests into the Hugging Face hub cache layout.
 
 use std::{
-    fs,
-    io::{Read, Write},
     net::IpAddr,
     path::{Path, PathBuf},
     time::Duration,
@@ -17,9 +15,9 @@ use anyhow::Result;
 use lf_core::{config, symbols::pycompat as py};
 use lf_diarize::models::{self as diar_models, DiarModel, DIAR_MODELS};
 use lf_meetings::speakers::{self as data, bundle};
+use lf_stt::setup_downloads::{self, PinnedBlob};
 use reqwest::Method;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 
 use crate::args::SpeakersCommand;
 use crate::cmd_meeting::{self, answer, connected, error_detail, segment, send, Errors};
@@ -225,44 +223,12 @@ fn download(io: &mut Io<'_>) -> Result<()> {
     Ok(())
 }
 
-fn hf_offline_mode() -> bool {
-    let value = std::env::var_os("HF_HUB_OFFLINE")
-        .filter(|value| !value.is_empty())
-        .or_else(|| std::env::var_os("TRANSFORMERS_OFFLINE"));
-    value.is_some_and(|value| {
-        matches!(
-            value.to_string_lossy().to_uppercase().as_str(),
-            "1" | "ON" | "YES" | "TRUE"
-        )
-    })
-}
-
-fn build_download_client(endpoint: &str) -> Result<reqwest::blocking::Client, String> {
-    let is_loopback = reqwest::Url::parse(endpoint)
-        .ok()
-        .and_then(|url| url.host_str().map(loopback_host))
-        .unwrap_or(false);
-    let mut builder = reqwest::blocking::Client::builder().timeout(Duration::from_secs(600));
-    if is_loopback {
-        builder = builder.no_proxy();
-    }
-    builder
-        .build()
-        .map_err(|error| format!("could not initialize HTTP client: {error}"))
-}
-
 fn download_models(
     cache: &Path,
     endpoint: &str,
     models: &[DiarModel],
     io: &mut Io<'_>,
 ) -> Result<(), String> {
-    let endpoint = endpoint.trim_end_matches('/');
-    let mut client: Option<reqwest::blocking::Client> = None;
-    let token = std::env::var("HF_TOKEN")
-        .ok()
-        .filter(|value| !value.is_empty());
-
     for model in models {
         if let Ok(path) = diar_models::verified_path(cache, model) {
             let _ = writeln!(
@@ -273,127 +239,19 @@ fn download_models(
             );
             continue;
         }
-        if hf_offline_mode() {
-            return Err(format!(
-                "cannot download {}: HF_HUB_OFFLINE is enabled",
-                model.id
-            ));
-        }
-        let http = match &client {
-            Some(http) => http,
-            None => client.insert(build_download_client(endpoint)?),
+        let blob = PinnedBlob {
+            repo: model.repo,
+            revision: model.revision,
+            filename: model.filename,
+            size_bytes: model.size_bytes,
+            sha256: model.sha256,
         };
-        let url = format!(
-            "{endpoint}/{}/resolve/{}/{}",
-            model.repo, model.revision, model.filename
-        );
-        let folder = diar_models::repo_folder(cache, model);
-        let blobs = folder.join("blobs");
-        let snapshot_dir = folder.join("snapshots").join(model.revision);
-        fs::create_dir_all(&blobs)
-            .map_err(|error| format!("could not create {}: {error}", blobs.display()))?;
-        fs::create_dir_all(&snapshot_dir)
-            .map_err(|error| format!("could not create {}: {error}", snapshot_dir.display()))?;
-
-        let mut request = http.get(&url);
-        if let Some(token) = &token {
-            request = request.bearer_auth(token);
-        }
-        let mut response = request
-            .send()
+        setup_downloads::download_pinned_blob(&blob, cache, endpoint)
             .map_err(|error| format!("download failed for {}: {error}", model.id))?;
-        let status = response.status();
-        if !status.is_success() {
-            return Err(format!(
-                "download failed for {}: HTTP {} for {url}",
-                model.id,
-                status.as_u16()
-            ));
-        }
-
-        let mut temporary = tempfile::NamedTempFile::new_in(&blobs)
-            .map_err(|error| format!("could not create temp file for {}: {error}", model.id))?;
-        let mut digest = Sha256::new();
-        let mut written = 0u64;
-        let mut buffer = [0u8; 64 * 1024];
-        loop {
-            let read = response
-                .read(&mut buffer)
-                .map_err(|error| format!("download interrupted for {}: {error}", model.id))?;
-            if read == 0 {
-                break;
-            }
-            written = written
-                .checked_add(read as u64)
-                .ok_or_else(|| format!("download size overflow for {}", model.id))?;
-            if written > model.size_bytes {
-                return Err(format!(
-                    "{} size mismatch: expected {} bytes, received more than {} bytes",
-                    model.filename, model.size_bytes, model.size_bytes
-                ));
-            }
-            temporary
-                .write_all(&buffer[..read])
-                .map_err(|error| format!("could not write {}: {error}", model.filename))?;
-            digest.update(&buffer[..read]);
-        }
-        if written != model.size_bytes {
-            return Err(format!(
-                "{} size mismatch: expected {} bytes, got {written} bytes",
-                model.filename, model.size_bytes
-            ));
-        }
-        let hex: String = digest
-            .finalize()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        if hex != model.sha256 {
-            return Err(format!(
-                "{} SHA-256 mismatch: expected {}, got {hex}",
-                model.filename, model.sha256
-            ));
-        }
-        temporary
-            .as_file()
-            .sync_all()
-            .map_err(|error| format!("could not sync {}: {error}", model.filename))?;
-
-        let blob = blobs.join(model.sha256);
-        temporary
-            .persist(&blob)
-            .map_err(|error| format!("could not save {}: {}", blob.display(), error.error))?;
-
-        let pointer = diar_models::model_path(cache, model);
-        link_snapshot_blob(&blob, &pointer, model.sha256)
-            .map_err(|error| format!("could not link {}: {error}", pointer.display()))?;
-
         let verified = diar_models::verified_path(cache, model)?;
         let _ = writeln!(io.out, "{}: downloaded ({})", model.id, verified.display());
     }
     Ok(())
-}
-
-fn link_snapshot_blob(blob: &Path, pointer: &Path, sha256: &str) -> std::io::Result<()> {
-    if fs::symlink_metadata(pointer).is_ok() {
-        fs::remove_file(pointer)?;
-    }
-    #[cfg(unix)]
-    {
-        let _ = blob;
-        std::os::unix::fs::symlink(format!("../../blobs/{sha256}"), pointer)
-    }
-    #[cfg(windows)]
-    {
-        std::os::windows::fs::symlink_file(format!("..\\..\\blobs\\{sha256}"), pointer)
-            .or_else(|_| fs::hard_link(blob, pointer))
-            .or_else(|_| fs::copy(blob, pointer).map(|_| ()))
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = sha256;
-        fs::hard_link(blob, pointer).or_else(|_| fs::copy(blob, pointer).map(|_| ()))
-    }
 }
 
 /// The URL's host is `localhost` or a loopback IP literal.
@@ -687,32 +545,30 @@ mod tests {
 
     mod download_tests {
         use std::collections::HashMap;
+        use std::fs;
         use std::io::{BufRead, BufReader, Cursor, Write};
         use std::net::TcpListener;
         use std::sync::{
             atomic::{AtomicUsize, Ordering},
-            Arc,
+            Arc, Mutex,
         };
         use std::thread;
 
         use super::*;
         use crate::testing::FakeClipboard;
 
-        fn sha256_hex(bytes: &[u8]) -> &'static str {
-            let hex: String = Sha256::digest(bytes)
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect();
-            Box::leak(hex.into_boxed_str())
-        }
-
-        fn synthetic_model(id: &'static str, filename: &'static str, bytes: &[u8]) -> DiarModel {
+        fn synthetic_model(
+            id: &'static str,
+            filename: &'static str,
+            bytes: &[u8],
+            sha256: &'static str,
+        ) -> DiarModel {
             DiarModel {
                 id,
                 repo: "org/test-diar",
                 revision: "0123456789abcdef0123456789abcdef01234567",
                 filename,
-                sha256: sha256_hex(bytes),
+                sha256,
                 size_bytes: bytes.len() as u64,
                 label: "Test model",
                 licence: "MIT",
@@ -723,6 +579,7 @@ mod tests {
         struct LoopbackHub {
             endpoint: String,
             hits: Arc<AtomicUsize>,
+            headers: Arc<Mutex<Vec<String>>>,
         }
 
         impl LoopbackHub {
@@ -730,7 +587,9 @@ mod tests {
                 let listener = TcpListener::bind("127.0.0.1:0").unwrap();
                 let addr = listener.local_addr().unwrap();
                 let hits = Arc::new(AtomicUsize::new(0));
+                let headers = Arc::new(Mutex::new(Vec::new()));
                 let hits_bg = hits.clone();
+                let headers_bg = headers.clone();
                 thread::spawn(move || {
                     for _ in 0..expected_requests {
                         let Ok((mut stream, _)) = listener.accept() else {
@@ -742,13 +601,16 @@ mod tests {
                         if reader.read_line(&mut request_line).is_err() {
                             break;
                         }
-                        // Drain request headers.
+                        // Capture and drain request headers.
                         loop {
                             let mut header = String::new();
                             match reader.read_line(&mut header) {
                                 Ok(0) | Err(_) => break,
                                 Ok(_) if header == "\r\n" || header == "\n" => break,
-                                Ok(_) => {}
+                                Ok(_) => headers_bg
+                                    .lock()
+                                    .unwrap()
+                                    .push(header.trim().to_ascii_lowercase()),
                             }
                         }
                         let path = request_line.split_whitespace().nth(1).unwrap_or("");
@@ -774,6 +636,7 @@ mod tests {
                 Self {
                     endpoint: format!("http://{addr}"),
                     hits,
+                    headers,
                 }
             }
         }
@@ -804,8 +667,18 @@ mod tests {
             let cache = tempfile::tempdir().unwrap();
             let seg_bytes = b"segmentation-onnx-bytes";
             let emb_bytes = b"embedding-onnx-bytes-longer";
-            let seg = synthetic_model("seg", "model.onnx", seg_bytes);
-            let emb = synthetic_model("emb", "embed.onnx", emb_bytes);
+            let seg = synthetic_model(
+                "seg",
+                "model.onnx",
+                seg_bytes,
+                "899664a027d0745d5a8881ef5678fb8afa4b10022a04ad7a391932a27aa12f4f",
+            );
+            let emb = synthetic_model(
+                "emb",
+                "embed.onnx",
+                emb_bytes,
+                "e482271b9d3525d70b855a4336c2f3741f70922262de696df6df1c1ea2b442e6",
+            );
             let models = [seg, emb];
 
             let mut routes = HashMap::new();
@@ -862,7 +735,12 @@ mod tests {
         fn download_rejects_sha256_mismatch_without_leaving_corrupt_blob() {
             let cache = tempfile::tempdir().unwrap();
             let expected = b"good-weights";
-            let model = synthetic_model("seg", "model.onnx", expected);
+            let model = synthetic_model(
+                "seg",
+                "model.onnx",
+                expected,
+                "58a00ab17c979d6e0a0809dd232bd8187a81df6021820491b32ee74f4e6fedc3",
+            );
             let mut routes = HashMap::new();
             routes.insert(
                 format!(
@@ -892,7 +770,12 @@ mod tests {
         #[test]
         fn download_reports_http_error_status_and_leaves_no_files() {
             let cache = tempfile::tempdir().unwrap();
-            let model = synthetic_model("seg", "model.onnx", b"weights");
+            let model = synthetic_model(
+                "seg",
+                "model.onnx",
+                b"weights",
+                "9a129038d9a00aed0cf6a7ea059ca50a813449061ab87848cf1a13eafdf33b2c",
+            );
             let mut routes = HashMap::new();
             routes.insert(
                 format!(
@@ -910,6 +793,73 @@ mod tests {
             let folder = diar_models::repo_folder(cache.path(), &model);
             assert!(!folder.join("blobs").join(model.sha256).exists());
             assert!(!diar_models::model_path(cache.path(), &model).exists());
+        }
+
+        #[test]
+        fn download_rejects_non_http_endpoint_without_creating_dirs() {
+            let cache = tempfile::tempdir().unwrap();
+            let model = synthetic_model(
+                "seg",
+                "model.onnx",
+                b"weights",
+                "9a129038d9a00aed0cf6a7ea059ca50a813449061ab87848cf1a13eafdf33b2c",
+            );
+            let (res, _) = run_download(cache.path(), "file:///tmp/hub", &[model]);
+            assert!(res.unwrap_err().contains("HTTP(S)"));
+            assert!(!diar_models::repo_folder(cache.path(), &model).exists());
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn download_rejects_symlinked_blobs_dir_without_writing_outside_cache() {
+            let cache = tempfile::tempdir().unwrap();
+            let outside = tempfile::tempdir().unwrap();
+            let model = synthetic_model(
+                "seg",
+                "model.onnx",
+                b"weights",
+                "9a129038d9a00aed0cf6a7ea059ca50a813449061ab87848cf1a13eafdf33b2c",
+            );
+            let folder = diar_models::repo_folder(cache.path(), &model);
+            fs::create_dir_all(&folder).unwrap();
+            std::os::unix::fs::symlink(outside.path(), folder.join("blobs")).unwrap();
+
+            let (res, _) = run_download(cache.path(), "http://127.0.0.1:1", &[model]);
+            assert!(res.unwrap_err().contains("plain folder"));
+            assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
+        }
+
+        #[test]
+        fn download_never_sends_hf_token_to_plain_http_mirror() {
+            let cache = tempfile::tempdir().unwrap();
+            let model = synthetic_model(
+                "seg",
+                "model.onnx",
+                b"weights",
+                "9a129038d9a00aed0cf6a7ea059ca50a813449061ab87848cf1a13eafdf33b2c",
+            );
+            let mut routes = HashMap::new();
+            routes.insert(
+                format!(
+                    "/{}/resolve/{}/{}",
+                    model.repo, model.revision, model.filename
+                ),
+                (200, b"weights".to_vec()),
+            );
+            let hub = LoopbackHub::start(routes, 1);
+            let prev = std::env::var_os("HF_TOKEN");
+            std::env::set_var("HF_TOKEN", "hf_should_not_leak");
+            let (res, _) = run_download(cache.path(), &hub.endpoint, &[model]);
+            match prev {
+                Some(v) => std::env::set_var("HF_TOKEN", v),
+                None => std::env::remove_var("HF_TOKEN"),
+            }
+            assert_eq!(res, Ok(()));
+            let seen = hub.headers.lock().unwrap();
+            assert!(
+                !seen.iter().any(|h| h.starts_with("authorization:")),
+                "unexpected authorization header sent to plain HTTP mirror: {seen:?}"
+            );
         }
     }
 }

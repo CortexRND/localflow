@@ -10,7 +10,7 @@ use std::ffi::OsString;
 use std::fmt;
 use std::io::{self, BufRead, IsTerminal, Write};
 
-use clap::Parser;
+use clap::{CommandFactory, FromArgMatches};
 
 pub mod args;
 mod clickfmt;
@@ -197,7 +197,23 @@ where
     T: Into<OsString> + Clone,
 {
     let args: Vec<OsString> = args.into_iter().map(Into::into).collect();
-    let cli = match Cli::try_parse_from(&args) {
+    let invoked = args
+        .first()
+        .and_then(|arg| std::path::Path::new(arg).file_stem())
+        .and_then(|stem| stem.to_str())
+        .and_then(|stem| match stem {
+            "lf" => Some("lf"),
+            "lf-rs" => Some("lf-rs"),
+            _ => None,
+        });
+    let mut command = Cli::command();
+    if let Some(name) = invoked {
+        command = command.name(name);
+    }
+    let cli = match command
+        .try_get_matches_from(&args)
+        .and_then(|matches| Cli::from_arg_matches(&matches))
+    {
         Ok(cli) => cli,
         Err(error) => {
             if let Some(text) = clickfmt::usage_error(&args, &error) {

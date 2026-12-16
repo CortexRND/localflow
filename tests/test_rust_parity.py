@@ -4376,7 +4376,11 @@ def test_cli_agent_win32_run_key(rust_build, sandbox, tmp_path):
         res = _run_cli([str(rust_build[0]), "agent", "install"], env)
         assert res.returncode == 0, res.stdout + res.stderr
         assert read() == (f'"{desktop}"', winreg.REG_SZ)
-        assert "installed (" in _run_cli([str(rust_build[0]), "agent", "status"], env).stdout
+        assert (
+            "installed ("
+            in _run_cli([str(rust_build[0]), "agent", "status"], env)
+            .stdout.replace("\n", "")
+        )
         res = _run_cli([str(rust_build[0]), "agent", "uninstall"], env)
         assert res.returncode == 0 and read() is None
     finally:
