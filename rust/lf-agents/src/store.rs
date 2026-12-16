@@ -1,16 +1,16 @@
 //! Persistence for agent sessions, event logs, hot-command rules, and HTTP profiles.
 //! Port of `localflow/agents/store.py`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, Weak};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value};
 
 use crate::models::{
     allowed_predecessors, is_terminal, transition_allowed, utc_now, AgentError, AgentEvent,
@@ -22,8 +22,10 @@ pub const EVENT_RESERVE_BYTES: usize = 32 * 1024;
 pub const MAX_TOMBSTONES: usize = 1000;
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
-static PATH_LOCKS: LazyLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> =
+static PATH_LOCKS: LazyLock<Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+static OWNER_LOCKS: LazyLock<Mutex<HashSet<PathBuf>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
 
 pub fn agents_dir() -> PathBuf {
     if let Some(override_dir) = std::env::var_os("LOCALFLOW_AGENTS_DIR") {
@@ -55,12 +57,107 @@ fn set_file_0600(path: &Path) {
     }
 }
 
+fn canonical_lock_key(path: &Path) -> PathBuf {
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    };
+    if let Ok(canon) = fs::canonicalize(&abs) {
+        return canon;
+    }
+    // Walk up to the deepest existing ancestor and canonicalize it, then
+    // re-join the remaining components so symlinks (e.g. macOS `/var` ->
+    // `/private/var`) produce the same key before and after `.lock` creation
+    // without eagerly creating directories on disk.
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    let mut cur = abs.as_path();
+    while !cur.exists() {
+        let Some(name) = cur.file_name() else {
+            return abs;
+        };
+        tail.push(name.to_os_string());
+        let Some(parent) = cur.parent() else {
+            return abs;
+        };
+        cur = parent;
+    }
+    let mut base = fs::canonicalize(cur).unwrap_or_else(|_| cur.to_path_buf());
+    for part in tail.into_iter().rev() {
+        base.push(part);
+    }
+    base
+}
+
 fn path_lock(path: &Path) -> Arc<Mutex<()>> {
-    let key = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let key = canonical_lock_key(path);
     let mut map = PATH_LOCKS.lock().unwrap_or_else(|p| p.into_inner());
-    map.entry(key)
-        .or_insert_with(|| Arc::new(Mutex::new(())))
-        .clone()
+    map.retain(|_, v| v.strong_count() > 0);
+    if let Some(existing) = map.get(&key).and_then(Weak::upgrade) {
+        return existing;
+    }
+    let lock = Arc::new(Mutex::new(()));
+    map.insert(key, Arc::downgrade(&lock));
+    lock
+}
+
+/// Exclusive non-blocking lock guarding a single active `AgentManager` owner
+/// per `agents_dir` (both cross-process via OS file locks and in-process).
+pub struct OwnerLock {
+    key: PathBuf,
+    file: File,
+}
+
+impl OwnerLock {
+    pub fn try_acquire(path: &Path) -> Option<Self> {
+        if let Some(parent) = path.parent() {
+            ensure_dir(parent);
+        }
+        let key = canonical_lock_key(path);
+        {
+            let mut held = OWNER_LOCKS.lock().unwrap_or_else(|p| p.into_inner());
+            if !held.insert(key.clone()) {
+                return None;
+            }
+        }
+        let mut opts = OpenOptions::new();
+        opts.read(true).append(true).create(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let file = match opts.open(path) {
+            Ok(f) => f,
+            Err(_) => {
+                OWNER_LOCKS
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .remove(&key);
+                return None;
+            }
+        };
+        if file.try_lock().is_err() {
+            OWNER_LOCKS
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(&key);
+            return None;
+        }
+        Some(Self { key, file })
+    }
+}
+
+impl Drop for OwnerLock {
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+        OWNER_LOCKS
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&self.key);
+    }
 }
 
 fn sibling_with_suffix(path: &Path, extra: &str) -> PathBuf {
@@ -220,6 +317,7 @@ impl LockedJsonFile {
                 .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
             file.write_all(serialized.as_bytes())?;
             file.flush()?;
+            file.sync_all()?;
             drop(file);
             replace_file(&tmp, &self.path)?;
             set_file_0600(&self.path);
@@ -274,6 +372,7 @@ pub struct ChangesSnapshot {
 }
 
 struct StoreInner {
+    loaded: bool,
     /// Ordered insertion-preserving list of session ids + map for fast lookup.
     order: Vec<String>,
     sessions: HashMap<String, AgentSession>,
@@ -281,6 +380,7 @@ struct StoreInner {
     tombstones: Vec<(u64, String)>,
     floor: u64,
     log_bytes: HashMap<String, usize>,
+    top_extra: Map<String, Value>,
 }
 
 /// `sessions.json` index plus `events/<id>.jsonl` append-only logs.
@@ -295,33 +395,55 @@ impl AgentSessionStore {
     pub fn new(root: PathBuf) -> Self {
         let events_dir = root.join("events");
         let file = LockedJsonFile::new(root.join("sessions.json"));
-        let store = Self {
+        Self {
             root,
             events_dir,
             file,
             inner: Mutex::new(StoreInner {
+                loaded: false,
                 order: Vec::new(),
                 sessions: HashMap::new(),
                 revision: 0,
                 tombstones: Vec::new(),
                 floor: 0,
                 log_bytes: HashMap::new(),
+                top_extra: Map::new(),
             }),
-        };
-        store.reload();
-        store
+        }
     }
 
-    pub fn reload(&self) {
-        let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+    fn ensure_loaded_locked(&self, inner: &mut StoreInner) {
+        if !inner.loaded {
+            self.load_into_locked(inner);
+        }
+    }
+
+    fn load_into_locked(&self, inner: &mut StoreInner) {
+        if !self.file.path.exists() {
+            inner.loaded = true;
+            inner.order.clear();
+            inner.sessions.clear();
+            inner.revision = 0;
+            inner.floor = 0;
+            inner.tombstones.clear();
+            inner.log_bytes.clear();
+            inner.top_extra.clear();
+            return;
+        }
         let _guard = self.file.exclusive();
         let data = self.file.read_value();
         let mut sessions = HashMap::new();
         let mut order = Vec::new();
         let mut revision = 0u64;
+        let mut top_extra = Map::new();
         if let Some(obj) = data.as_ref().and_then(Value::as_object) {
             if let Some(rev) = obj.get("revision").and_then(Value::as_u64) {
                 revision = rev;
+            }
+            for (k, v) in obj {
+                if !matches!(k.as_str(), "version" | "revision" | "sessions") {
+                    top_extra.insert(k.clone(), v.clone());
+                }
             }
             if let Some(arr) = obj.get("sessions").and_then(Value::as_array) {
                 for item in arr {
@@ -341,12 +463,19 @@ impl AgentSessionStore {
                 }
             }
         }
+        inner.loaded = true;
         inner.order = order;
         inner.sessions = sessions;
         inner.revision = revision;
         inner.floor = revision;
         inner.tombstones.clear();
         inner.log_bytes.clear();
+        inner.top_extra = top_extra;
+    }
+
+    pub fn reload(&self) {
+        let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        self.load_into_locked(&mut inner);
     }
 
     fn event_path(&self, session_id: &str) -> PathBuf {
@@ -380,7 +509,7 @@ impl AgentSessionStore {
         0
     }
 
-    fn persist_locked(&self, inner: &StoreInner) {
+    fn persist_locked(&self, inner: &StoreInner) -> Result<(), AgentError> {
         let _guard = self.file.exclusive();
         let records: Vec<Value> = inner
             .order
@@ -388,14 +517,17 @@ impl AgentSessionStore {
             .filter_map(|id| inner.sessions.get(id))
             .filter_map(|s| serde_json::to_value(s).ok())
             .collect();
-        let payload = json!({
-            "version": STORE_VERSION,
-            "revision": inner.revision,
-            "sessions": records,
-        });
-        if let Err(err) = self.file.write_value(&payload) {
-            log::error!("could not persist agent sessions: {err}");
+        let mut obj = Map::new();
+        obj.insert("version".into(), Value::from(STORE_VERSION));
+        obj.insert("revision".into(), Value::from(inner.revision));
+        obj.insert("sessions".into(), Value::Array(records));
+        for (k, v) in &inner.top_extra {
+            obj.entry(k.clone()).or_insert_with(|| v.clone());
         }
+        self.file.write_value(&Value::Object(obj)).map_err(|err| {
+            log::error!("could not persist agent sessions: {err}");
+            AgentError::Internal(format!("could not persist agent sessions: {err}"))
+        })
     }
 
     fn bump_locked(inner: &mut StoreInner, session_id: &str) {
@@ -408,14 +540,14 @@ impl AgentSessionStore {
     }
 
     pub fn revision(&self) -> u64 {
-        self.inner
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .revision
+        let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        self.ensure_loaded_locked(&mut inner);
+        inner.revision
     }
 
     pub fn create(&self, mut session: AgentSession) -> Result<AgentSession, AgentError> {
         let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        self.ensure_loaded_locked(&mut inner);
         if let Some(existing) = inner.sessions.get(&session.id) {
             return Err(AgentError::session_conflict(
                 &session.id,
@@ -423,6 +555,7 @@ impl AgentSessionStore {
                 &[],
             ));
         }
+        let prev_revision = inner.revision;
         if session.created_at.is_empty() {
             session.created_at = utc_now();
         }
@@ -443,17 +576,21 @@ impl AgentSessionStore {
             Map::new(),
             None,
         );
-        self.persist_locked(&inner);
+        if let Err(err) = self.persist_locked(&inner) {
+            inner.sessions.remove(&id);
+            inner.order.retain(|item| item != &id);
+            inner.log_bytes.remove(&id);
+            inner.revision = prev_revision;
+            let _ = fs::remove_file(self.event_path(&id));
+            return Err(err);
+        }
         Ok(inner.sessions.get(&id).cloned().expect("just inserted"))
     }
 
     pub fn get(&self, session_id: &str) -> Option<AgentSession> {
-        self.inner
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .sessions
-            .get(session_id)
-            .cloned()
+        let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        self.ensure_loaded_locked(&mut inner);
+        inner.sessions.get(session_id).cloned()
     }
 
     pub fn require(&self, session_id: &str) -> Result<AgentSession, AgentError> {
@@ -462,7 +599,8 @@ impl AgentSessionStore {
     }
 
     pub fn list(&self) -> Vec<AgentSession> {
-        let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        self.ensure_loaded_locked(&mut inner);
         inner
             .order
             .iter()
@@ -471,7 +609,8 @@ impl AgentSessionStore {
     }
 
     pub fn counts(&self) -> Counts {
-        let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        self.ensure_loaded_locked(&mut inner);
         let mut active = 0;
         let mut queued = 0;
         let mut terminal = 0;
@@ -500,12 +639,13 @@ impl AgentSessionStore {
         patch: SessionPatch,
     ) -> Result<AgentSession, AgentError> {
         let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        let current = inner
+        self.ensure_loaded_locked(&mut inner);
+        let prev_session = inner
             .sessions
             .get(session_id)
             .ok_or_else(|| AgentError::NotFound(format!("no agent session {session_id}")))?
-            .state
             .clone();
+        let current = prev_session.state.clone();
         if let Some(expected) = expect {
             if !expected.contains(&current.as_str()) {
                 return Err(AgentError::session_conflict(session_id, current, expected));
@@ -519,6 +659,7 @@ impl AgentSessionStore {
                 expected: allowed,
             });
         }
+        let prev_revision = inner.revision;
         {
             let session = inner.sessions.get_mut(session_id).expect("checked");
             apply_patch(session, patch);
@@ -545,7 +686,11 @@ impl AgentSessionStore {
         if is_terminal(to) {
             self.fsync_events(session_id);
         }
-        self.persist_locked(&inner);
+        if let Err(err) = self.persist_locked(&inner) {
+            inner.sessions.insert(session_id.to_string(), prev_session);
+            inner.revision = prev_revision;
+            return Err(err);
+        }
         Ok(inner
             .sessions
             .get(session_id)
@@ -559,15 +704,23 @@ impl AgentSessionStore {
         patch: SessionPatch,
     ) -> Result<AgentSession, AgentError> {
         let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        self.ensure_loaded_locked(&mut inner);
+        let prev_session = inner
+            .sessions
+            .get(session_id)
+            .ok_or_else(|| AgentError::NotFound(format!("no agent session {session_id}")))?
+            .clone();
+        let prev_revision = inner.revision;
         {
-            let session = inner
-                .sessions
-                .get_mut(session_id)
-                .ok_or_else(|| AgentError::NotFound(format!("no agent session {session_id}")))?;
+            let session = inner.sessions.get_mut(session_id).expect("checked");
             apply_patch(session, patch);
         }
         Self::bump_locked(&mut inner, session_id);
-        self.persist_locked(&inner);
+        if let Err(err) = self.persist_locked(&inner) {
+            inner.sessions.insert(session_id.to_string(), prev_session);
+            inner.revision = prev_revision;
+            return Err(err);
+        }
         Ok(inner
             .sessions
             .get(session_id)
@@ -577,6 +730,7 @@ impl AgentSessionStore {
 
     pub fn delete(&self, session_id: &str, require_terminal: bool) -> Result<bool, AgentError> {
         let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        self.ensure_loaded_locked(&mut inner);
         let Some(session) = inner.sessions.get(session_id) else {
             return Ok(false);
         };
@@ -587,6 +741,13 @@ impl AgentSessionStore {
                 TERMINAL_STATES,
             ));
         }
+        let prev_session = session.clone();
+        let prev_order = inner.order.clone();
+        let prev_revision = inner.revision;
+        let prev_tombstones = inner.tombstones.clone();
+        let prev_floor = inner.floor;
+        let prev_log_bytes = inner.log_bytes.get(session_id).copied();
+
         inner.sessions.remove(session_id);
         inner.order.retain(|id| id != session_id);
         inner.revision += 1;
@@ -599,14 +760,27 @@ impl AgentSessionStore {
             inner.tombstones.drain(..excess);
         }
         inner.log_bytes.remove(session_id);
+        // Persist updated sessions.json BEFORE unlinking events/<id>.jsonl so
+        // a persistence failure never leaves a session without its event log.
+        if let Err(err) = self.persist_locked(&inner) {
+            inner.sessions.insert(session_id.to_string(), prev_session);
+            inner.order = prev_order;
+            inner.revision = prev_revision;
+            inner.tombstones = prev_tombstones;
+            inner.floor = prev_floor;
+            if let Some(bytes) = prev_log_bytes {
+                inner.log_bytes.insert(session_id.to_string(), bytes);
+            }
+            return Err(err);
+        }
         let _ = fs::remove_file(self.event_path(session_id));
-        self.persist_locked(&inner);
         Ok(true)
     }
 
     pub fn prune(&self, max_sessions: usize) -> Vec<String> {
         let victims: Vec<String> = {
-            let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            self.ensure_loaded_locked(&mut inner);
             if inner.sessions.len() <= max_sessions {
                 return Vec::new();
             }
@@ -634,7 +808,8 @@ impl AgentSessionStore {
     }
 
     pub fn changes(&self, since: u64) -> ChangesSnapshot {
-        let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        self.ensure_loaded_locked(&mut inner);
         let reset = since < inner.floor || since > inner.revision;
         let sessions = if reset {
             Vec::new()
@@ -668,7 +843,11 @@ impl AgentSessionStore {
     // -- events ---------------------------------------------------------------
 
     fn fsync_events(&self, session_id: &str) {
-        if let Ok(file) = File::open(self.event_path(session_id)) {
+        // Open with write access so `sync_all()` (`FlushFileBuffers`) succeeds on Windows.
+        if let Ok(file) = OpenOptions::new()
+            .write(true)
+            .open(self.event_path(session_id))
+        {
             let _ = file.sync_all();
         }
     }
@@ -794,6 +973,7 @@ impl AgentSessionStore {
         limit_bytes: Option<usize>,
     ) -> Result<Option<AgentEvent>, AgentError> {
         let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        self.ensure_loaded_locked(&mut inner);
         if !inner.sessions.contains_key(session_id) {
             return Err(AgentError::NotFound(format!(
                 "no agent session {session_id}"
@@ -840,14 +1020,15 @@ impl AgentSessionStore {
             }
         });
         if should_persist {
-            self.persist_locked(&inner);
+            self.persist_locked(&inner)?;
         }
         Ok(last)
     }
 
     pub fn events(&self, session_id: &str, after: u64, limit: usize) -> Vec<AgentEvent> {
         let content = {
-            let _inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            self.ensure_loaded_locked(&mut inner);
             match fs::read_to_string(self.event_path(session_id)) {
                 Ok(c) => c,
                 Err(_) => return Vec::new(),
@@ -953,7 +1134,9 @@ fn apply_patch(session: &mut AgentSession, patch: SessionPatch) {
     }
 }
 
-type ListCache = ((i128, u64), Vec<Map<String, Value>>);
+pub type FileSignature = (i128, u64);
+pub type ListSnapshot = (Option<FileSignature>, Vec<Map<String, Value>>);
+type ListCache = (FileSignature, Vec<Map<String, Value>>);
 
 /// Cached JSON list store shared between processes (`hot_commands.json` / `http_providers.json`).
 pub struct JsonListStore {
@@ -973,27 +1156,37 @@ impl JsonListStore {
         &self.file.path
     }
 
-    pub fn signature(&self) -> Option<(i128, u64)> {
+    pub fn signature(&self) -> Option<FileSignature> {
         self.file.signature()
     }
 
-    pub fn list(&self) -> Vec<Map<String, Value>> {
+    /// Atomically snapshot the file's `(mtime_ns, size)` signature together
+    /// with its parsed JSON entries under the same lock so a concurrent edit
+    /// cannot cache stale entries under a newer signature.
+    pub fn load_with_signature(&self) -> ListSnapshot {
         let Some(sig) = self.file.signature() else {
             *self.cache.lock().unwrap_or_else(|p| p.into_inner()) = None;
-            return Vec::new();
+            return (None, Vec::new());
         };
         if let Some((cached_sig, entries)) = &*self.cache.lock().unwrap_or_else(|p| p.into_inner())
         {
             if *cached_sig == sig {
-                return entries.clone();
+                return (Some(sig), entries.clone());
             }
         }
-        let entries = {
+        let (locked_sig, entries) = {
             let _guard = self.file.exclusive();
-            self.read_entries_locked()
+            let locked_sig = self.file.signature();
+            let entries = self.read_entries_locked();
+            (locked_sig, entries)
         };
-        *self.cache.lock().unwrap_or_else(|p| p.into_inner()) = Some((sig, entries.clone()));
-        entries
+        *self.cache.lock().unwrap_or_else(|p| p.into_inner()) =
+            locked_sig.map(|s| (s, entries.clone()));
+        (locked_sig, entries)
+    }
+
+    pub fn list(&self) -> Vec<Map<String, Value>> {
+        self.load_with_signature().1
     }
 
     pub fn get(&self, id: &str) -> Option<Map<String, Value>> {

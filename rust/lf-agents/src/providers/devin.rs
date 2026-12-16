@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use lf_core::config::Config;
 use serde_json::{json, Map, Value};
 
+use crate::http_profiles::encode_path_segment;
 use crate::models::{AgentSession, ProviderCapabilities, ProviderError, Readiness, SessionError};
 use crate::providers::{
     http_request, status_error, AgentProvider, EventSink, HttpResponseData, ProviderContext,
@@ -70,7 +71,8 @@ impl DevinProvider {
         if key.is_empty() {
             return Err(ProviderError::new("auth_failed", "Add a Devin API key."));
         }
-        let url = format!("{}{}", self.base_url(), path.replace("{id}", session_id));
+        let encoded_id = encode_path_segment(session_id);
+        let url = format!("{}{}", self.base_url(), path.replace("{id}", &encoded_id));
         let headers = vec![("Authorization".to_string(), format!("Bearer {key}"))];
         http_request(method, &url, &headers, body)
     }
@@ -278,6 +280,7 @@ impl AgentProvider for DevinProvider {
                 }
             }
             sink.finish("completed", &result, None);
+            self.forget_session(&session.id);
             return Ok(None);
         }
         if mapped == "timed_out" {
@@ -289,6 +292,7 @@ impl AgentProvider for DevinProvider {
                     message: "the Devin session expired".to_string(),
                 }),
             );
+            self.forget_session(&session.id);
             return Ok(None);
         }
         if mapped != sink.current_state() {
@@ -329,11 +333,13 @@ impl AgentProvider for DevinProvider {
         sink: Arc<dyn EventSink>,
     ) -> Result<(), ProviderError> {
         if session.external_id.is_empty() {
+            self.forget_session(&session.id);
             sink.finish("cancelled", "", None);
             return Ok(());
         }
         let resp = self.call("DELETE", "/v1/sessions/{id}", &session.external_id, None)?;
         if resp.status < 300 || resp.status == 404 {
+            self.forget_session(&session.id);
             sink.finish("cancelled", "", None);
             return Ok(());
         }
@@ -341,5 +347,16 @@ impl AgentProvider for DevinProvider {
             "cancel_failed",
             format!("Devin did not stop the session (HTTP {})", resp.status),
         ))
+    }
+
+    fn forget_session(&self, session_id: &str) {
+        self.seen
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(session_id);
+    }
+
+    fn close(&self) {
+        self.seen.lock().unwrap_or_else(|p| p.into_inner()).clear();
     }
 }

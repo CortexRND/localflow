@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 
 use regex::Regex;
-use serde_json::Value;
 
+/// Parity with `localflow/agents/redact.py:MIN_SECRET_CHARS` (8 avoids redacting short words).
 pub const MIN_SECRET_CHARS: usize = 8;
 
 static PATTERNS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
@@ -142,20 +142,5 @@ impl Redactor {
             out = pattern.replace_all(&out, *replacement).into_owned();
         }
         out
-    }
-
-    pub fn redact_value(&self, value: &Value) -> Value {
-        match value {
-            Value::String(s) => Value::String(self.redact(s)),
-            Value::Array(items) => {
-                Value::Array(items.iter().map(|v| self.redact_value(v)).collect())
-            }
-            Value::Object(map) => Value::Object(
-                map.iter()
-                    .map(|(k, v)| (k.clone(), self.redact_value(v)))
-                    .collect(),
-            ),
-            _ => value.clone(),
-        }
     }
 }

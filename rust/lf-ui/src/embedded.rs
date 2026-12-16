@@ -491,10 +491,12 @@ impl EmbeddedRuntime {
                     Arc::new(backend.with_watcher(watcher.watcher.clone()));
                 watcher.attach(&backend);
                 meeting_watch = Some(watcher);
-                let agents = lf_agents::AgentsService::production_with_port(
-                    Arc::new(lf_core::config::load_config),
-                    port,
+                let agents = lf_agents::AgentsService::new(
+                    lf_agents::AgentsServiceConfig::from_env_defaults(Arc::new(
+                        lf_core::config::load_config,
+                    )),
                 );
+                agents.set_server_port(port);
                 agents_service = Some(agents.clone());
                 Ok(Arc::new(
                     ServerState::load_with_backend(backend)?
@@ -513,8 +515,18 @@ impl EmbeddedRuntime {
         })()
         .unwrap_or_else(|e| {
             log::error!("local server startup failed: {e}");
+            if let Some(agents) = agents_service.take() {
+                agents.shutdown();
+            }
             None
         });
+        if let Some(handle) = &server {
+            if let Some(agents) = &agents_service {
+                agents.mark_bound(handle.local_port);
+            }
+        } else if let Some(agents) = agents_service.take() {
+            agents.shutdown();
+        }
         eprintln!(
             "in-process server: ready; speech loaded: {}",
             speech.loaded()
@@ -679,10 +691,15 @@ impl EmbeddedRuntime {
             let hot_commands: Arc<dyn lf_runtime::pipeline::HotCommandHook> =
                 match dictation.agents.as_ref() {
                     Some(agents) => agents.hot_command_interceptor(play_sound.clone()),
-                    None => lf_agents::AgentsService::http_hot_command_interceptor(
-                        Arc::new(|| lf_core::config::load_config().unwrap_or_default()),
-                        play_sound.clone(),
-                    ),
+                    None => {
+                        let paths = lf_agents::AgentsService::default_paths();
+                        lf_agents::AgentsService::http_hot_command_interceptor(
+                            paths.hot_commands_path,
+                            paths.token_path,
+                            Arc::new(|| lf_core::config::load_config().unwrap_or_default()),
+                            play_sound.clone(),
+                        )
+                    }
                 };
             let options = RunOptions {
                 audio: memory.audio(open_audio(&config)?),
@@ -793,6 +810,7 @@ struct ServerHandle {
     stop: Option<tokio::sync::oneshot::Sender<()>>,
     state: Arc<ServerState>,
     drained: Option<std::sync::mpsc::Receiver<()>>,
+    local_port: u16,
 }
 
 const HTTP_DRAIN_GRACE: std::time::Duration = std::time::Duration::from_secs(4);
@@ -858,6 +876,7 @@ impl ServerHandle {
                 stop: Some(stop),
                 state: shutdown_state,
                 drained: Some(drained),
+                local_port: address.port(),
             },
             address,
         ))
@@ -1146,6 +1165,7 @@ fn closing_notes_queued_behind_autosave_are_acknowledged_before_http_stops() {
         stop: Some(stop),
         state,
         drained: Some(drained),
+        local_port: 0,
     };
     let (finish, done) = mpsc::channel();
     let log = events.clone();
@@ -1233,6 +1253,7 @@ fn shutdown_keeps_speech_available_for_final_meeting_audio() {
             stop: Some(stop),
             state,
             drained: Some(drained),
+            local_port: 0,
         }),
         speech,
         memory,
@@ -1288,6 +1309,7 @@ fn shutdown_flushes_notes_before_backend_and_signals_even_on_save_error() {
         stop: Some(stop),
         state,
         drained: None,
+        local_port: 0,
     };
     handle.shutdown_then(move || {
         let _ = finished.send(());

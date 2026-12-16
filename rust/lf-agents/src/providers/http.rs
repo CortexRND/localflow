@@ -34,17 +34,7 @@ impl HttpProvider {
     }
 
     fn resolve_secret_for(&self, profile: &Map<String, Value>) -> String {
-        let Some(id) = profile.get("id").and_then(Value::as_str) else {
-            return String::new();
-        };
-        if id.is_empty() || !secret_bound(profile) {
-            return String::new();
-        }
-        let name = secret_name(id);
-        if profile.get("secret_source").and_then(Value::as_str) == Some("keyring") {
-            return self.ctx.get_keyring_secret(&name);
-        }
-        self.ctx.get_secret(&name)
+        self.ctx.resolve_profile_secret(profile)
     }
 
     fn live_profile_for_pinned_origin(&self) -> Option<Map<String, Value>> {

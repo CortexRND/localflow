@@ -8,7 +8,7 @@ use lf_core::config::Config;
 use serde_json::Map;
 
 use crate::models::{AgentSession, ProviderCapabilities, ProviderError, Readiness, SessionError};
-use crate::providers::{AgentProvider, EventSink, ProviderContext};
+use crate::providers::{max_output_bytes, AgentProvider, EventSink, ProviderContext};
 
 pub const SCRIPTS: &[&str] = &[
     "ok",
@@ -162,12 +162,14 @@ impl AgentProvider for MockProvider {
             "ok" => {
                 sink.output("agent", &format!("step {step}: working on it"));
                 if step >= 2 {
+                    self.forget_session(&session.id);
                     sink.finish("completed", &format!("done: {}", session.title), None);
                     return Ok(None);
                 }
             }
             "fail" => {
                 sink.output("stderr", "mock: something went wrong");
+                self.forget_session(&session.id);
                 sink.finish(
                     "failed",
                     "",
@@ -188,12 +190,14 @@ impl AgentProvider for MockProvider {
                 }
                 let message = messages.last().cloned().unwrap_or_default();
                 sink.output("agent", &format!("echo: {message}"));
+                self.forget_session(&session.id);
                 sink.finish("completed", &format!("received: {message}"), None);
                 return Ok(None);
             }
             "slow" => {
                 sink.output("agent", &format!("slow step {step}"));
                 if step >= SLOW_POLLS {
+                    self.forget_session(&session.id);
                     sink.finish("completed", "slow run done", None);
                     return Ok(None);
                 }
@@ -204,13 +208,13 @@ impl AgentProvider for MockProvider {
             "flood" => {
                 let mut flood_chunk = "x".repeat(4000);
                 flood_chunk.push('\n');
-                let limit =
-                    (config.field_i64("agent_max_output_kb").unwrap_or(512) as usize) * 1024;
-                let reps = ((limit * 2) / flood_chunk.len() / 4).max(1);
+                let limit = max_output_bytes(config);
+                let reps = (limit.saturating_mul(2) / flood_chunk.len() / 4).max(1);
                 for _ in 0..reps {
                     sink.output("agent", &flood_chunk);
                 }
                 if step >= 4 {
+                    self.forget_session(&session.id);
                     sink.finish("completed", &flood_chunk.repeat(6), None);
                     return Ok(None);
                 }
@@ -221,6 +225,7 @@ impl AgentProvider for MockProvider {
                     planted = PLANTED_FALLBACK.to_string();
                 }
                 sink.output("agent", &format!("the key is {planted}"));
+                self.forget_session(&session.id);
                 sink.finish("completed", &format!("leaked {planted}"), None);
                 return Ok(None);
             }
@@ -263,11 +268,19 @@ impl AgentProvider for MockProvider {
                 "the mock refused to stop",
             ));
         }
+        self.forget_session(&session.id);
+        sink.finish("cancelled", "", None);
+        Ok(())
+    }
+
+    fn forget_session(&self, session_id: &str) {
         self.runs
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .remove(&session.id);
-        sink.finish("cancelled", "", None);
-        Ok(())
+            .remove(session_id);
+    }
+
+    fn close(&self) {
+        self.runs.lock().unwrap_or_else(|p| p.into_inner()).clear();
     }
 }

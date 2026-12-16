@@ -16,7 +16,7 @@ use std::time::Duration;
 use lf_core::config::Config;
 use serde_json::{Map, Value};
 
-use crate::http_profiles::is_loopback_url;
+use crate::http_profiles::{is_loopback_url, secret_bound, secret_name as http_secret_name};
 use crate::models::{AgentSession, ProviderCapabilities, ProviderError, Readiness, SessionError};
 use crate::redact::Redactor;
 use crate::secrets::SecretStore;
@@ -25,6 +25,19 @@ use crate::store::HttpProfileStore;
 pub const BUILTIN_PROVIDERS: &[&str] = &["claude", "devin", "http", "mock"];
 pub const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 pub const HTTP_TIMEOUT_SECONDS: u64 = 30;
+pub const MAX_RETRY_AFTER_SECONDS: f64 = 3600.0;
+
+/// Compute the per-session event log byte cap from `agent_max_output_kb`,
+/// safely clamping negative or zero values and preventing arithmetic overflow.
+pub fn max_output_bytes(config: &Config) -> usize {
+    let kb = config
+        .field_i64("agent_max_output_kb")
+        .unwrap_or(512)
+        .max(1);
+    usize::try_from(kb)
+        .unwrap_or(usize::MAX)
+        .saturating_mul(1024)
+}
 
 pub trait EventSink: Send + Sync {
     fn output(&self, stream: &str, text: &str);
@@ -81,6 +94,22 @@ impl ProviderContext {
         value
     }
 
+    /// Resolve the secret for an HTTP agent profile, respecting both origin
+    /// binding (`secret_origin`) and `secret_source == "keyring"`.
+    pub fn resolve_profile_secret(&self, profile: &Map<String, Value>) -> String {
+        let Some(id) = profile.get("id").and_then(Value::as_str) else {
+            return String::new();
+        };
+        if id.is_empty() || !secret_bound(profile) {
+            return String::new();
+        }
+        let name = http_secret_name(id);
+        if profile.get("secret_source").and_then(Value::as_str) == Some("keyring") {
+            return self.get_keyring_secret(&name);
+        }
+        self.get_secret(&name)
+    }
+
     pub fn own_port(&self, config: &Config) -> Option<u16> {
         let bound = self.server_port.load(Ordering::Acquire);
         if bound != 0 {
@@ -132,6 +161,8 @@ pub trait AgentProvider: Send + Sync {
     }
 
     fn stop(&self, _session: &AgentSession) {}
+
+    fn forget_session(&self, _session_id: &str) {}
 
     fn cancel(
         &self,
@@ -204,7 +235,10 @@ pub fn status_error(status: u16, retry_after: Option<&str>) -> ProviderError {
         );
     }
     if status == 429 {
-        let delay = retry_after.and_then(|s| s.trim().parse::<f64>().ok());
+        let delay = retry_after
+            .and_then(|s| s.trim().parse::<f64>().ok())
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .map(|v| v.min(MAX_RETRY_AFTER_SECONDS));
         return ProviderError::retryable(
             "rate_limited",
             "the service is rate limiting requests (HTTP 429)",

@@ -29,6 +29,15 @@ use crate::manager::{AgentManager, ConfigReader, ManagerOptions};
 use crate::secrets::{CoreSecretStore, SecretStore};
 use crate::store::agents_dir;
 
+/// Environment-derived default filesystem paths used by production servers.
+#[derive(Debug, Clone)]
+pub struct AgentsDefaultPaths {
+    pub agents_dir: PathBuf,
+    pub hot_phrases_path: PathBuf,
+    pub hot_commands_path: PathBuf,
+    pub token_path: Option<PathBuf>,
+}
+
 /// Configuration for constructing an [`AgentsService`].
 /// Every path and external dependency is explicit and injectable for tests.
 pub struct AgentsServiceConfig {
@@ -41,18 +50,21 @@ pub struct AgentsServiceConfig {
     pub supervise: bool,
     pub inline_start: bool,
     pub recover: bool,
+    pub lazy_init: bool,
+    pub require_bound: bool,
     pub mock_poll_seconds: f64,
     pub kill_grace_seconds: f64,
     pub devin_base_url: Option<String>,
 }
 
 impl AgentsServiceConfig {
-    /// Production defaults backed by `~/.localflow/agents`, `~/.localflow/hot_phrases.json`,
-    /// OS keyring (`CoreSecretStore`), and `lf_core::config::load_config`.
-    pub fn production(config_reader: ConfigReader) -> Self {
+    /// Production defaults derived from the environment (`~/.localflow/agents`,
+    /// `~/.localflow/hot_phrases.json`, OS keyring, lazy startup gated on listener bind).
+    pub fn from_env_defaults(config_reader: ConfigReader) -> Self {
+        let paths = AgentsService::default_paths();
         Self {
-            agents_dir: agents_dir(),
-            hot_phrases_path: lf_core::hotphrases::hot_phrases_path(),
+            agents_dir: paths.agents_dir,
+            hot_phrases_path: paths.hot_phrases_path,
             dictionary_path: None,
             config_reader,
             secrets: Arc::new(CoreSecretStore),
@@ -60,6 +72,8 @@ impl AgentsServiceConfig {
             supervise: true,
             inline_start: false,
             recover: true,
+            lazy_init: true,
+            require_bound: true,
             mock_poll_seconds: 0.05,
             kill_grace_seconds: 5.0,
             devin_base_url: None,
@@ -75,6 +89,17 @@ pub struct AgentsService {
 }
 
 impl AgentsService {
+    /// Resolve environment-backed default paths (never called by [`Self::new`]).
+    pub fn default_paths() -> AgentsDefaultPaths {
+        let dir = agents_dir();
+        AgentsDefaultPaths {
+            hot_commands_path: dir.join("hot_commands.json"),
+            agents_dir: dir,
+            hot_phrases_path: lf_core::hotphrases::hot_phrases_path(),
+            token_path: lf_core::apitoken::try_token_path().ok(),
+        }
+    }
+
     pub fn new(config: AgentsServiceConfig) -> Arc<Self> {
         let server_port = config.server_port.clone();
         let manager = AgentManager::new(ManagerOptions {
@@ -87,6 +112,8 @@ impl AgentsService {
             supervise: config.supervise,
             inline_start: config.inline_start,
             recover: config.recover,
+            lazy_init: config.lazy_init,
+            require_bound: config.require_bound,
             mock_poll_seconds: config.mock_poll_seconds,
             kill_grace_seconds: config.kill_grace_seconds,
             devin_base_url: config.devin_base_url,
@@ -97,19 +124,21 @@ impl AgentsService {
         })
     }
 
-    pub fn production(config_reader: ConfigReader) -> Arc<Self> {
-        Self::new(AgentsServiceConfig::production(config_reader))
-    }
-
-    pub fn production_with_port(config_reader: ConfigReader, port: u16) -> Arc<Self> {
-        let cfg = AgentsServiceConfig::production(config_reader);
-        cfg.server_port.store(port, Ordering::Release);
-        Self::new(cfg)
-    }
-
-    /// Record the actual bound server port (used to reject SSRF targeting own server).
+    /// Record the configured port prior to binding (without triggering recovery).
     pub fn set_server_port(&self, port: u16) {
         self.server_port.store(port, Ordering::Release);
+    }
+
+    /// Record the bound listener port and enable session recovery. If
+    /// `agents.enabled` is true, activates immediately; otherwise stays lazy
+    /// until the first `/api/agents/*` access or [`Self::activate`].
+    pub fn mark_bound(&self, port: u16) {
+        self.manager.mark_bound(port);
+    }
+
+    /// Explicitly initialize the secret redactor and (if bound) recover sessions.
+    pub fn activate(&self) {
+        self.manager.ensure_initialized();
     }
 
     pub fn manager(&self) -> &Arc<AgentManager> {
@@ -134,11 +163,14 @@ impl AgentsService {
     /// Build a fallback hot-command interceptor that POSTs over loopback HTTP
     /// when another LocalFlow process already owns the HTTP server port.
     pub fn http_hot_command_interceptor(
+        hot_commands_path: PathBuf,
+        token_path: Option<PathBuf>,
         config_reader: Arc<dyn Fn() -> Config + Send + Sync>,
         play_sound: Arc<dyn Fn(&str) + Send + Sync>,
     ) -> Arc<HotCommandInterceptor> {
         Arc::new(HotCommandInterceptor::over_http(
-            agents_dir().join("hot_commands.json"),
+            hot_commands_path,
+            token_path,
             config_reader,
             play_sound,
         ))

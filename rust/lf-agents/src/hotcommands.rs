@@ -43,6 +43,22 @@ pub fn normalize(text: &str) -> String {
     tokens(text).join(" ")
 }
 
+/// Apply dictionary replacements and optional spoken-punctuation formatting
+/// to a hot-command prompt (shared by `/api/agents/hot-commands/test` and
+/// live dictation handoff).
+pub fn format_prompt_text(
+    text: &str,
+    replacements: &[(String, String)],
+    spoken_punctuation: bool,
+) -> String {
+    let replaced = lf_core::dictionary::apply_replacements(text, replacements);
+    if spoken_punctuation {
+        lf_core::formatting::apply_spoken_formatting(&replaced)
+    } else {
+        replaced
+    }
+}
+
 /// Extract word tokens matching `[^\W_]+` lowercased.
 pub fn tokens(text: &str) -> Vec<String> {
     word_spans(text).into_iter().map(|(w, _)| w).collect()

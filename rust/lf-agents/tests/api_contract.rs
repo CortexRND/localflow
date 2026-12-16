@@ -20,7 +20,7 @@ use lf_server::backend::UnavailableBackend;
 use lf_server::ServerState;
 use serde_json::{json, Value};
 use tempfile::TempDir;
-use tokio::sync::{Notify, Semaphore};
+use tokio::sync::Semaphore;
 use tower::ServiceExt;
 
 const TOKEN: &str = "test-api-token-0123456789abcdef";
@@ -69,6 +69,8 @@ impl TestEnv {
             supervise: true,
             inline_start: false,
             recover: true,
+            lazy_init: false,
+            require_bound: false,
             mock_poll_seconds: 0.02,
             kill_grace_seconds: 0.2,
             devin_base_url: None,
@@ -621,13 +623,12 @@ async fn list_pagination_filters_long_poll_and_waiter_cap() {
     assert_eq!(future["reset"], true);
 
     // Waiter cap at 16 returns false immediately when saturated
-    let notify = Notify::new();
     let sem = Arc::new(Semaphore::new(MAX_WAITERS));
     let mut permits = Vec::new();
     for _ in 0..MAX_WAITERS {
         permits.push(sem.clone().try_acquire_owned().unwrap());
     }
-    let held = hold(&notify, &sem, || false, 5.0).await;
+    let held = hold(env.service.manager(), &sem, || false, 5.0).await;
     assert!(!held);
     drop(permits);
 }
@@ -926,4 +927,206 @@ async fn hot_commands_http_profiles_secrets_and_locality_guards() {
         )
         .await;
     assert_eq!(code, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn long_poll_exits_promptly_on_shutdown() {
+    let env = TestEnv::new();
+    let (code, launched) = env
+        .local(
+            Method::POST,
+            "/api/agents/sessions",
+            Some(json!({
+                "prompt": "hang for shutdown test",
+                "provider": "mock",
+                "options": {"script": "hang"}
+            })),
+        )
+        .await;
+    assert_eq!(code, StatusCode::ACCEPTED);
+    let sid = launched["session"]["id"].as_str().unwrap().to_string();
+    let since = env.service.manager().store.revision();
+    let after = env.service.manager().store.require(&sid).unwrap().last_seq;
+
+    let app_changes = env.app.clone();
+    let app_events = env.app.clone();
+    let events_uri = format!("/api/agents/sessions/{sid}/events?after={after}&wait=25");
+
+    let t0 = Instant::now();
+    let changes_task = tokio::spawn(async move {
+        let req = Request::builder()
+            .method(Method::GET)
+            .uri(format!("/api/agents/changes?since={since}&wait=25"))
+            .header("host", "127.0.0.1:8756")
+            .header("x-localflow-token", TOKEN)
+            .extension(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 51001))))
+            .body(Body::empty())
+            .unwrap();
+        app_changes.oneshot(req).await.unwrap().status()
+    });
+    let events_task = tokio::spawn(async move {
+        let req = Request::builder()
+            .method(Method::GET)
+            .uri(events_uri)
+            .header("host", "127.0.0.1:8756")
+            .header("x-localflow-token", TOKEN)
+            .extension(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 51002))))
+            .body(Body::empty())
+            .unwrap();
+        app_events.oneshot(req).await.unwrap().status()
+    });
+
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    env.service.shutdown();
+
+    let (c_status, e_status) = tokio::time::timeout(Duration::from_secs(3), async {
+        (changes_task.await.unwrap(), events_task.await.unwrap())
+    })
+    .await
+    .expect("long-poll handlers must exit promptly on shutdown");
+    assert_eq!(c_status, StatusCode::OK);
+    assert_eq!(e_status, StatusCode::OK);
+    assert!(
+        t0.elapsed() < Duration::from_secs(3),
+        "long-poll stalled for {:?}",
+        t0.elapsed()
+    );
+}
+
+#[tokio::test]
+async fn empty_state_filter_returns_all_sessions() {
+    let env = TestEnv::new();
+    let (code, _) = env
+        .local(
+            Method::POST,
+            "/api/agents/sessions",
+            Some(json!({"prompt": "state filter test", "provider": "mock"})),
+        )
+        .await;
+    assert_eq!(code, StatusCode::ACCEPTED);
+
+    for query in ["state=,,,", "state=%20,%20,%20"] {
+        let (code, body) = env
+            .local(Method::GET, &format!("/api/agents/sessions?{query}"), None)
+            .await;
+        assert_eq!(code, StatusCode::OK, "query={query}");
+        assert_eq!(
+            body["sessions"].as_array().unwrap().len(),
+            1,
+            "query={query} must return all sessions"
+        );
+    }
+}
+
+#[tokio::test]
+async fn http_profile_secret_respects_keyring_source_and_origin_binding() {
+    let env = TestEnv::new();
+    let (code, created) = env
+        .local(
+            Method::POST,
+            "/api/agents/http-profiles",
+            Some(json!({
+                "label": "Origin Bound",
+                "base_url": "https://origin-a.example.com",
+                "headers": {"Authorization": "Bearer {secret}"},
+                "start": {"method": "POST", "path": "/runs", "body": {"prompt": "{prompt}"}},
+            })),
+        )
+        .await;
+    assert_eq!(code, StatusCode::CREATED);
+    let pid = created["id"].as_str().unwrap().to_string();
+    let secret_key = lf_agents::http_profiles::secret_name(&pid);
+    let env_key = lf_core::secrets::env_name(&secret_key);
+
+    // Save token in keyring -> binds secret_source="keyring" and secret_origin.
+    let (code, _) = env
+        .local(
+            Method::PUT,
+            "/api/agents/providers/http/secret",
+            Some(json!({"profile": pid, "value": "keyring-token-123456"})),
+        )
+        .await;
+    assert_eq!(code, StatusCode::OK);
+
+    // Now set an env var AND clear keyring; because secret_source == "keyring",
+    // neither profile_out nor provider_entry may report set: true from the env var.
+    env.secrets.set_env(&env_key, "env-token-override-99999");
+    let (code, _) = env
+        .local(
+            Method::PUT,
+            "/api/agents/providers/http/secret",
+            Some(json!({"profile": pid, "value": ""})),
+        )
+        .await;
+    assert_eq!(code, StatusCode::OK);
+
+    let (code, profiles) = env
+        .local(Method::GET, "/api/agents/http-profiles", None)
+        .await;
+    assert_eq!(code, StatusCode::OK);
+    let p_entry = profiles["profiles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == pid)
+        .unwrap();
+    assert_eq!(
+        p_entry["secret_set"], false,
+        "profile_out must use keyring lookup when secret_source == keyring"
+    );
+
+    let (code, providers) = env.local(Method::GET, "/api/agents/providers", None).await;
+    assert_eq!(code, StatusCode::OK);
+    let prov = providers["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == "http" && p["profile"] == pid)
+        .unwrap();
+    assert_eq!(
+        prov["secrets"][0]["set"], false,
+        "provider_entry must respect secret_source == keyring"
+    );
+
+    // Move base_url to a different origin while env var is still set and remove
+    // secret_source to isolate origin-binding check.
+    let (code, updated) = env
+        .local(
+            Method::PUT,
+            &format!("/api/agents/http-profiles/{pid}"),
+            Some(json!({"base_url": "https://origin-b.example.com"})),
+        )
+        .await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(updated["secret_set"], false);
+
+    // Remove secret_source from disk so only secret_origin mismatch protects it.
+    env.service
+        .manager()
+        .profiles
+        .mutate(|list| {
+            for entry in list.iter_mut() {
+                if entry.get("id").and_then(Value::as_str) == Some(pid.as_str()) {
+                    entry.remove("secret_source");
+                }
+            }
+            Ok::<(), lf_agents::models::AgentError>(())
+        })
+        .unwrap();
+
+    let prov_after = env.service.manager().provider_entry("http", &pid, false);
+    assert_eq!(
+        prov_after["secrets"][0]["set"], false,
+        "provider_entry must respect secret_bound origin mismatch"
+    );
+    let (_, profiles_after) = env
+        .local(Method::GET, "/api/agents/http-profiles", None)
+        .await;
+    let p_after = profiles_after["profiles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == pid)
+        .unwrap();
+    assert_eq!(p_after["secret_set"], false);
 }

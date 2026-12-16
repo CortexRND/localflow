@@ -188,11 +188,20 @@ pub fn process_clip_timed(
     app_info: Option<&AppInfo>,
     timings: &mut StageTimings,
 ) -> Result<(String, String), String> {
-    let (raw, text, _) =
-        process_clip_timed_with_hook(audio, config, models, vocab, app_info, timings, None)?;
+    let (raw, text, _) = process_clip_timed_with_hook(
+        audio,
+        config,
+        models,
+        vocab,
+        app_info,
+        timings,
+        None,
+        &|| false,
+    )?;
     Ok((raw, text))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn process_clip_timed_with_hook(
     audio: &[f32],
     config: &Config,
@@ -201,6 +210,7 @@ fn process_clip_timed_with_hook(
     app_info: Option<&AppInfo>,
     timings: &mut StageTimings,
     hot_commands: Option<&dyn HotCommandHook>,
+    is_stopped: &dyn Fn() -> bool,
 ) -> Result<(String, String, bool), String> {
     let start = std::time::Instant::now();
     let threshold = f64_field(config, "silence_threshold_dbfs", -50.0);
@@ -213,6 +223,9 @@ fn process_clip_timed_with_hook(
     let raw = models.speech.transcribe(audio, prompt.as_deref());
     timings.stt_ms = Some(perf_ledger::ms(stt_started.elapsed()));
     let raw = raw?;
+    if is_stopped() {
+        return Ok((raw, String::new(), false));
+    }
     if !raw.is_empty() {
         if let Some(hook) = hot_commands {
             if hook.intercept(&raw, config, vocab) {
@@ -272,6 +285,7 @@ pub fn process_job_with_hook(
         history,
         None,
         hot_commands,
+        &|| false,
         || Some(()),
     )
     .0
@@ -334,6 +348,7 @@ pub(crate) fn process_job_guarded<G>(
     history: Option<&HistoryStore>,
     perf: Option<PerfContext<'_>>,
     hot_commands: Option<&dyn HotCommandHook>,
+    is_stopped: &dyn Fn() -> bool,
     begin_commit: impl FnOnce() -> Option<G>,
 ) -> ((Option<String>, bool), Option<G>) {
     let started = Instant::now();
@@ -374,6 +389,7 @@ pub(crate) fn process_job_guarded<G>(
                     job.app_info.as_ref(),
                     &mut timings,
                     hot_commands,
+                    is_stopped,
                 )?;
                 raw_text = raw;
                 if intercepted {

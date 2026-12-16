@@ -8,8 +8,6 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use lf_core::config::Config;
-use lf_core::dictionary::apply_replacements;
-use lf_core::formatting::apply_spoken_formatting;
 use lf_runtime::pipeline::{HotCommandHook, Vocabulary};
 use serde_json::{json, Value};
 
@@ -35,17 +33,20 @@ pub enum LaunchTarget {
 }
 
 impl LaunchTarget {
-    pub fn loopback_http(config_reader: Arc<dyn Fn() -> Config + Send + Sync>) -> Self {
+    pub fn loopback_http(
+        config_reader: Arc<dyn Fn() -> Config + Send + Sync>,
+        token_path: Option<PathBuf>,
+    ) -> Self {
         let base_url: Arc<dyn Fn() -> String + Send + Sync> = Arc::new(move || {
             let cfg = config_reader();
             let host = cfg.field_str("server_host").unwrap_or("127.0.0.1");
             let port = u16::try_from(cfg.field_i64("server_port").unwrap_or(8756)).unwrap_or(8756);
             lf_server::server_url::base_url(host, port)
         });
-        let token: Arc<dyn Fn() -> String + Send + Sync> = Arc::new(|| {
-            lf_core::apitoken::try_token_path()
-                .ok()
-                .and_then(|p| lf_core::apitoken::load_at(&p).ok())
+        let token: Arc<dyn Fn() -> String + Send + Sync> = Arc::new(move || {
+            token_path
+                .as_deref()
+                .and_then(|p| lf_core::apitoken::load_at(p).ok())
                 .unwrap_or_default()
         });
         Self::Http { base_url, token }
@@ -288,13 +289,14 @@ impl HotCommandInterceptor {
 
     pub fn over_http(
         hot_commands_path: PathBuf,
+        token_path: Option<PathBuf>,
         config_reader: Arc<dyn Fn() -> Config + Send + Sync>,
         play_sound: Arc<dyn Fn(&str) + Send + Sync>,
     ) -> Self {
         let store = HotCommandStore::new(hot_commands_path);
         Self::new(
             store,
-            LaunchTarget::loopback_http(config_reader),
+            LaunchTarget::loopback_http(config_reader, token_path),
             play_sound,
         )
     }
@@ -324,11 +326,10 @@ impl HotCommandInterceptor {
     }
 
     fn compiled_rules(&self, config: &Config) -> Option<CompiledRules> {
-        let rules = self.store.list();
+        let (sig, rules) = self.store.load_with_signature();
         if rules.is_empty() {
             return None;
         }
-        let sig = self.store.signature();
         let repos_raw = config.field_str_list("agent_repos").unwrap_or_default();
         let default_repo = config
             .field_str("agent_default_repo")
@@ -360,14 +361,8 @@ impl HotCommandHook for HotCommandInterceptor {
             return false;
         };
         let spoken = config.field_bool("spoken_punctuation").unwrap_or(true);
-        let transform = |text: &str| {
-            let replaced = apply_replacements(text, &vocab.replacements);
-            if spoken {
-                apply_spoken_formatting(&replaced)
-            } else {
-                replaced
-            }
-        };
+        let transform =
+            |text: &str| hotcommands::format_prompt_text(text, &vocab.replacements, spoken);
         let known = |id: &str| BUILTIN_PROVIDERS.contains(&id);
         let result = hotcommands::evaluate(raw_text, &compiled, Some(&transform), Some(&known));
         let Some(matched) = result.as_match() else {

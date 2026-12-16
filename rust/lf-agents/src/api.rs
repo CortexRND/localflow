@@ -13,8 +13,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use lf_core::config::Config;
-use lf_core::dictionary::{apply_replacements, DictionaryStore};
-use lf_core::formatting::apply_spoken_formatting;
+use lf_core::dictionary::DictionaryStore;
 use lf_core::hotphrases::HotPhraseStore;
 use regex::Regex;
 use serde_json::{json, Map, Value};
@@ -22,8 +21,7 @@ use tokio::sync::Semaphore;
 
 use crate::hotcommands::{self, config_repos, HotCommandResult};
 use crate::http_profiles::{
-    bind_secret, origin, secret_bound, secret_name as http_secret_name, validate_profile,
-    MAX_PROFILES,
+    bind_secret, origin, secret_name as http_secret_name, validate_profile, MAX_PROFILES,
 };
 use crate::manager::AgentManager;
 use crate::models::{
@@ -112,6 +110,37 @@ fn error_response(manager: &AgentManager, err: AgentError) -> Response {
 
 fn json_ok(status: StatusCode, value: Value) -> Response {
     (status, Json(value)).into_response()
+}
+
+async fn run_blocking_status<F>(manager: &Arc<AgentManager>, f: F) -> Response
+where
+    F: FnOnce(Arc<AgentManager>) -> Result<(StatusCode, Value), AgentError> + Send + 'static,
+{
+    let mgr = manager.clone();
+    match tokio::task::spawn_blocking(move || {
+        mgr.ensure_initialized();
+        f(mgr)
+    })
+    .await
+    {
+        Ok(Ok((status, val))) => json_ok(status, val),
+        Ok(Err(err)) => error_response(manager, err),
+        Err(_) => error_response(manager, AgentError::Internal("internal error".into())),
+    }
+}
+
+async fn run_blocking<F>(manager: &Arc<AgentManager>, status: StatusCode, f: F) -> Response
+where
+    F: FnOnce(Arc<AgentManager>) -> Result<Value, AgentError> + Send + 'static,
+{
+    run_blocking_status(manager, move |mgr| f(mgr).map(|val| (status, val))).await
+}
+
+async fn run_blocking_ok<F>(manager: &Arc<AgentManager>, f: F) -> Response
+where
+    F: FnOnce(Arc<AgentManager>) -> Value + Send + 'static,
+{
+    run_blocking(manager, StatusCode::OK, move |mgr| Ok(f(mgr))).await
 }
 
 fn request_is_local(req: &Request) -> bool {
@@ -222,8 +251,9 @@ fn wait_param(params: &HashMap<String, String>) -> Result<f64, AgentError> {
 }
 
 /// Race-free async long-poll bounded by `MAX_WAITERS` concurrent waiters.
+/// Exits immediately if `manager.is_closed()` before awaiting or upon wake.
 pub async fn hold<F>(
-    notify: &tokio::sync::Notify,
+    manager: &AgentManager,
     waiters: &Arc<Semaphore>,
     mut ready: F,
     seconds: f64,
@@ -231,15 +261,21 @@ pub async fn hold<F>(
 where
     F: FnMut() -> bool,
 {
+    if manager.is_closed() {
+        return false;
+    }
     let Ok(_permit) = waiters.clone().try_acquire_owned() else {
         return false;
     };
     let deadline = tokio::time::Instant::now() + Duration::from_secs_f64(seconds.max(0.0));
     loop {
-        let notified = notify.notified();
+        if manager.is_closed() || ready() {
+            break;
+        }
+        let notified = manager.notify.notified();
         tokio::pin!(notified);
         notified.as_mut().enable();
-        if ready() {
+        if manager.is_closed() || ready() {
             break;
         }
         let now = tokio::time::Instant::now();
@@ -248,6 +284,9 @@ where
         }
         let remaining = deadline - now;
         if tokio::time::timeout(remaining, notified).await.is_err() {
+            break;
+        }
+        if manager.is_closed() || ready() {
             break;
         }
     }
@@ -280,26 +319,15 @@ fn known_entry(
 // -- status, providers, secrets -----------------------------------------------
 
 async fn agents_status(State(state): State<ApiState>) -> Response {
-    let mgr = state.manager.clone();
-    match tokio::task::spawn_blocking(move || mgr.status()).await {
-        Ok(val) => json_ok(StatusCode::OK, val),
-        Err(_) => error_response(
-            &state.manager,
-            AgentError::Internal("internal error".into()),
-        ),
-    }
+    run_blocking_ok(&state.manager, |mgr| mgr.status()).await
 }
 
 async fn agents_providers(State(state): State<ApiState>) -> Response {
-    let mgr = state.manager.clone();
-    match tokio::task::spawn_blocking(move || json!({ "providers": mgr.provider_entries() })).await
-    {
-        Ok(val) => json_ok(StatusCode::OK, val),
-        Err(_) => error_response(
-            &state.manager,
-            AgentError::Internal("internal error".into()),
-        ),
-    }
+    run_blocking_ok(
+        &state.manager,
+        |mgr| json!({ "providers": mgr.provider_entries() }),
+    )
+    .await
 }
 
 async fn agents_provider_check(
@@ -331,14 +359,15 @@ async fn agents_provider_check(
             )
         }
     };
-    if let Err(err) = known_entry(&state.manager, &provider_id, &profile_id) {
-        return error_response(&state.manager, err);
-    }
     let mgr = state.manager.clone();
-    let check_task =
-        tokio::task::spawn_blocking(move || mgr.provider_entry(&provider_id, &profile_id, true));
+    let check_task = tokio::task::spawn_blocking(move || -> Result<Value, AgentError> {
+        mgr.ensure_initialized();
+        known_entry(&mgr, &provider_id, &profile_id)?;
+        Ok(mgr.provider_entry(&provider_id, &profile_id, true))
+    });
     match tokio::time::timeout(Duration::from_secs(20), check_task).await {
-        Ok(Ok(val)) => json_ok(StatusCode::OK, val),
+        Ok(Ok(Ok(val))) => json_ok(StatusCode::OK, val),
+        Ok(Ok(Err(err))) => error_response(&state.manager, err),
         _ => error_response(
             &state.manager,
             AgentError::Internal("internal error".into()),
@@ -394,8 +423,7 @@ async fn agents_provider_secret(
             )
         }
     };
-    let mgr = state.manager.clone();
-    let res = tokio::task::spawn_blocking(move || -> Result<Value, AgentError> {
+    run_blocking(&state.manager, StatusCode::OK, move |mgr| {
         known_entry(&mgr, &provider_id, &profile_id)?;
         let provider = mgr.provider_for(&provider_id, &profile_id)?;
         let names = provider.secret_names();
@@ -433,15 +461,7 @@ async fn agents_provider_secret(
         );
         Ok(mgr.provider_entry(&provider_id, &profile_id, false))
     })
-    .await;
-    match res {
-        Ok(Ok(val)) => json_ok(StatusCode::OK, val),
-        Ok(Err(err)) => error_response(&state.manager, err),
-        Err(_) => error_response(
-            &state.manager,
-            AgentError::Internal("internal error".into()),
-        ),
-    }
+    .await
 }
 
 // -- HTTP profiles ------------------------------------------------------------
@@ -453,18 +473,13 @@ fn profile_out(manager: &AgentManager, profile: &Map<String, Value>) -> Value {
             out.insert(k.clone(), v.clone());
         }
     }
-    let id = profile
-        .get("id")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let is_set = secret_bound(profile) && !manager.ctx.get_secret(&http_secret_name(id)).is_empty();
+    let is_set = !manager.ctx.resolve_profile_secret(profile).is_empty();
     out.insert("secret_set".into(), Value::Bool(is_set));
     Value::Object(out)
 }
 
 async fn agents_http_profiles(State(state): State<ApiState>) -> Response {
-    let mgr = state.manager.clone();
-    match tokio::task::spawn_blocking(move || {
+    run_blocking_ok(&state.manager, |mgr| {
         let profiles: Vec<Value> = mgr
             .profiles
             .list()
@@ -479,13 +494,6 @@ async fn agents_http_profiles(State(state): State<ApiState>) -> Response {
         json!({ "profiles": profiles })
     })
     .await
-    {
-        Ok(val) => json_ok(StatusCode::OK, val),
-        Err(_) => error_response(
-            &state.manager,
-            AgentError::Internal("internal error".into()),
-        ),
-    }
 }
 
 async fn agents_http_profile_add(State(state): State<ApiState>, req: Request) -> Response {
@@ -500,8 +508,7 @@ async fn agents_http_profile_add(State(state): State<ApiState>, req: Request) ->
     for key in ["id", "created_at", "updated_at", "secret_set"] {
         body.remove(key);
     }
-    let mgr = state.manager.clone();
-    let res = tokio::task::spawn_blocking(move || -> Result<Value, AgentError> {
+    run_blocking(&state.manager, StatusCode::CREATED, move |mgr| {
         let config = mgr.config();
         let own_port = mgr.ctx.own_port(&config);
         let validated = validate_profile(&body, None, own_port)?;
@@ -531,15 +538,7 @@ async fn agents_http_profile_add(State(state): State<ApiState>, req: Request) ->
         mgr.refresh_redactor();
         Ok(profile_out(&mgr, &entry))
     })
-    .await;
-    match res {
-        Ok(Ok(val)) => json_ok(StatusCode::CREATED, val),
-        Ok(Err(err)) => error_response(&state.manager, err),
-        Err(_) => error_response(
-            &state.manager,
-            AgentError::Internal("internal error".into()),
-        ),
-    }
+    .await
 }
 
 async fn agents_http_profile_update(
@@ -555,8 +554,7 @@ async fn agents_http_profile_update(
         Ok(b) => b,
         Err(err) => return error_response(&state.manager, err),
     };
-    let mgr = state.manager.clone();
-    let res = tokio::task::spawn_blocking(move || -> Result<Value, AgentError> {
+    run_blocking(&state.manager, StatusCode::OK, move |mgr| {
         let config = mgr.config();
         let own_port = mgr.ctx.own_port(&config);
         let (result, origin_changed) = mgr.profiles.mutate(|profiles| {
@@ -604,15 +602,7 @@ async fn agents_http_profile_update(
         mgr.refresh_redactor();
         Ok(profile_out(&mgr, &result))
     })
-    .await;
-    match res {
-        Ok(Ok(val)) => json_ok(StatusCode::OK, val),
-        Ok(Err(err)) => error_response(&state.manager, err),
-        Err(_) => error_response(
-            &state.manager,
-            AgentError::Internal("internal error".into()),
-        ),
-    }
+    .await
 }
 
 async fn agents_http_profile_delete(
@@ -624,8 +614,7 @@ async fn agents_http_profile_delete(
     if let Err(err) = require_strictly_local(is_local) {
         return error_response(&state.manager, err);
     }
-    let mgr = state.manager.clone();
-    let res = tokio::task::spawn_blocking(move || -> Result<Value, AgentError> {
+    run_blocking(&state.manager, StatusCode::OK, move |mgr| {
         if let Some(active) = mgr
             .store
             .list()
@@ -646,6 +635,7 @@ async fn agents_http_profile_delete(
             }
             Ok(())
         })?;
+        mgr.evict_http_profile(&profile_id);
         let _ = mgr
             .ctx
             .secrets
@@ -653,15 +643,7 @@ async fn agents_http_profile_delete(
         mgr.refresh_redactor();
         Ok(json!({ "deleted": true }))
     })
-    .await;
-    match res {
-        Ok(Ok(val)) => json_ok(StatusCode::OK, val),
-        Ok(Err(err)) => error_response(&state.manager, err),
-        Err(_) => error_response(
-            &state.manager,
-            AgentError::Internal("internal error".into()),
-        ),
-    }
+    .await
 }
 
 // -- sessions -----------------------------------------------------------------
@@ -678,22 +660,16 @@ async fn agents_launch(State(state): State<ApiState>, req: Request) -> Response 
         Ok(b) => Value::Object(b),
         Err(err) => return error_response(&state.manager, err),
     };
-    let mgr = state.manager.clone();
-    match tokio::task::spawn_blocking(move || mgr.launch(&body)).await {
-        Ok(Ok((session, created))) => json_ok(
-            if created {
-                StatusCode::ACCEPTED
-            } else {
-                StatusCode::OK
-            },
-            json!({ "session": session.to_api() }),
-        ),
-        Ok(Err(err)) => error_response(&state.manager, err),
-        Err(_) => error_response(
-            &state.manager,
-            AgentError::Internal("internal error".into()),
-        ),
-    }
+    run_blocking_status(&state.manager, move |mgr| {
+        let (session, created) = mgr.launch(&body)?;
+        let status = if created {
+            StatusCode::ACCEPTED
+        } else {
+            StatusCode::OK
+        };
+        Ok((status, json!({ "session": session.to_api() })))
+    })
+    .await
 }
 
 fn parse_state_filter(raw: &str) -> Result<Option<HashSet<String>>, AgentError> {
@@ -714,6 +690,9 @@ fn parse_state_filter(raw: &str) -> Result<Option<HashSet<String>>, AgentError> 
                 truncate_chars(part, 40)
             )));
         }
+    }
+    if out.is_empty() {
+        return Ok(None);
     }
     Ok(Some(out))
 }
@@ -755,8 +734,7 @@ async fn agents_sessions(State(state): State<ApiState>, req: Request) -> Respons
     let q = truncate_chars(params.get("q").map(String::as_str).unwrap_or(""), 200);
     let before = params.get("before").cloned().unwrap_or_default();
 
-    let mgr = state.manager.clone();
-    match tokio::task::spawn_blocking(move || -> Result<Value, AgentError> {
+    run_blocking(&state.manager, StatusCode::OK, move |mgr| {
         let (page, cursor) = mgr.list_sessions(
             states.as_ref(),
             &provider,
@@ -774,26 +752,14 @@ async fn agents_sessions(State(state): State<ApiState>, req: Request) -> Respons
         }))
     })
     .await
-    {
-        Ok(Ok(val)) => json_ok(StatusCode::OK, val),
-        Ok(Err(err)) => error_response(&state.manager, err),
-        Err(_) => error_response(
-            &state.manager,
-            AgentError::Internal("internal error".into()),
-        ),
-    }
 }
 
 async fn agents_session(State(state): State<ApiState>, Path(session_id): Path<String>) -> Response {
-    let mgr = state.manager.clone();
-    match tokio::task::spawn_blocking(move || mgr.store.require(&session_id)).await {
-        Ok(Ok(session)) => json_ok(StatusCode::OK, json!({ "session": session.to_api() })),
-        Ok(Err(err)) => error_response(&state.manager, err),
-        Err(_) => error_response(
-            &state.manager,
-            AgentError::Internal("internal error".into()),
-        ),
-    }
+    run_blocking(&state.manager, StatusCode::OK, move |mgr| {
+        let session = mgr.store.require(&session_id)?;
+        Ok(json!({ "session": session.to_api() }))
+    })
+    .await
 }
 
 async fn agents_cancel(
@@ -815,15 +781,11 @@ async fn agents_cancel(
             AgentError::Validation("cancel takes no body fields".into()),
         );
     }
-    let mgr = state.manager.clone();
-    match tokio::task::spawn_blocking(move || mgr.cancel(&session_id)).await {
-        Ok(Ok(session)) => json_ok(StatusCode::OK, json!({ "session": session.to_api() })),
-        Ok(Err(err)) => error_response(&state.manager, err),
-        Err(_) => error_response(
-            &state.manager,
-            AgentError::Internal("internal error".into()),
-        ),
-    }
+    run_blocking(&state.manager, StatusCode::OK, move |mgr| {
+        let session = mgr.cancel(&session_id)?;
+        Ok(json!({ "session": session.to_api() }))
+    })
+    .await
 }
 
 async fn agents_message(
@@ -849,19 +811,11 @@ async fn agents_message(
         );
     }
     let text = body.get("text").and_then(Value::as_str).map(String::from);
-    let mgr = state.manager.clone();
-    match tokio::task::spawn_blocking(move || mgr.send_message(&session_id, text.as_deref())).await
-    {
-        Ok(Ok((session, event))) => json_ok(
-            StatusCode::ACCEPTED,
-            json!({ "session": session.to_api(), "event": event.to_value() }),
-        ),
-        Ok(Err(err)) => error_response(&state.manager, err),
-        Err(_) => error_response(
-            &state.manager,
-            AgentError::Internal("internal error".into()),
-        ),
-    }
+    run_blocking(&state.manager, StatusCode::ACCEPTED, move |mgr| {
+        let (session, event) = mgr.send_message(&session_id, text.as_deref())?;
+        Ok(json!({ "session": session.to_api(), "event": event.to_value() }))
+    })
+    .await
 }
 
 async fn agents_delete(
@@ -873,15 +827,11 @@ async fn agents_delete(
     if let Err(err) = require_local(&state.manager, is_local) {
         return error_response(&state.manager, err);
     }
-    let mgr = state.manager.clone();
-    match tokio::task::spawn_blocking(move || mgr.delete(&session_id)).await {
-        Ok(Ok(())) => json_ok(StatusCode::OK, json!({ "deleted": true })),
-        Ok(Err(err)) => error_response(&state.manager, err),
-        Err(_) => error_response(
-            &state.manager,
-            AgentError::Internal("internal error".into()),
-        ),
-    }
+    run_blocking(&state.manager, StatusCode::OK, move |mgr| {
+        mgr.delete(&session_id)?;
+        Ok(json!({ "deleted": true }))
+    })
+    .await
 }
 
 async fn agents_events(
@@ -902,27 +852,34 @@ async fn agents_events(
         Ok(v) => v,
         Err(err) => return error_response(&state.manager, err),
     };
+    state.manager.ensure_initialized();
     let session = match state.manager.store.require(&session_id) {
         Ok(s) => s,
         Err(err) => return error_response(&state.manager, err),
     };
     let mut waited = false;
-    if wait > 0.0 && session.last_seq <= after && !is_terminal(&session.state) {
-        let store = state.manager.store.clone();
+    if wait > 0.0
+        && !state.manager.is_closed()
+        && session.last_seq <= after
+        && !is_terminal(&session.state)
+    {
+        let mgr_check = state.manager.clone();
         let sid = session_id.clone();
         waited = hold(
-            &state.manager.notify,
+            &state.manager,
             &state.waiters,
-            move || match store.get(&sid) {
-                None => true,
-                Some(cur) => cur.last_seq > after || is_terminal(&cur.state),
+            move || {
+                mgr_check.is_closed()
+                    || match mgr_check.store.get(&sid) {
+                        None => true,
+                        Some(cur) => cur.last_seq > after || is_terminal(&cur.state),
+                    }
             },
             wait,
         )
         .await;
     }
-    let mgr = state.manager.clone();
-    match tokio::task::spawn_blocking(move || -> Result<Value, AgentError> {
+    run_blocking(&state.manager, StatusCode::OK, move |mgr| {
         let current = mgr.store.require(&session_id)?;
         let mut events = mgr.store.events(&session_id, after, limit + 1);
         let has_more = events.len() > limit;
@@ -939,14 +896,6 @@ async fn agents_events(
         }))
     })
     .await
-    {
-        Ok(Ok(val)) => json_ok(StatusCode::OK, val),
-        Ok(Err(err)) => error_response(&state.manager, err),
-        Err(_) => error_response(
-            &state.manager,
-            AgentError::Internal("internal error".into()),
-        ),
-    }
 }
 
 async fn agents_changes(State(state): State<ApiState>, req: Request) -> Response {
@@ -959,19 +908,19 @@ async fn agents_changes(State(state): State<ApiState>, req: Request) -> Response
         Ok(v) => v,
         Err(err) => return error_response(&state.manager, err),
     };
+    state.manager.ensure_initialized();
     let mut waited = false;
-    if wait > 0.0 && state.manager.store.revision() <= since {
-        let store = state.manager.store.clone();
+    if wait > 0.0 && !state.manager.is_closed() && state.manager.store.revision() <= since {
+        let mgr_check = state.manager.clone();
         waited = hold(
-            &state.manager.notify,
+            &state.manager,
             &state.waiters,
-            move || store.revision() != since,
+            move || mgr_check.is_closed() || mgr_check.store.revision() != since,
             wait,
         )
         .await;
     }
-    let mgr = state.manager.clone();
-    match tokio::task::spawn_blocking(move || {
+    run_blocking_ok(&state.manager, move |mgr| {
         let changes = mgr.store.changes(since);
         json!({
             "revision": changes.revision,
@@ -983,13 +932,6 @@ async fn agents_changes(State(state): State<ApiState>, req: Request) -> Response
         })
     })
     .await
-    {
-        Ok(val) => json_ok(StatusCode::OK, val),
-        Err(_) => error_response(
-            &state.manager,
-            AgentError::Internal("internal error".into()),
-        ),
-    }
 }
 
 // -- hot commands -------------------------------------------------------------
@@ -1011,19 +953,11 @@ pub fn prompt_transform_for(
     let store = DictionaryStore::new(dictionary_path.map(std::path::Path::to_path_buf));
     let pairs = store.replacements();
     let spoken = config.field_bool("spoken_punctuation").unwrap_or(true);
-    move |text: &str| {
-        let replaced = apply_replacements(text, &pairs);
-        if spoken {
-            apply_spoken_formatting(&replaced)
-        } else {
-            replaced
-        }
-    }
+    move |text: &str| hotcommands::format_prompt_text(text, &pairs, spoken)
 }
 
 async fn agents_rules(State(state): State<ApiState>) -> Response {
-    let mgr = state.manager.clone();
-    match tokio::task::spawn_blocking(move || {
+    run_blocking_ok(&state.manager, |mgr| {
         let rules: Vec<Value> = mgr
             .hot_commands
             .list()
@@ -1033,13 +967,6 @@ async fn agents_rules(State(state): State<ApiState>) -> Response {
         json!({ "rules": rules })
     })
     .await
-    {
-        Ok(val) => json_ok(StatusCode::OK, val),
-        Err(_) => error_response(
-            &state.manager,
-            AgentError::Internal("internal error".into()),
-        ),
-    }
 }
 
 async fn agents_rule_add(State(state): State<ApiState>, req: Request) -> Response {
@@ -1051,8 +978,7 @@ async fn agents_rule_add(State(state): State<ApiState>, req: Request) -> Respons
         Ok(b) => b,
         Err(err) => return error_response(&state.manager, err),
     };
-    let mgr = state.manager.clone();
-    match tokio::task::spawn_blocking(move || -> Result<Value, AgentError> {
+    run_blocking(&state.manager, StatusCode::CREATED, move |mgr| {
         let config = mgr.config();
         let phrases = enabled_hot_phrase_triggers(&mgr);
         let known = |id: &str| mgr.known_provider(id);
@@ -1060,14 +986,6 @@ async fn agents_rule_add(State(state): State<ApiState>, req: Request) -> Respons
         Ok(Value::Object(rule))
     })
     .await
-    {
-        Ok(Ok(val)) => json_ok(StatusCode::CREATED, val),
-        Ok(Err(err)) => error_response(&state.manager, err),
-        Err(_) => error_response(
-            &state.manager,
-            AgentError::Internal("internal error".into()),
-        ),
-    }
 }
 
 async fn agents_rule_update(
@@ -1083,8 +1001,7 @@ async fn agents_rule_update(
         Ok(b) => b,
         Err(err) => return error_response(&state.manager, err),
     };
-    let mgr = state.manager.clone();
-    match tokio::task::spawn_blocking(move || -> Result<Value, AgentError> {
+    run_blocking(&state.manager, StatusCode::OK, move |mgr| {
         let config = mgr.config();
         let phrases = enabled_hot_phrase_triggers(&mgr);
         let known = |id: &str| mgr.known_provider(id);
@@ -1099,14 +1016,6 @@ async fn agents_rule_update(
         Ok(Value::Object(rule))
     })
     .await
-    {
-        Ok(Ok(val)) => json_ok(StatusCode::OK, val),
-        Ok(Err(err)) => error_response(&state.manager, err),
-        Err(_) => error_response(
-            &state.manager,
-            AgentError::Internal("internal error".into()),
-        ),
-    }
 }
 
 async fn agents_rule_delete(
@@ -1118,17 +1027,11 @@ async fn agents_rule_delete(
     if let Err(err) = require_local(&state.manager, is_local) {
         return error_response(&state.manager, err);
     }
-    let mgr = state.manager.clone();
-    match tokio::task::spawn_blocking(move || hotcommands::delete_rule(&mgr.hot_commands, &rule_id))
-        .await
-    {
-        Ok(Ok(())) => json_ok(StatusCode::OK, json!({ "deleted": true })),
-        Ok(Err(err)) => error_response(&state.manager, err),
-        Err(_) => error_response(
-            &state.manager,
-            AgentError::Internal("internal error".into()),
-        ),
-    }
+    run_blocking(&state.manager, StatusCode::OK, move |mgr| {
+        hotcommands::delete_rule(&mgr.hot_commands, &rule_id)?;
+        Ok(json!({ "deleted": true }))
+    })
+    .await
 }
 
 async fn agents_rule_test(State(state): State<ApiState>, req: Request) -> Response {
@@ -1167,8 +1070,7 @@ async fn agents_rule_test(State(state): State<ApiState>, req: Request) -> Respon
             ),
         );
     }
-    let mgr = state.manager.clone();
-    match tokio::task::spawn_blocking(move || {
+    run_blocking_ok(&state.manager, move |mgr| {
         let config = mgr.config();
         if !config.field_bool("agent_hot_commands").unwrap_or(false) {
             return HotCommandResult::unmatched("feature_off").to_value();
@@ -1184,11 +1086,4 @@ async fn agents_rule_test(State(state): State<ApiState>, req: Request) -> Respon
         result.to_value()
     })
     .await
-    {
-        Ok(val) => json_ok(StatusCode::OK, val),
-        Err(_) => error_response(
-            &state.manager,
-            AgentError::Internal("internal error".into()),
-        ),
-    }
 }

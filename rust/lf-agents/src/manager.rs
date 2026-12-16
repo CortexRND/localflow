@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicU16;
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -26,12 +26,13 @@ use crate::providers::devin::DevinProvider;
 use crate::providers::http::HttpProvider;
 use crate::providers::mock::{MockProvider, SCRIPTS as MOCK_SCRIPTS};
 use crate::providers::{
-    is_builtin, AgentProvider, EventSink, NullSink, ProviderContext, BUILTIN_PROVIDERS,
+    is_builtin, max_output_bytes, AgentProvider, EventSink, NullSink, ProviderContext,
+    BUILTIN_PROVIDERS, MAX_RETRY_AFTER_SECONDS,
 };
 use crate::redact::Redactor;
 use crate::secrets::SecretStore;
 use crate::store::{
-    decode_cursor, encode_cursor, AgentSessionStore, HotCommandStore, HttpProfileStore,
+    decode_cursor, encode_cursor, AgentSessionStore, HotCommandStore, HttpProfileStore, OwnerLock,
     SessionPatch,
 };
 
@@ -75,7 +76,36 @@ pub struct AgentManager {
     cond: Condvar,
     supervise: bool,
     inline_start: bool,
+    recover_enabled: bool,
+    require_bound: bool,
+    bound: AtomicBool,
+    initialized: AtomicBool,
+    recovered: AtomicBool,
+    owns_dir: AtomicBool,
+    init_lock: Mutex<()>,
+    owner_lock: Mutex<Option<OwnerLock>>,
     self_weak: Mutex<Weak<AgentManager>>,
+}
+
+fn clamp_delay_secs(secs: f64, fallback: f64, max: f64) -> f64 {
+    if secs.is_finite() && secs >= 0.0 {
+        secs.min(max)
+    } else if fallback.is_finite() && fallback >= 0.0 {
+        fallback.min(max)
+    } else {
+        1.0_f64.min(max)
+    }
+}
+
+struct SupervisorGuard<'a> {
+    manager: &'a AgentManager,
+}
+
+impl Drop for SupervisorGuard<'_> {
+    fn drop(&mut self) {
+        let mut state = self.manager.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.supervisor_running = false;
+    }
 }
 
 struct SessionSink {
@@ -108,7 +138,7 @@ impl EventSink for SessionSink {
         } else {
             "agent"
         };
-        let limit = (mgr.config().field_i64("agent_max_output_kb").unwrap_or(512) as usize) * 1024;
+        let limit = max_output_bytes(&mgr.config());
         let _ = mgr.store.append_event(
             &self.session_id,
             "output",
@@ -157,11 +187,12 @@ impl EventSink for SessionSink {
         };
         let mut trimmed = Map::new();
         for (k, v) in data {
-            let s = match v {
-                Value::String(s) => truncate_chars(&s, 80),
-                other => truncate_chars(&other.to_string(), 80),
+            let raw = match v {
+                Value::String(s) => s,
+                other => other.to_string(),
             };
-            trimmed.insert(k, Value::String(s));
+            let redacted = mgr.redactor.redact(&raw);
+            trimmed.insert(k, Value::String(truncate_chars(&redacted, 80)));
         }
         if mgr
             .store
@@ -209,7 +240,7 @@ impl EventSink for SessionSink {
             "turns".into(),
             turns.map(Value::from).unwrap_or(Value::Null),
         );
-        let limit = (mgr.config().field_i64("agent_max_output_kb").unwrap_or(512) as usize) * 1024;
+        let limit = max_output_bytes(&mgr.config());
         let _ = mgr.store.append_event(
             &self.session_id,
             "usage",
@@ -243,10 +274,26 @@ impl EventSink for SessionSink {
         let Some(mgr) = self.manager() else {
             return;
         };
+        let mut sanitized = Map::new();
+        for (k, v) in internal {
+            let clean = if k == "raw_status" {
+                let raw = match v {
+                    Value::String(s) => s,
+                    other => other.to_string(),
+                };
+                Value::String(truncate_chars(&mgr.redactor.redact(&raw), 80))
+            } else {
+                match v {
+                    Value::String(s) => Value::String(mgr.redactor.redact(&s)),
+                    other => other,
+                }
+            };
+            sanitized.insert(k, clean);
+        }
         let _ = mgr.store.update(
             &self.session_id,
             SessionPatch {
-                internal: Some(internal),
+                internal: Some(sanitized),
                 ..Default::default()
             },
         );
@@ -263,6 +310,8 @@ pub struct ManagerOptions {
     pub supervise: bool,
     pub inline_start: bool,
     pub recover: bool,
+    pub lazy_init: bool,
+    pub require_bound: bool,
     pub mock_poll_seconds: f64,
     pub kill_grace_seconds: f64,
     pub devin_base_url: Option<String>,
@@ -308,14 +357,80 @@ impl AgentManager {
             cond: Condvar::new(),
             supervise: opts.supervise,
             inline_start: opts.inline_start,
+            recover_enabled: opts.recover,
+            require_bound: opts.require_bound,
+            bound: AtomicBool::new(!opts.require_bound),
+            initialized: AtomicBool::new(false),
+            recovered: AtomicBool::new(false),
+            owns_dir: AtomicBool::new(!opts.recover),
+            init_lock: Mutex::new(()),
+            owner_lock: Mutex::new(None),
             self_weak: Mutex::new(Weak::new()),
         });
         *mgr.self_weak.lock().unwrap_or_else(|p| p.into_inner()) = Arc::downgrade(&mgr);
-        mgr.refresh_redactor();
-        if opts.recover {
-            mgr.recover();
+        if !opts.lazy_init {
+            mgr.ensure_initialized();
         }
         mgr
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.state.lock().unwrap_or_else(|p| p.into_inner()).closed
+    }
+
+    pub fn is_initialized(&self) -> bool {
+        self.initialized.load(Ordering::Acquire)
+    }
+
+    /// Record that the HTTP listener bound `port`. If `agents.enabled` is on,
+    /// activates and recovers sessions immediately; if off, stays completely
+    /// lazy (zero disk/keyring touches) until the first `/api/agents/*` access
+    /// or an explicit [`Self::ensure_initialized`] call.
+    pub fn mark_bound(&self, port: u16) {
+        self.ctx.server_port.store(port, Ordering::Release);
+        self.bound.store(true, Ordering::Release);
+        if self.config().field_bool("agents_enabled").unwrap_or(false) {
+            self.ensure_initialized();
+        }
+    }
+
+    /// Lazily refresh the secret redactor and (once bound and holding the
+    /// exclusive non-blocking owner lock) recover persisted sessions.
+    pub fn ensure_initialized(&self) {
+        let init_done = self.initialized.load(Ordering::Acquire);
+        let rec_done = !self.recover_enabled
+            || self.recovered.load(Ordering::Acquire)
+            || (self.require_bound && !self.bound.load(Ordering::Acquire));
+        if init_done && rec_done {
+            return;
+        }
+        let _init = self.init_lock.lock().unwrap_or_else(|p| p.into_inner());
+        if self.is_closed() {
+            return;
+        }
+        if !self.initialized.load(Ordering::Acquire) {
+            self.refresh_redactor();
+            self.initialized.store(true, Ordering::Release);
+        }
+        if self.recover_enabled
+            && !self.recovered.load(Ordering::Acquire)
+            && (!self.require_bound || self.bound.load(Ordering::Acquire))
+        {
+            let lock_path = self.store.root.join("owner.lock");
+            if let Some(lock) = OwnerLock::try_acquire(&lock_path) {
+                *self.owner_lock.lock().unwrap_or_else(|p| p.into_inner()) = Some(lock);
+                self.owns_dir.store(true, Ordering::Release);
+                self.recovered.store(true, Ordering::Release);
+                self.recover();
+            } else {
+                log::warn!(
+                    "another LocalFlow server owns {}; skipping agent session recovery",
+                    self.store.root.display()
+                );
+                self.owns_dir.store(false, Ordering::Release);
+                self.recovered.store(true, Ordering::Release);
+            }
+        }
     }
 
     fn arc_self(&self) -> Option<Arc<Self>> {
@@ -409,10 +524,19 @@ impl AgentManager {
             }
         }
         let provider = self
-            .build_provider(provider_id, profile)
+            .build_provider(provider_id, profile.clone())
             .ok_or_else(|| AgentError::NotFound(format!("unknown provider '{provider_id}'")))?;
-        state.providers.insert(key, (stamp, provider.clone()));
+        if provider_id != "http" || profile.is_some() {
+            state.providers.insert(key, (stamp, provider.clone()));
+        }
         Ok(provider)
+    }
+
+    pub fn evict_http_profile(&self, profile_id: &str) {
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        state
+            .providers
+            .remove(&("http".to_string(), profile_id.to_string()));
     }
 
     fn session_provider(
@@ -528,7 +652,7 @@ impl AgentManager {
     pub fn provider_entry(&self, provider_id: &str, profile_id: &str, deep: bool) -> Value {
         let config = self.config();
         let profile = self.profile(provider_id, profile_id);
-        let provider = self.build_provider(provider_id, profile);
+        let provider = self.build_provider(provider_id, profile.clone());
         let label = provider
             .as_ref()
             .map(|p| p.label())
@@ -545,7 +669,13 @@ impl AgentManager {
         let secrets: Vec<Value> = names
             .into_iter()
             .map(|name| {
-                let is_set = !self.ctx.get_secret(&name).is_empty();
+                let is_set = if provider_id == "http" {
+                    profile
+                        .as_ref()
+                        .is_some_and(|p| !self.ctx.resolve_profile_secret(p).is_empty())
+                } else {
+                    !self.ctx.get_secret(&name).is_empty()
+                };
                 let is_req = required.contains(&name);
                 json!({
                     "name": name,
@@ -860,10 +990,12 @@ impl AgentManager {
             usage: None,
             cancel_requested: false,
             internal,
+            extra: Map::new(),
         })
     }
 
     pub fn launch(&self, body: &Value) -> Result<(AgentSession, bool), AgentError> {
+        self.ensure_initialized();
         let config = self.config();
         if !config.field_bool("agents_enabled").unwrap_or(false) {
             return Err(AgentError::AgentsDisabled);
@@ -1106,15 +1238,18 @@ impl AgentManager {
             let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(tracked) = state.tracked.get_mut(session_id) {
                 if caps.kind == "cloud" && is_active(&current.state) {
-                    let base = if current.effective_provider() == "mock" {
-                        self.ctx.mock_poll_seconds
-                    } else {
-                        config.field_i64("agent_poll_seconds").unwrap_or(10) as f64
-                    };
+                    let base = clamp_delay_secs(
+                        if current.effective_provider() == "mock" {
+                            self.ctx.mock_poll_seconds
+                        } else {
+                            config.field_i64("agent_poll_seconds").unwrap_or(10) as f64
+                        },
+                        1.0,
+                        MAX_POLL_BACKOFF,
+                    );
                     tracked.base = Some(base);
                     tracked.interval = Some(base);
-                    tracked.next_poll =
-                        Some(Instant::now() + Duration::from_secs_f64(base.max(0.0)));
+                    tracked.next_poll = Some(Instant::now() + Duration::from_secs_f64(base));
                     self.cond.notify_all();
                 }
             }
@@ -1177,11 +1312,7 @@ impl AgentManager {
             let message = truncate_chars(&self.redactor.redact(msg_src), MAX_ERROR_CHARS);
             let mut err_ev = Map::new();
             err_ev.insert("code".into(), Value::String(code.clone()));
-            let limit = (self
-                .config()
-                .field_i64("agent_max_output_kb")
-                .unwrap_or(512) as usize)
-                * 1024;
+            let limit = max_output_bytes(&self.config());
             if self
                 .store
                 .append_event(
@@ -1233,18 +1364,21 @@ impl AgentManager {
     }
 
     fn on_terminal(&self, session_id: &str) {
-        let removed = {
+        let (removed, provider) = {
             let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
             state.tracked.remove(session_id);
-            state.session_providers.remove(session_id);
+            let provider = state.session_providers.remove(session_id);
             self.cond.notify_all();
             let max_sessions = self
                 .config()
                 .field_i64("agent_max_sessions")
                 .unwrap_or(200)
                 .max(1) as usize;
-            self.store.prune(max_sessions)
+            (self.store.prune(max_sessions), provider)
         };
+        if let Some(p) = provider {
+            p.forget_session(session_id);
+        }
         if !removed.is_empty() {
             log::info!("pruned {} old agent session(s)", removed.len());
         }
@@ -1463,9 +1597,13 @@ impl AgentManager {
             return;
         };
         state.supervisor_running = true;
-        let _ = std::thread::Builder::new()
+        if let Err(err) = std::thread::Builder::new()
             .name("lf-agents-supervisor".to_string())
-            .spawn(move || mgr.supervise_loop());
+            .spawn(move || mgr.supervise_loop())
+        {
+            state.supervisor_running = false;
+            log::error!("could not spawn agent supervisor thread: {err}");
+        }
     }
 
     fn due_locked(state: &ManagerState, now: Instant) -> Vec<(bool, String)> {
@@ -1498,11 +1636,11 @@ impl AgentManager {
     }
 
     fn supervise_loop(&self) {
+        let _guard = SupervisorGuard { manager: self };
         loop {
             let due = {
-                let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+                let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
                 if state.closed || state.tracked.is_empty() {
-                    state.supervisor_running = false;
                     return;
                 }
                 let now = Instant::now();
@@ -1562,9 +1700,14 @@ impl AgentManager {
     }
 
     fn forget(&self, session_id: &str) {
-        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        state.tracked.remove(session_id);
-        state.session_providers.remove(session_id);
+        let provider = {
+            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            state.tracked.remove(session_id);
+            state.session_providers.remove(session_id)
+        };
+        if let Some(p) = provider {
+            p.forget_session(session_id);
+        }
     }
 
     fn expire_session(&self, session_id: &str) {
@@ -1689,17 +1832,25 @@ impl AgentManager {
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(tracked) = state.tracked.get_mut(session_id) {
             tracked.failures = failures;
-            let base = returned.or(tracked.base).unwrap_or(1.0);
+            let base = clamp_delay_secs(
+                returned.or(tracked.base).unwrap_or(1.0),
+                1.0,
+                MAX_POLL_BACKOFF,
+            );
             tracked.base = Some(base);
             let interval = if let Some(ra) = retry_after {
-                ra.max(0.0)
+                clamp_delay_secs(ra, base, MAX_RETRY_AFTER_SECONDS)
             } else if (after.state, after.last_seq) == before {
-                (tracked.interval.unwrap_or(base).max(base) * 1.5).min(MAX_POLL_BACKOFF)
+                clamp_delay_secs(
+                    tracked.interval.unwrap_or(base).max(base) * 1.5,
+                    base,
+                    MAX_POLL_BACKOFF,
+                )
             } else {
                 base
             };
             tracked.interval = Some(interval);
-            tracked.next_poll = Some(Instant::now() + Duration::from_secs_f64(interval.max(0.0)));
+            tracked.next_poll = Some(Instant::now() + Duration::from_secs_f64(interval));
             self.cond.notify_all();
         }
     }
@@ -1748,12 +1899,20 @@ impl AgentManager {
                 .as_deref()
                 .and_then(parse_utc_ts)
                 .unwrap_or(now_wall);
-            let remaining = (session.timeout_seconds as f64 - (now_wall - started)).max(0.0);
-            let base = if session.effective_provider() == "mock" {
-                self.ctx.mock_poll_seconds
-            } else {
-                config.field_i64("agent_poll_seconds").unwrap_or(10) as f64
-            };
+            let remaining = clamp_delay_secs(
+                session.timeout_seconds as f64 - (now_wall - started),
+                0.0,
+                MAX_TIMEOUT_SECONDS as f64,
+            );
+            let base = clamp_delay_secs(
+                if session.effective_provider() == "mock" {
+                    self.ctx.mock_poll_seconds
+                } else {
+                    config.field_i64("agent_poll_seconds").unwrap_or(10) as f64
+                },
+                1.0,
+                MAX_POLL_BACKOFF,
+            );
             {
                 let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
                 state.tracked.insert(
@@ -1781,38 +1940,49 @@ impl AgentManager {
     }
 
     pub fn shutdown(&self) {
-        let providers: Vec<Arc<dyn AgentProvider>> = {
+        let (was_closed, providers) = {
             let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let was_closed = state.closed;
             state.closed = true;
             self.cond.notify_all();
-            state.providers.values().map(|(_, p)| p.clone()).collect()
+            let providers: Vec<Arc<dyn AgentProvider>> =
+                state.providers.values().map(|(_, p)| p.clone()).collect();
+            (was_closed, providers)
         };
-        for session in self.store.list() {
-            if is_active(&session.state)
-                && !self
-                    .capabilities(session.effective_provider(), &session.profile)
-                    .reattach
-            {
-                let mut ev = Map::new();
-                ev.insert("code".into(), Value::String("interrupted".into()));
-                let _ = self.store.transition(
-                    &session.id,
-                    "failed",
-                    None,
-                    ev,
-                    SessionPatch {
-                        error: Some(Some(SessionError {
-                            code: "interrupted".to_string(),
-                            message: "LocalFlow stopped".to_string(),
-                        })),
-                        ..Default::default()
-                    },
-                );
+        if !was_closed && self.initialized.load(Ordering::Acquire) {
+            if self.owns_dir.load(Ordering::Acquire) {
+                for session in self.store.list() {
+                    if is_active(&session.state)
+                        && !self
+                            .capabilities(session.effective_provider(), &session.profile)
+                            .reattach
+                    {
+                        let mut ev = Map::new();
+                        ev.insert("code".into(), Value::String("interrupted".into()));
+                        let _ = self.store.transition(
+                            &session.id,
+                            "failed",
+                            None,
+                            ev,
+                            SessionPatch {
+                                error: Some(Some(SessionError {
+                                    code: "interrupted".to_string(),
+                                    message: "LocalFlow stopped".to_string(),
+                                })),
+                                ..Default::default()
+                            },
+                        );
+                    }
+                }
+            }
+            for provider in providers {
+                provider.close();
             }
         }
-        for provider in providers {
-            provider.close();
-        }
+        self.owner_lock
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take();
         self.notify_waiters();
     }
 

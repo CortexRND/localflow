@@ -507,6 +507,10 @@ pub fn substitute(value: &Value, values: &HashMap<&str, &str>) -> Value {
     }
 }
 
+pub fn encode_path_segment(raw: &str) -> String {
+    utf8_percent_encode(raw, PATH_ENCODE_SET).to_string()
+}
+
 pub fn substitute_path(path: &str, values: &HashMap<&str, &str>) -> String {
     PLACEHOLDER_RE
         .replace_all(path, |caps: &regex::Captures<'_>| {
@@ -515,7 +519,7 @@ pub fn substitute_path(path: &str, values: &HashMap<&str, &str>) -> String {
                 return String::new();
             }
             let raw = values.get(key).copied().unwrap_or("");
-            utf8_percent_encode(raw, PATH_ENCODE_SET).to_string()
+            encode_path_segment(raw)
         })
         .into_owned()
 }

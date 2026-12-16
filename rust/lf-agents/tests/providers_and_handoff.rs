@@ -39,6 +39,8 @@ fn make_service(
         supervise: true,
         inline_start: false,
         recover: true,
+        lazy_init: false,
+        require_bound: false,
         mock_poll_seconds: 0.01,
         kill_grace_seconds: 0.2,
         devin_base_url,
@@ -480,6 +482,8 @@ fn devin_provider_full_lifecycle_and_retry_limit() {
         supervise: false,
         inline_start: true,
         recover: true,
+        lazy_init: false,
+        require_bound: false,
         mock_poll_seconds: 0.01,
         kill_grace_seconds: 0.2,
         devin_base_url: Some(base_url),
@@ -585,6 +589,8 @@ fn http_provider_webhook_and_polled_5xx_failure_threshold() {
         supervise: false,
         inline_start: true,
         recover: true,
+        lazy_init: false,
+        require_bound: false,
         mock_poll_seconds: 0.01,
         kill_grace_seconds: 0.2,
         devin_base_url: None,
@@ -853,6 +859,7 @@ fn recovery_reattaches_cloud_marks_local_interrupted_and_prunes_terminal_only() 
         usage: None,
         cancel_requested: false,
         internal: serde_json::Map::new(),
+        extra: serde_json::Map::new(),
     };
     queued
         .internal
@@ -911,5 +918,742 @@ fn recovery_reattaches_cloud_marks_local_interrupted_and_prunes_terminal_only() 
         assert_eq!(file_mode, 0o600);
     }
 
+    service.shutdown();
+}
+
+#[test]
+fn python_compatible_launch_request_digest_with_unicode_and_nested_options() {
+    let body = json!({
+        "prompt": "Fix résumé bug — 日本語 🚀",
+        "provider": "claude",
+        "id": "abcdef012345",
+        "profile": "",
+        "repo": "proj",
+        "cwd": "/tmp/café",
+        "resume_of": "",
+        "title": "Café title",
+        "timeout_seconds": 600,
+        "origin": "api",
+        "rule_id": "",
+        "options": {
+            "z_nested": {"b": 2, "a": "héllo 🚀"},
+            "a_model": "claude-sonnet"
+        }
+    });
+    let req = lf_agents::models::LaunchRequest::from_value(&body).unwrap();
+    // Reference SHA-256 computed with Python:
+    // hashlib.sha256(json.dumps(request.digest_fields(), sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+    assert_eq!(
+        req.digest(),
+        "b19b22701f4d87409be8b294e42a654b428a50fa80308135580871e754139183"
+    );
+}
+
+#[test]
+fn untrusted_retry_after_and_negative_max_output_kb_never_panic() {
+    use lf_agents::providers::{max_output_bytes, status_error, MAX_RETRY_AFTER_SECONDS};
+
+    for bad in ["inf", "-inf", "NaN", "-5", "abc"] {
+        let err = status_error(429, Some(bad));
+        assert_eq!(err.code, "rate_limited");
+        assert!(
+            err.retry_after.is_none(),
+            "Retry-After={bad} must be ignored"
+        );
+    }
+    let huge = status_error(429, Some("1e20"));
+    assert_eq!(huge.retry_after, Some(MAX_RETRY_AFTER_SECONDS));
+
+    // Negative / zero / extreme agent_max_output_kb must clamp cleanly without overflow.
+    let mut cfg = Config::defaults_for(false);
+    cfg.set_field("agent_max_output_kb", json!(-100));
+    assert_eq!(max_output_bytes(&cfg), 1024);
+    cfg.set_field("agent_max_output_kb", json!(0));
+    assert_eq!(max_output_bytes(&cfg), 1024);
+    cfg.set_field("agent_max_output_kb", json!(i64::MAX));
+    assert_eq!(max_output_bytes(&cfg), usize::MAX);
+
+    // End-to-end poll against an HTTP server returning Retry-After: inf / NaN / 1e20.
+    let (base_url, _cap, server_handle) = start_stub_server(
+        vec![
+            StubRoute {
+                method: "POST".into(),
+                path: "/runs".into(),
+                replies: VecDeque::from(vec![(200, json!({"id": "r1"}).to_string(), vec![])]),
+            },
+            StubRoute {
+                method: "GET".into(),
+                path: "/runs/r1".into(),
+                replies: VecDeque::from(vec![
+                    (429, "{}".into(), vec![("Retry-After".into(), "inf".into())]),
+                    (429, "{}".into(), vec![("Retry-After".into(), "NaN".into())]),
+                    (
+                        429,
+                        "{}".into(),
+                        vec![("Retry-After".into(), "1e20".into())],
+                    ),
+                    (
+                        200,
+                        json!({"status": "done", "result": "ok"}).to_string(),
+                        vec![],
+                    ),
+                ]),
+            },
+        ],
+        5,
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = Arc::new(MemorySecretStore::new());
+    let mut cfg = Config::defaults_for(false);
+    cfg.set_field("agents_enabled", json!(true));
+    cfg.set_field("agent_sandbox", json!(false));
+    cfg.set_field("agent_poll_seconds", json!(2));
+    cfg.set_field("agent_max_output_kb", json!(-5));
+
+    let service = AgentsService::new(AgentsServiceConfig {
+        agents_dir: dir.path().join("agents"),
+        hot_phrases_path: dir.path().join("hot_phrases.json"),
+        dictionary_path: None,
+        config_reader: Arc::new(move || Ok(cfg.clone())),
+        secrets,
+        server_port: Arc::new(AtomicU16::new(8756)),
+        supervise: false,
+        inline_start: true,
+        recover: true,
+        lazy_init: false,
+        require_bound: false,
+        mock_poll_seconds: 0.01,
+        kill_grace_seconds: 0.2,
+        devin_base_url: None,
+    });
+    service
+        .manager()
+        .profiles
+        .mutate(|list| {
+            list.push(
+                json!({
+                    "id": "bbbbbbbb",
+                    "label": "RateLimit",
+                    "base_url": base_url,
+                    "enabled": true,
+                    "headers": {},
+                    "start": {"method": "POST", "path": "/runs", "body": {"prompt": "{prompt}"}, "id_path": "id"},
+                    "status": {
+                        "method": "GET",
+                        "path": "/runs/{external_id}",
+                        "state_path": "status",
+                        "state_map": {"done": "completed"},
+                        "result_path": "result",
+                        "poll_seconds": 2
+                    }
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            );
+            Ok::<(), lf_agents::models::AgentError>(())
+        })
+        .unwrap();
+
+    let (s, _) = service
+        .manager()
+        .launch(&json!({"prompt": "retry after safety", "provider": "http", "profile": "bbbbbbbb"}))
+        .unwrap();
+    for _ in 0..4 {
+        service.manager().poll_all_now();
+    }
+    let done = service.manager().store.require(&s.id).unwrap();
+    assert_eq!(done.state, "completed");
+    server_handle.join().unwrap();
+}
+
+#[test]
+fn lazy_startup_and_owner_lock_prevent_unborn_recovery_mutations() {
+    struct CountingSecrets(Arc<AtomicUsize>);
+    impl lf_agents::secrets::SecretStore for CountingSecrets {
+        fn get_secret(&self, _name: &str) -> String {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            String::new()
+        }
+        fn get_keyring_secret(&self, _name: &str) -> String {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            String::new()
+        }
+        fn set_secret(
+            &self,
+            _name: &str,
+            _value: &str,
+        ) -> Result<(), lf_agents::models::AgentError> {
+            Ok(())
+        }
+        fn delete_secret(&self, _name: &str) -> Result<(), lf_agents::models::AgentError> {
+            Ok(())
+        }
+    }
+
+    // 1. Boot with agents.enabled == false and lazy_init + require_bound creates NO files and
+    //    performs ZERO keyring lookups, even after mark_bound() and shutdown().
+    let dir = tempfile::tempdir().unwrap();
+    let agents_dir = dir.path().join("agents");
+    let secret_calls = Arc::new(AtomicUsize::new(0));
+    let mut disabled_cfg = Config::defaults_for(false);
+    disabled_cfg.set_field("agents_enabled", json!(false));
+
+    let lazy_service = AgentsService::new(AgentsServiceConfig {
+        agents_dir: agents_dir.clone(),
+        hot_phrases_path: dir.path().join("hot_phrases.json"),
+        dictionary_path: None,
+        config_reader: Arc::new(move || Ok(disabled_cfg.clone())),
+        secrets: Arc::new(CountingSecrets(secret_calls.clone())),
+        server_port: Arc::new(AtomicU16::new(8756)),
+        supervise: true,
+        inline_start: false,
+        recover: true,
+        lazy_init: true,
+        require_bound: true,
+        mock_poll_seconds: 0.01,
+        kill_grace_seconds: 0.2,
+        devin_base_url: None,
+    });
+    assert!(
+        !agents_dir.exists(),
+        "boot must not create agents dir or lock"
+    );
+    assert_eq!(secret_calls.load(Ordering::SeqCst), 0);
+    lazy_service.mark_bound(8756);
+    assert!(
+        !agents_dir.exists(),
+        "mark_bound with agents.enabled=false must stay lazy"
+    );
+    assert_eq!(secret_calls.load(Ordering::SeqCst), 0);
+    lazy_service.shutdown();
+    assert!(
+        !agents_dir.exists(),
+        "shutdown of uninitialized service must not touch disk"
+    );
+
+    // 2. A live primary server owns an active Claude session; a secondary server that fails to
+    //    bind (never calls mark_bound) OR contends on owner.lock must NEVER mark it interrupted.
+    let dir2 = tempfile::tempdir().unwrap();
+    let agents_dir2 = dir2.path().join("agents");
+    let mut enabled_cfg = Config::defaults_for(false);
+    enabled_cfg.set_field("agents_enabled", json!(true));
+    enabled_cfg.set_field("agent_sandbox", json!(false));
+
+    let primary = AgentsService::new(AgentsServiceConfig {
+        agents_dir: agents_dir2.clone(),
+        hot_phrases_path: dir2.path().join("hot_phrases.json"),
+        dictionary_path: None,
+        config_reader: Arc::new({
+            let c = enabled_cfg.clone();
+            move || Ok(c.clone())
+        }),
+        secrets: Arc::new(MemorySecretStore::new()),
+        server_port: Arc::new(AtomicU16::new(8756)),
+        supervise: false,
+        inline_start: false,
+        recover: true,
+        lazy_init: true,
+        require_bound: true,
+        mock_poll_seconds: 0.01,
+        kill_grace_seconds: 0.2,
+        devin_base_url: None,
+    });
+    primary.mark_bound(8756);
+
+    let active_claude = lf_agents::models::AgentSession {
+        id: "aaaaaaaa1111".into(),
+        provider: "claude".into(),
+        profile: String::new(),
+        state: "queued".into(),
+        origin: "api".into(),
+        rule_id: String::new(),
+        title: "live claude".into(),
+        prompt: "still running".into(),
+        repo: String::new(),
+        cwd: String::new(),
+        parent_id: String::new(),
+        root_id: "aaaaaaaa1111".into(),
+        external_id: String::new(),
+        external_url: String::new(),
+        sandbox: false,
+        created_at: String::new(),
+        started_at: None,
+        updated_at: String::new(),
+        finished_at: None,
+        timeout_seconds: 600,
+        last_seq: 0,
+        revision: 0,
+        result_text: String::new(),
+        result_truncated: false,
+        error: None,
+        usage: None,
+        cancel_requested: false,
+        internal: serde_json::Map::new(),
+        extra: serde_json::Map::new(),
+    };
+    primary.manager().store.create(active_claude).unwrap();
+    primary
+        .manager()
+        .store
+        .transition(
+            "aaaaaaaa1111",
+            "starting",
+            Some(&["queued"]),
+            Default::default(),
+            Default::default(),
+        )
+        .unwrap();
+    primary
+        .manager()
+        .store
+        .transition(
+            "aaaaaaaa1111",
+            "running",
+            Some(&["starting"]),
+            Default::default(),
+            Default::default(),
+        )
+        .unwrap();
+
+    // Secondary server constructed before bind fails (never calls mark_bound).
+    let secondary_unbound = AgentsService::new(AgentsServiceConfig {
+        agents_dir: agents_dir2.clone(),
+        hot_phrases_path: dir2.path().join("hot_phrases.json"),
+        dictionary_path: None,
+        config_reader: Arc::new({
+            let c = enabled_cfg.clone();
+            move || Ok(c.clone())
+        }),
+        secrets: Arc::new(MemorySecretStore::new()),
+        server_port: Arc::new(AtomicU16::new(8756)),
+        supervise: false,
+        inline_start: false,
+        recover: true,
+        lazy_init: true,
+        require_bound: true,
+        mock_poll_seconds: 0.01,
+        kill_grace_seconds: 0.2,
+        devin_base_url: None,
+    });
+    secondary_unbound.shutdown();
+
+    // Secondary server contending on another port sees owner.lock held and skips recovery.
+    let secondary_contending = AgentsService::new(AgentsServiceConfig {
+        agents_dir: agents_dir2.clone(),
+        hot_phrases_path: dir2.path().join("hot_phrases.json"),
+        dictionary_path: None,
+        config_reader: Arc::new(move || Ok(enabled_cfg.clone())),
+        secrets: Arc::new(MemorySecretStore::new()),
+        server_port: Arc::new(AtomicU16::new(8757)),
+        supervise: false,
+        inline_start: false,
+        recover: true,
+        lazy_init: true,
+        require_bound: true,
+        mock_poll_seconds: 0.01,
+        kill_grace_seconds: 0.2,
+        devin_base_url: None,
+    });
+    secondary_contending.mark_bound(8757);
+    secondary_contending.shutdown();
+
+    let check_store = lf_agents::store::AgentSessionStore::new(agents_dir2);
+    let session = check_store.require("aaaaaaaa1111").unwrap();
+    assert_eq!(
+        session.state, "running",
+        "failed/contending secondary server must not interrupt live server sessions"
+    );
+    primary.shutdown();
+}
+
+#[test]
+fn raw_status_is_redacted_in_events_and_sessions_json() {
+    let secret = "apk_devin_super_secret_token_9876";
+    let (base_url, _cap, server_handle) = start_stub_server(
+        vec![
+            StubRoute {
+                method: "POST".into(),
+                path: "/v1/sessions".into(),
+                replies: VecDeque::from(vec![(
+                    200,
+                    json!({"session_id": "dev-redact", "url": "https://app.devin.ai/s/1"})
+                        .to_string(),
+                    vec![],
+                )]),
+            },
+            StubRoute {
+                method: "GET".into(),
+                path: "/v1/sessions/dev-redact".into(),
+                replies: VecDeque::from(vec![(
+                    200,
+                    json!({
+                        "status_enum": format!("unknown_{secret}"),
+                        "messages": []
+                    })
+                    .to_string(),
+                    vec![],
+                )]),
+            },
+            StubRoute {
+                method: "POST".into(),
+                path: "/http-runs".into(),
+                replies: VecDeque::from(vec![(200, json!({"id": "hr1"}).to_string(), vec![])]),
+            },
+            StubRoute {
+                method: "GET".into(),
+                path: "/http-runs/hr1".into(),
+                replies: VecDeque::from(vec![(
+                    200,
+                    json!({"status": format!("wait_{secret}")}).to_string(),
+                    vec![],
+                )]),
+            },
+        ],
+        5,
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = Arc::new(MemorySecretStore::new());
+    secrets.set_secret("agent_devin_api_key", secret).unwrap();
+    let mut cfg = Config::defaults_for(false);
+    cfg.set_field("agents_enabled", json!(true));
+    cfg.set_field("agent_sandbox", json!(false));
+
+    let service = AgentsService::new(AgentsServiceConfig {
+        agents_dir: dir.path().join("agents"),
+        hot_phrases_path: dir.path().join("hot_phrases.json"),
+        dictionary_path: None,
+        config_reader: Arc::new(move || Ok(cfg.clone())),
+        secrets,
+        server_port: Arc::new(AtomicU16::new(8756)),
+        supervise: false,
+        inline_start: true,
+        recover: true,
+        lazy_init: false,
+        require_bound: false,
+        mock_poll_seconds: 0.01,
+        kill_grace_seconds: 0.2,
+        devin_base_url: Some(base_url.clone()),
+    });
+
+    // 1. Devin unknown raw_status -> sessions.json (via sink.note)
+    let (_s_devin, _) = service
+        .manager()
+        .launch(&json!({"prompt": "check raw_status note redaction", "provider": "devin"}))
+        .unwrap();
+    service.manager().poll_all_now();
+
+    let sessions_raw =
+        std::fs::read_to_string(dir.path().join("agents").join("sessions.json")).unwrap();
+    assert!(
+        !sessions_raw.contains(secret),
+        "raw_status in sessions.json must be redacted: {sessions_raw}"
+    );
+    assert!(
+        sessions_raw.contains("[redacted:agent_devin_api_key]"),
+        "expected redaction marker in sessions.json: {sessions_raw}"
+    );
+
+    // 2. HTTP mapped raw_status -> events/<id>.jsonl (via sink.state)
+    let mapped_key = format!("wait_{secret}");
+    service
+        .manager()
+        .profiles
+        .mutate(|list| {
+            list.push(
+                json!({
+                    "id": "cccccccc",
+                    "label": "RawStatus",
+                    "base_url": base_url,
+                    "enabled": true,
+                    "headers": {},
+                    "start": {"method": "POST", "path": "/http-runs", "body": {"prompt": "{prompt}"}, "id_path": "id"},
+                    "status": {
+                        "method": "GET",
+                        "path": "/http-runs/{external_id}",
+                        "state_path": "status",
+                        "state_map": { mapped_key: "waiting_input" },
+                        "poll_seconds": 2
+                    }
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            );
+            Ok::<(), lf_agents::models::AgentError>(())
+        })
+        .unwrap();
+    let (s_http, _) = service
+        .manager()
+        .launch(&json!({"prompt": "check raw_status event redaction", "provider": "http", "profile": "cccccccc"}))
+        .unwrap();
+    service.manager().poll_all_now();
+
+    let events_raw = std::fs::read_to_string(
+        dir.path()
+            .join("agents")
+            .join("events")
+            .join(format!("{}.jsonl", s_http.id)),
+    )
+    .unwrap();
+    assert!(
+        !events_raw.contains(secret),
+        "raw_status in events/<id>.jsonl must be redacted: {events_raw}"
+    );
+    assert!(
+        events_raw.contains("[redacted:agent_devin_api_key]"),
+        "expected redaction marker in events/<id>.jsonl: {events_raw}"
+    );
+    server_handle.join().unwrap();
+}
+
+#[test]
+fn persist_error_propagates_and_delete_preserves_event_log_and_unknown_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let agents_dir = dir.path().join("agents");
+    std::fs::create_dir_all(&agents_dir).unwrap();
+
+    // Seed sessions.json with unknown top-level and per-session keys.
+    let seeded = json!({
+        "version": 1,
+        "revision": 3,
+        "future_top_key": {"keep": true},
+        "sessions": [{
+            "id": "abcdef123456",
+            "provider": "mock",
+            "state": "completed",
+            "title": "preserve me",
+            "prompt": "hello",
+            "root_id": "abcdef123456",
+            "future_session_key": "must_survive"
+        }]
+    });
+    std::fs::write(
+        agents_dir.join("sessions.json"),
+        serde_json::to_string_pretty(&seeded).unwrap(),
+    )
+    .unwrap();
+    std::fs::create_dir_all(agents_dir.join("events")).unwrap();
+    let event_file = agents_dir.join("events").join("abcdef123456.jsonl");
+    std::fs::write(
+        &event_file,
+        "{\"seq\":1,\"ts\":\"2026-01-01T00:00:00Z\",\"type\":\"state\",\"stream\":\"system\",\"text\":\"\",\"state\":\"completed\",\"data\":{}}\n",
+    )
+    .unwrap();
+
+    let store = lf_agents::store::AgentSessionStore::new(agents_dir.clone());
+    store
+        .update(
+            "abcdef123456",
+            lf_agents::store::SessionPatch {
+                result_text: Some("updated".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    let saved: Value =
+        serde_json::from_str(&std::fs::read_to_string(agents_dir.join("sessions.json")).unwrap())
+            .unwrap();
+    assert_eq!(saved["future_top_key"], json!({"keep": true}));
+    assert_eq!(saved["sessions"][0]["future_session_key"], "must_survive");
+
+    // Force persist failure on delete by replacing sessions.json with a directory.
+    std::fs::remove_file(agents_dir.join("sessions.json")).unwrap();
+    std::fs::create_dir(agents_dir.join("sessions.json")).unwrap();
+
+    let err = store.delete("abcdef123456", true);
+    assert!(err.is_err(), "persist_locked I/O error must propagate");
+    assert!(
+        event_file.exists(),
+        "event log must NOT be unlinked when sessions.json persistence fails"
+    );
+    assert!(
+        store.get("abcdef123456").is_some(),
+        "in-memory session must be rolled back when delete persistence fails"
+    );
+}
+
+#[test]
+fn devin_percent_encodes_external_id_and_evicts_finished_state() {
+    let (base_url, captured, server_handle) = start_stub_server(
+        vec![
+            StubRoute {
+                method: "POST".into(),
+                path: "/v1/sessions".into(),
+                replies: VecDeque::from(vec![(
+                    200,
+                    json!({"session_id": "dev/1?x=2#frag", "url": "https://app.devin.ai/s/1"})
+                        .to_string(),
+                    vec![],
+                )]),
+            },
+            StubRoute {
+                method: "GET".into(),
+                path: "/v1/sessions/dev%2F1%3Fx%3D2%23frag".into(),
+                replies: VecDeque::from(vec![(
+                    200,
+                    json!({
+                        "status_enum": "finished",
+                        "messages": [{"type": "devin_message", "message": "encoded ok"}]
+                    })
+                    .to_string(),
+                    vec![],
+                )]),
+            },
+        ],
+        2,
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = Arc::new(MemorySecretStore::new());
+    secrets
+        .set_secret("agent_devin_api_key", "apk_devin_encoding_test_1234")
+        .unwrap();
+    let mut cfg = Config::defaults_for(false);
+    cfg.set_field("agents_enabled", json!(true));
+    cfg.set_field("agent_sandbox", json!(false));
+
+    let service = AgentsService::new(AgentsServiceConfig {
+        agents_dir: dir.path().join("agents"),
+        hot_phrases_path: dir.path().join("hot_phrases.json"),
+        dictionary_path: None,
+        config_reader: Arc::new(move || Ok(cfg.clone())),
+        secrets,
+        server_port: Arc::new(AtomicU16::new(8756)),
+        supervise: false,
+        inline_start: true,
+        recover: true,
+        lazy_init: false,
+        require_bound: false,
+        mock_poll_seconds: 0.01,
+        kill_grace_seconds: 0.2,
+        devin_base_url: Some(base_url),
+    });
+
+    let (s, _) = service
+        .manager()
+        .launch(&json!({"prompt": "test encoding", "provider": "devin"}))
+        .unwrap();
+    service.manager().poll_all_now();
+    let done = service.manager().store.require(&s.id).unwrap();
+    assert_eq!(done.state, "completed");
+    server_handle.join().unwrap();
+    let reqs = captured.lock().unwrap();
+    assert!(
+        reqs.iter()
+            .any(|r| r.method == "GET" && r.path == "/v1/sessions/dev%2F1%3Fx%3D2%23frag"),
+        "expected percent-encoded external_id path, got: {:?}",
+        reqs.iter()
+            .map(|r| format!("{} {}", r.method, r.path))
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn hot_command_snapshot_reads_signature_and_rules_atomically() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = lf_agents::store::HotCommandStore::new(dir.path().join("hot_commands.json"));
+    let (sig0, rules0) = store.load_with_signature();
+    assert!(sig0.is_none());
+    assert!(rules0.is_empty());
+
+    store
+        .mutate(|list| {
+            list.push(
+                json!({
+                    "id": "r1",
+                    "trigger": "ask claude",
+                    "provider": "claude",
+                    "enabled": true
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            );
+            Ok::<(), lf_agents::models::AgentError>(())
+        })
+        .unwrap();
+    let (sig1, rules1) = store.load_with_signature();
+    assert!(sig1.is_some());
+    assert_eq!(rules1.len(), 1);
+    assert_eq!(rules1[0]["trigger"], "ask claude");
+
+    store
+        .mutate(|list| {
+            list[0].insert("trigger".into(), json!("ask devin now"));
+            Ok::<(), lf_agents::models::AgentError>(())
+        })
+        .unwrap();
+    let (sig2, rules2) = store.load_with_signature();
+    assert!(sig2.is_some());
+    assert_eq!(rules2[0]["trigger"], "ask devin now");
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_large_prompt_no_deadlock_and_inherited_stderr_grandchild_does_not_hang() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+
+    // Fake claude script that:
+    // 1. Spawns a background grandchild inheriting stderr (`sleep 5 >/dev/null &`) and exits,
+    // 2. Writes an immediate stdout line before reading all ~80 KiB from stdin (would deadlock
+    //    if parent wrote stdin synchronously before draining stdout).
+    let script = dir.path().join("fake-claude-large.sh");
+    std::fs::write(
+        &script,
+        r#"#!/bin/sh
+(sleep 5 >/dev/null) &
+echo '{"type":"system","session_id":"large-sid-1"}'
+BYTES=$(wc -c | tr -d ' ')
+echo "stderr-before-exit" >&2
+printf '{"type":"result","session_id":"large-sid-1","result":"read %s bytes","is_error":false}\n' "$BYTES"
+exit 0
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut cfg = Config::defaults_for(false);
+    cfg.set_field("agents_enabled", json!(true));
+    cfg.set_field("agent_sandbox", json!(false));
+    cfg.set_field("agent_claude_bin", json!(script.to_string_lossy()));
+    cfg.set_field("agent_claude_stream", json!(true));
+    cfg.set_field("agent_repos", json!([format!("proj={}", repo.display())]));
+
+    let secrets = Arc::new(MemorySecretStore::new());
+    let service = make_service(dir.path(), cfg, secrets, None);
+
+    // 20,000 4-byte UTF-8 chars (80,000 bytes, exceeds 64 KiB OS pipe buffer!).
+    let large_prompt = "😀".repeat(20_000);
+    assert_eq!(large_prompt.chars().count(), 20_000);
+    assert!(large_prompt.len() > 65_536);
+
+    let t0 = Instant::now();
+    let (s, _) = service
+        .manager()
+        .launch(&json!({
+            "prompt": large_prompt,
+            "provider": "claude",
+            "repo": "proj"
+        }))
+        .unwrap();
+    let done = wait_terminal(&service, &s.id);
+    assert_eq!(done.state, "completed");
+    assert_eq!(
+        done.result_text,
+        format!("read {} bytes", large_prompt.len())
+    );
+    assert!(
+        t0.elapsed() < Duration::from_secs(3),
+        "inherited stderr grandchild blocked completion for {:?}",
+        t0.elapsed()
+    );
     service.shutdown();
 }

@@ -486,6 +486,8 @@ pub struct AgentSession {
     pub cancel_requested: bool,
     #[serde(default)]
     pub internal: Map<String, Value>,
+    #[serde(flatten, default)]
+    pub extra: Map<String, Value>,
 }
 
 fn default_queued() -> String {
@@ -705,7 +707,8 @@ impl LaunchRequest {
         })
     }
 
-    /// Canonical SHA-256 digest of all request fields except `id`.
+    /// Canonical SHA-256 digest of all request fields except `id`, matching
+    /// Python `json.dumps(request.digest_fields(), sort_keys=True, ensure_ascii=False)`.
     pub fn digest(&self) -> String {
         fn canonicalize(v: &Value) -> Value {
             match v {
@@ -726,56 +729,26 @@ impl LaunchRequest {
         for (k, v) in &self.options {
             opts.insert(k.clone(), canonicalize(v));
         }
-        let mut fields: BTreeMap<&str, Value> = BTreeMap::new();
-        fields.insert("cwd", Value::String(self.cwd.clone()));
-        fields.insert("options", Value::Object(opts));
-        fields.insert("origin", Value::String(self.origin.clone()));
-        fields.insert("profile", Value::String(self.profile.clone()));
-        fields.insert("prompt", Value::String(self.prompt.clone()));
-        fields.insert("provider", Value::String(self.provider.clone()));
-        fields.insert("repo", Value::String(self.repo.clone()));
-        fields.insert("resume_of", Value::String(self.resume_of.clone()));
-        fields.insert("rule_id", Value::String(self.rule_id.clone()));
+        // `serde_json` enables `preserve_order`, so inserting keys in sorted
+        // order produces the exact key order of Python `sort_keys=True`.
+        let mut fields = Map::new();
+        fields.insert("cwd".into(), Value::String(self.cwd.clone()));
+        fields.insert("options".into(), Value::Object(opts));
+        fields.insert("origin".into(), Value::String(self.origin.clone()));
+        fields.insert("profile".into(), Value::String(self.profile.clone()));
+        fields.insert("prompt".into(), Value::String(self.prompt.clone()));
+        fields.insert("provider".into(), Value::String(self.provider.clone()));
+        fields.insert("repo".into(), Value::String(self.repo.clone()));
+        fields.insert("resume_of".into(), Value::String(self.resume_of.clone()));
+        fields.insert("rule_id".into(), Value::String(self.rule_id.clone()));
         fields.insert(
-            "timeout_seconds",
+            "timeout_seconds".into(),
             self.timeout_seconds.map(Value::from).unwrap_or(Value::Null),
         );
-        fields.insert("title", Value::String(self.title.clone()));
-        let serialized = serde_json::to_string(&fields).unwrap_or_default();
+        fields.insert("title".into(), Value::String(self.title.clone()));
+        let serialized =
+            lf_core::symbols::pycompat::json_dumps(&Value::Object(fields), None, false);
         let hash = Sha256::digest(serialized.as_bytes());
         hash.iter().map(|b| format!("{b:02x}")).collect()
     }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct HotCommandRule {
-    pub id: String,
-    pub trigger: String,
-    pub provider: String,
-    #[serde(default)]
-    pub profile: String,
-    #[serde(default)]
-    pub repo: String,
-    #[serde(default = "default_prompt_template")]
-    pub prompt_template: String,
-    #[serde(default = "default_min_prompt_words")]
-    pub min_prompt_words: i64,
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-    #[serde(default)]
-    pub created_at: String,
-    #[serde(default)]
-    pub updated_at: String,
-}
-
-fn default_prompt_template() -> String {
-    "{prompt}".to_string()
-}
-
-fn default_min_prompt_words() -> i64 {
-    3
-}
-
-fn default_true() -> bool {
-    true
 }

@@ -6,7 +6,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{mpsc, Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use lf_core::config::Config;
@@ -28,6 +28,7 @@ const PERMISSION_MODES: &[&str] = &["default", "acceptEdits", "plan"];
 const VERSION_TIMEOUT_SECONDS: u64 = 10;
 const MAX_STDOUT_LINES: usize = 4000;
 const MAX_STDERR_LINES: usize = 200;
+const POST_EXIT_DRAIN_TIMEOUT: Duration = Duration::from_millis(200);
 
 pub fn build_argv(config: &Config, resume_id: &str, model_override: &str) -> Vec<String> {
     let wrapper = config.field_str("agent_claude_wrapper").unwrap_or("none");
@@ -346,6 +347,12 @@ impl AgentProvider for ClaudeProvider {
                 });
             }
         }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            use windows_sys::Win32::System::Threading::CREATE_NEW_PROCESS_GROUP;
+            cmd.creation_flags(CREATE_NEW_PROCESS_GROUP);
+        }
 
         let child = cmd.spawn().map_err(|err| {
             ProviderError::new(
@@ -391,12 +398,21 @@ impl AgentProvider for ClaudeProvider {
         let Some((pid, exited, stopped)) = entry else {
             return;
         };
+        stopped.store(true, Ordering::Release);
         if exited.load(Ordering::Acquire) {
+            // On Unix, surviving descendants in the child's process group may
+            // still be running even after the leader has exited.
+            #[cfg(unix)]
+            signal_group(pid, true);
             return;
         }
-        stopped.store(true, Ordering::Release);
         signal_group(pid, false);
-        let grace = Duration::from_secs_f64(self.ctx.kill_grace_seconds.max(0.05));
+        let grace_secs = if self.ctx.kill_grace_seconds.is_finite() {
+            self.ctx.kill_grace_seconds.clamp(0.05, 60.0)
+        } else {
+            5.0
+        };
+        let grace = Duration::from_secs_f64(grace_secs);
         let sid = session.id.clone();
         let _ = std::thread::Builder::new()
             .name(format!("lf-agents-kill-{sid}"))
@@ -404,10 +420,15 @@ impl AgentProvider for ClaudeProvider {
                 let deadline = Instant::now() + grace;
                 while Instant::now() < deadline {
                     if exited.load(Ordering::Acquire) {
+                        #[cfg(unix)]
+                        signal_group(pid, true);
                         return;
                     }
                     std::thread::sleep(Duration::from_millis(25));
                 }
+                #[cfg(unix)]
+                signal_group(pid, true);
+                #[cfg(not(unix))]
                 if !exited.load(Ordering::Acquire) {
                     signal_group(pid, true);
                 }
@@ -426,12 +447,24 @@ impl AgentProvider for ClaudeProvider {
     }
 
     fn close(&self) {
-        let pids: Vec<u32> = {
+        let entries: Vec<(u32, Arc<AtomicBool>, Arc<AtomicBool>)> = {
             let procs = self.procs.lock().unwrap_or_else(|p| p.into_inner());
-            procs.values().map(|p| p.pid).collect()
+            procs
+                .values()
+                .map(|p| (p.pid, p.exited.clone(), p.stopped.clone()))
+                .collect()
         };
-        for pid in pids {
-            signal_group(pid, true);
+        for (pid, exited, stopped) in entries {
+            stopped.store(true, Ordering::Release);
+            #[cfg(unix)]
+            {
+                let _ = exited;
+                signal_group(pid, true);
+            }
+            #[cfg(not(unix))]
+            if !exited.load(Ordering::Acquire) {
+                signal_group(pid, true);
+            }
         }
     }
 }
@@ -441,9 +474,9 @@ fn read_claude_process(
     session_id: String,
     prompt: String,
     mut child: Child,
-    pid: u32,
+    #[cfg_attr(not(unix), allow(unused_variables))] pid: u32,
     exited: Arc<AtomicBool>,
-    stopped: Arc<AtomicBool>,
+    #[cfg_attr(not(unix), allow(unused_variables))] stopped: Arc<AtomicBool>,
     procs: Arc<Mutex<HashMap<String, RunningProc>>>,
     sink: Arc<dyn EventSink>,
     streaming: bool,
@@ -451,9 +484,10 @@ fn read_claude_process(
     let stderr_lines = Arc::new(Mutex::new(VecDeque::<String>::with_capacity(
         MAX_STDERR_LINES,
     )));
-    let err_handle = child.stderr.take().map(|stderr| {
+    let err_done = child.stderr.take().and_then(|stderr| {
         let stderr_lines = stderr_lines.clone();
         let err_sink = sink.clone();
+        let (tx, rx) = mpsc::sync_channel::<()>(1);
         std::thread::Builder::new()
             .name(format!("lf-agents-claude-err-{session_id}"))
             .spawn(move || {
@@ -475,15 +509,28 @@ fn read_claude_process(
                     }
                     line.clear();
                 }
+                let _ = tx.send(());
             })
             .ok()
+            .map(|_| rx)
     });
 
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(prompt.as_bytes());
-        let _ = stdin.flush();
-        drop(stdin);
-    }
+    // Write prompt bytes on a dedicated thread while draining stdout/stderr
+    // concurrently so large prompts (up to 20k chars / ~80 KiB) cannot deadlock
+    // on full OS pipe buffers.
+    let stdin_done = child.stdin.take().and_then(|mut stdin| {
+        let (tx, rx) = mpsc::sync_channel::<()>(1);
+        std::thread::Builder::new()
+            .name(format!("lf-agents-claude-in-{session_id}"))
+            .spawn(move || {
+                let _ = stdin.write_all(prompt.as_bytes());
+                let _ = stdin.flush();
+                drop(stdin);
+                let _ = tx.send(());
+            })
+            .ok()
+            .map(|_| rx)
+    });
 
     let mut lines: VecDeque<String> = VecDeque::with_capacity(MAX_STDOUT_LINES.min(256));
     if let Some(stdout) = child.stdout.take() {
@@ -506,19 +553,23 @@ fn read_claude_process(
 
     let returncode = child.wait().ok().and_then(|s| s.code()).unwrap_or(-1);
     exited.store(true, Ordering::Release);
-    if let Some(Some(handle)) = err_handle {
-        let _ = handle.join();
+    #[cfg(unix)]
+    if stopped.load(Ordering::Acquire) {
+        signal_group(pid, true);
+    }
+    // Bounded drain: if a detached grandchild inherited stderr or stdin, never
+    // block session completion indefinitely after the main process has exited.
+    if let Some(rx) = err_done {
+        let _ = rx.recv_timeout(POST_EXIT_DRAIN_TIMEOUT);
+    }
+    if let Some(rx) = stdin_done {
+        let _ = rx.recv_timeout(POST_EXIT_DRAIN_TIMEOUT);
     }
     {
         let mut map = procs.lock().unwrap_or_else(|p| p.into_inner());
         map.remove(&session_id);
     }
-    if stopped.load(Ordering::Acquire) {
-        #[cfg(unix)]
-        {
-            signal_group(pid, true);
-        }
-    }
+    drop(child);
     let stderr = {
         let buf = stderr_lines.lock().unwrap_or_else(|p| p.into_inner());
         buf.iter().cloned().collect::<String>()
@@ -651,7 +702,34 @@ fn signal_group(pid: u32, kill: bool) {
             let _ = unsafe { libc::kill(pgid, sig) };
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Console::{GenerateConsoleCtrlEvent, CTRL_BREAK_EVENT};
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, TerminateProcess, PROCESS_TERMINATE,
+        };
+        if !kill {
+            // Best-effort graceful Ctrl-Break to the child's process group
+            // (matching Python `proc.send_signal(signal.CTRL_BREAK_EVENT)`).
+            // SAFETY: pid belongs to a child spawned with CREATE_NEW_PROCESS_GROUP.
+            let ok = unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid) };
+            if ok != 0 {
+                return;
+            }
+        }
+        // SAFETY: Opening and terminating a child process we spawned; `child`
+        // remains owned by `read_claude_process` until after removal from
+        // `procs`, preventing PID reuse while termination runs.
+        let handle = unsafe { OpenProcess(PROCESS_TERMINATE, 0, pid) };
+        if !handle.is_null() {
+            unsafe {
+                let _ = TerminateProcess(handle, 1);
+                let _ = CloseHandle(handle);
+            }
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = (pid, kill);
     }

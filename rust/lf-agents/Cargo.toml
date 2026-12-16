@@ -29,6 +29,9 @@ url = "2"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Threading"] }
+
 [dev-dependencies]
 lf-providers = { path = "../lf-providers" }
 tempfile.workspace = true
