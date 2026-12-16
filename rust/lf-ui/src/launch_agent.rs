@@ -46,15 +46,13 @@ pub fn disable_autostart_args(helper: &Path) -> Vec<OsString> {
     vec![helper.into(), "disable-autostart".into()]
 }
 
-/// The executable names of the native app bundle: the legacy AppKit Hub
-/// (`lf-hub`) and the GPUI app (`lf-desktop`).
-pub const NATIVE_EXECUTABLES: [&str; 2] = ["lf-hub", "lf-desktop"];
+/// The executable name of the native macOS app bundle (`lf-desktop`).
+pub const NATIVE_EXECUTABLES: [&str; 1] = ["lf-desktop"];
 
 /// The login-agent helper of the native bundle `exe` runs from, if any:
-/// `<App>.app/Contents/MacOS/<exe>` with `Contents/Info.plist`. For `lf-hub`
-/// that layout is enough (the installer always bundles the helper). For
-/// `lf-desktop` the helper file must exist too: only the default macOS app
-/// ships it, so a `LocalFlow Preview.app` or a `cargo run` build never
+/// `<App>.app/Contents/MacOS/lf-desktop` with `Contents/Info.plist` and
+/// `Contents/Resources/macos_launchagent.sh`. Only the default macOS app ships
+/// the helper, so a `LocalFlow Preview.app` or a `cargo run` build never
 /// manages the login agent.
 pub fn bundled_helper(exe: &Path) -> Option<PathBuf> {
     let name = exe.file_name()?;
@@ -71,7 +69,7 @@ pub fn bundled_helper(exe: &Path) -> Option<PathBuf> {
         return None;
     }
     let helper = contents.join("Resources/macos_launchagent.sh");
-    if name == "lf-desktop" && !helper.is_file() {
+    if !helper.is_file() {
         return None;
     }
     Some(helper)
@@ -345,7 +343,7 @@ mod tests {
     #[test]
     fn helper_arguments_keep_the_running_app_alive() {
         let helper = Path::new("/A.app/Contents/Resources/macos_launchagent.sh");
-        let exe = Path::new("/A.app/Contents/MacOS/lf-hub");
+        let exe = Path::new("/A.app/Contents/MacOS/lf-desktop");
         assert_eq!(
             install_rust_args(helper, exe, 4242),
             vec![
@@ -359,23 +357,6 @@ mod tests {
             disable_autostart_args(helper),
             vec![OsString::from(helper), "disable-autostart".into()]
         );
-    }
-
-    #[test]
-    fn only_native_bundle_layout_selects_the_bundled_helper() {
-        let root = tempfile::tempdir().unwrap();
-        let contents = root.path().join("Application & Test.app/Contents");
-        std::fs::create_dir_all(contents.join("MacOS")).unwrap();
-        let exe = contents.join("MacOS/lf-hub");
-        assert_eq!(bundled_helper(&exe), None);
-        std::fs::write(contents.join("Info.plist"), "plist").unwrap();
-        assert_eq!(
-            bundled_helper(&exe),
-            Some(contents.join("Resources/macos_launchagent.sh"))
-        );
-        assert_eq!(bundled_helper(&contents.join("MacOS/localflow")), None);
-        assert_eq!(bundled_helper(&root.path().join("release/lf-hub")), None);
-        assert_eq!(bundled_helper(Path::new("lf-hub")), None);
     }
 
     #[test]
@@ -397,7 +378,6 @@ mod tests {
         std::fs::remove_file(&helper).unwrap();
         std::fs::create_dir(&helper).unwrap();
         assert_eq!(bundled_helper(&exe), None);
-        // The rest of the layout rules are the same as for `lf-hub`.
         assert_eq!(bundled_helper(&contents.join("MacOS/localflow")), None);
         assert_eq!(
             bundled_helper(&root.path().join("release/lf-desktop")),

@@ -55,18 +55,7 @@ Running `--rollback` again swaps back; it works offline. A LocalFlow Preview
 app installed earlier (`~/Applications/LocalFlow Preview.app`) is moved into the
 same backup folder, since LocalFlow.app replaces it.
 
-The GPUI app has no screen-reader support yet. For VoiceOver, or on macOS older
-than 13, install the previous AppKit app (`lf-hub`), built on your Mac:
-
-```sh
-LOCALFLOW_UI=legacy bash install.sh
-```
-
-That build needs Apple's Command Line Tools (accept the installation dialog if
-prompted), installs Rust automatically, and installs missing CMake with
-Homebrew; without Homebrew, install CMake first (https://cmake.org/download/).
-
-Linux and Windows continue to use Python. To choose the Python app on macOS:
+Linux and Windows continue to use Python. To choose the Python app on macOS (for example on macOS older than 13):
 
 ```sh
 LOCALFLOW_RUNTIME=python bash install.sh
@@ -157,9 +146,9 @@ On macOS a checkout (or a `LOCALFLOW_REF` install) never downloads the
 release's app: it builds LocalFlow.app from that source, which needs full Xcode
 (the GPUI app compiles Metal shaders; the Command Line Tools alone are not
 enough), Rust and CMake. Without them the installer stops and names the
-alternatives: `LOCALFLOW_UI=legacy`, or `LOCALFLOW_APP_ARCHIVE=/absolute/path/LocalFlow-<ver>-macos-<arch>.tar.gz`
-with its `.sha256` file beside it, which installs an app archive you built
-(checked against that file, not against a release).
+alternatives: `LOCALFLOW_APP_ARCHIVE=/absolute/path/LocalFlow-<ver>-macos-<arch>.tar.gz`
+with its `.sha256` file beside it (which installs an app archive you built,
+checked against that file rather than a release), or `LOCALFLOW_RUNTIME=python`.
 
 On Linux, and on macOS with `LOCALFLOW_RUNTIME=python`, the installer creates
 a Python environment and installs LocalFlow. On macOS, Homebrew, git and a supported Python are optional

@@ -6,7 +6,7 @@
 #   LF_DESKTOP_RELEASE=1 scripts/run_gpui.sh # optimised build
 #
 # All arguments are passed to lf-desktop (see `--help`). This does not change
-# how LocalFlow is installed or which app `lf hub` / `lf-hub` open.
+# how LocalFlow is installed or which app `lf hub` opens.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

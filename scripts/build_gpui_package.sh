@@ -17,11 +17,9 @@
 # On macOS this builds the main app install.sh installs into
 # ~/Applications/LocalFlow.app: identity com.cortexrnd.localflow.app,
 # LocalFlowRuntime=rust and the login-agent helper in Resources, so the app
-# owns dictation and start at login. It never installs anything itself and
-# does not touch scripts/build_rust_app.sh (the legacy AppKit lf-hub, built by
-# LOCALFLOW_UI=legacy). The Linux and Windows packages remain previews with
-# their own identity. On Windows it runs under Git Bash (MSYS2) with the MSVC
-# toolchain.
+# owns dictation and start at login. It never installs anything itself.
+# The Linux and Windows packages remain previews with their own identity.
+# On Windows it runs under Git Bash (MSYS2) with the MSVC toolchain.
 set -euo pipefail
 
 APP_ID="com.cortexrnd.localflow.app"
@@ -206,17 +204,17 @@ build_macos() {
     mkdir -p "$macos" "$frameworks" "$resources"
     cp "$release/lf-desktop" "$macos/lf-desktop"
     cp "$ROOT/packaging/macos/LocalFlow.icns" "$resources/LocalFlow.icns"
-    # The login-agent helper, byte-identical to the checkout's script (as
-    # scripts/build_rust_app.sh bundles it): lf-desktop uses it to manage start
-    # at login, and its presence is what makes the app own dictation.
+    # The login-agent helper, byte-identical to the checkout's script:
+    # lf-desktop uses it to manage start at login, and its presence is what
+    # makes the app own dictation.
     cp "$ROOT/scripts/macos_launchagent.sh" "$resources/macos_launchagent.sh"
     chmod 755 "$resources/macos_launchagent.sh"
     chmod +x "$macos/lf-desktop"
     for lib in "$release"/*.dylib; do cp -L "$lib" "$frameworks/"; done
     [[ -f "$frameworks/libsherpa-onnx-c-api.dylib" && -f "$frameworks/libonnxruntime.dylib" ]] || { echo "Sherpa/ORT dylibs are missing." >&2; exit 1; }
 
-    # Same relocation as scripts/build_rust_app.sh: remove build-machine search
-    # paths; every non-system dependency must be bundled.
+    # Remove build-machine search paths; every non-system dependency must be
+    # bundled.
     for image in "$macos/lf-desktop" "$frameworks"/*.dylib; do
         load_commands="$(otool -l "$image")"
         while IFS= read -r rpath; do

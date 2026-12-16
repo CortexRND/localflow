@@ -2655,9 +2655,9 @@ pub(crate) fn pick_font(cx: &App) -> SharedString {
     ".SystemUIFont".into()
 }
 
-/// How [`run`] ended, for the process exit status. Launchers (`lf --gpui`,
-/// `lf-hub` on Linux) read exit 0 as "a window is up or the request was
-/// handed to the open one", so a window that never opened must not be 0.
+/// How [`run`] ended, for the process exit status. Launchers (`lf --gpui`)
+/// read exit 0 as "a window is up or the request was handed to the open one",
+/// so a window that never opened must not be 0.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RunStatus {
     /// The window opened (and later closed normally).

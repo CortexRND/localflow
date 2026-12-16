@@ -14,15 +14,9 @@ library needs it; record the value from the first CI build). Rust does not creat
 Python environment or download Python speech models; the app's setup wizard
 downloads the selected models. Optional Ollama installation uses Homebrew.
 
-`LOCALFLOW_UI=legacy bash install.sh` installs the previous macOS app instead:
-the AppKit `lf-hub` (the app for screen-reader users, since GPUI has no
-accessibility tree), built on the user's Mac as before. That path provisions
-stable Rust with rustup (minimal profile), waits up to 30 minutes for Apple's
-Command Line Tools dialog to finish, and installs missing CMake with Homebrew
-(without Homebrew, install CMake from https://cmake.org/download/ first).
-`LOCALFLOW_UI` accepts only `gpui` (the default) and `legacy`; any other value
-stops the installer with `Invalid LOCALFLOW_UI: <v> (expected gpui or legacy).`
-and exit status 2 before anything is installed.
+The legacy AppKit app (`lf-hub` / `LOCALFLOW_UI=legacy`) has been retired.
+`LOCALFLOW_UI` accepts only `gpui` (the default); any other value stops the
+installer with exit status 2 before anything is installed.
 
 An upgrade keeps the previous `LocalFlow.app` and its login-agent plist in
 `~/.localflow/app-backup/` (with an old `LocalFlow Preview.app`, if the
@@ -277,10 +271,6 @@ Add this too while the default macOS app changes from `lf-hub` to
 > again for Microphone, Accessibility and Input Monitoring because the app's
 > signature changed; if the hotkey or paste still doesn't work, remove the old
 > LocalFlow entry under System Settings > Privacy & Security and add it again.
-> Screen-reader users: the new app has no accessibility support yet; install
-> the previous app with `LOCALFLOW_UI=legacy bash install.sh` (it is built on
-> your Mac and needs Command Line Tools, Rust and CMake, which the installer
-> sets up).
 
 The permission re-prompt is the expected behaviour of an ad-hoc signed app
 whose signature changes; it has not been observed on a Mac with this release.

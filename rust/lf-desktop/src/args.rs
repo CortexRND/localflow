@@ -1,5 +1,5 @@
-//! Command-line arguments (mirrors `lf-hub`: unknown page falls back to Home,
-//! unknown argument exits 2).
+//! Command-line arguments (unknown page falls back to Home, unknown argument
+//! exits 2).
 
 use std::path::PathBuf;
 
@@ -75,8 +75,7 @@ and Settings manage start at login. Any other build (Linux, Windows, the
 LocalFlow Preview package, `cargo run`) runs beside the existing LocalFlow
 runtime and starts nothing on its own. `lf hub` and `lf phrases` open it once
 it is installed and LocalFlow is set up; `lf setup` opens it with `--gpui` or
-LOCALFLOW_UI=gpui, or by default with the macOS app (`--legacy` or
-LOCALFLOW_UI=legacy opens the legacy window). On Linux, `lf-hub` opens it.";
+LOCALFLOW_UI=gpui, or by default with the macOS app.";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Args {
@@ -523,10 +522,40 @@ mod tests {
 
     #[test]
     fn help_promises_the_launch_status_the_launchers_probe_for() {
-        // `lf --gpui` and Linux `lf-hub` only trust exit 0 from a build whose
-        // --help passes this probe; Scope 3 builds (no marker) are refused.
-        assert!(lf_ui::desktop_launch::help_has_interface(USAGE));
-        let scope3 = USAGE.replace(lf_ui::desktop_launch::LAUNCH_STATUS_MARKER, "EXIT STATUS:");
-        assert!(!lf_ui::desktop_launch::help_has_interface(&scope3));
+        // `lf` launchers only trust exit 0 from a build whose --help has the
+        // binary identity, `--page <PAGE>`, `--setup`, and launch-status line.
+        const LAUNCH_STATUS_MARKER: &str = "EXIT STATUS (launch-status: 1):";
+        fn help_has_interface(text: &str) -> bool {
+            let mut lines = text.lines();
+            let first = lines.next().unwrap_or("").trim_start();
+            let identity = first.starts_with("lf-desktop")
+                && first["lf-desktop".len()..]
+                    .chars()
+                    .next()
+                    .is_none_or(char::is_whitespace);
+            let mut has_page = false;
+            let mut has_setup = false;
+            let mut has_marker = false;
+            for line in lines {
+                let trimmed = line.trim();
+                if let Some(rest) = trimmed.strip_prefix("--page <PAGE>") {
+                    if rest.is_empty() || rest.starts_with(char::is_whitespace) {
+                        has_page = true;
+                    }
+                }
+                if let Some(rest) = trimmed.strip_prefix("--setup") {
+                    if rest.is_empty() || rest.starts_with(char::is_whitespace) {
+                        has_setup = true;
+                    }
+                }
+                if trimmed == LAUNCH_STATUS_MARKER {
+                    has_marker = true;
+                }
+            }
+            identity && has_page && has_setup && has_marker
+        }
+        assert!(help_has_interface(USAGE));
+        let scope3 = USAGE.replace(LAUNCH_STATUS_MARKER, "EXIT STATUS:");
+        assert!(!help_has_interface(&scope3));
     }
 }

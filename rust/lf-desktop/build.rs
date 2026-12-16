@@ -11,8 +11,7 @@
 //!   the binary carries exactly these entries.
 //! - macOS: `@loader_path` for the cargo sibling dylibs and
 //!   `@loader_path/../Frameworks` for the app bundle. The package script
-//!   replaces them with `@executable_path/../Frameworks`, as
-//!   `scripts/build_rust_app.sh` does for `lf-hub`.
+//!   replaces them with `@executable_path/../Frameworks`.
 //!
 //! The default (front-end only) build links no native speech runtime and gets
 //! no extra search path.

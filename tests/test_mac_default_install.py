@@ -405,7 +405,7 @@ def test_unsupported_architecture_fails_with_alternatives(mac):
     result = mac.run("--no-launch", FAKE_ARCH="ppc")
     assert result.returncode == 1
     assert "arm64 and x86_64 Macs only" in result.stderr
-    assert "LOCALFLOW_UI=legacy" in result.stderr and "LOCALFLOW_RUNTIME=python" in result.stderr
+    assert "LOCALFLOW_RUNTIME=python" in result.stderr
     assert mac.state() == before and not mac.leftovers()
 
 
@@ -515,35 +515,6 @@ def test_a_failed_swap_leaves_the_preview_in_place(mac):
     assert mac.state() == before and not mac.leftovers()
 
 
-def test_an_old_staged_helper_without_stop_app_uses_the_newest_one(mac):
-    # LOCALFLOW_REF=<pre-v0.2.6> with LOCALFLOW_UI=legacy builds an lf-hub
-    # bundle whose helper predates stop-app; the live app's helper stops the
-    # old app instead, and the old helper still restarts its own agent.
-    assert mac.run("--no-launch").returncode == 0
-    old_helper = mac.legacy_template / "Contents/Resources/macos_launchagent.sh"
-    old_helper.write_text(
-        '#!/bin/bash\nset -euo pipefail\ncase "${1:-}" in\n'
-        '    restart-rust) echo "old helper restart-rust $2" ;;\n'
-        '    *) echo "Usage: $0 install-rust EXE | restart-rust EXE | restore-python EXE | uninstall" >&2; exit 2 ;;\n'
-        'esac\n'
-    )
-    result = mac.run("--no-launch", LOCALFLOW_UI="legacy")
-    assert result.returncode == 0, result.stderr
-    assert mac.exe() == "lf-hub"
-    assert f"old helper restart-rust {mac.app}/Contents/MacOS/lf-hub" in result.stdout
-    assert mac.exe(mac.backup / "LocalFlow.app") == "lf-desktop"
-    assert not mac.leftovers()
-    # No helper with stop-app anywhere (a v0.2.5 lf-hub without one): the old
-    # helper's restart-rust stops the old app after the swap, as before.
-    shutil.rmtree(mac.app)
-    shutil.rmtree(mac.backup)
-    mac.seed_hub()
-    result = mac.run("--no-launch", LOCALFLOW_UI="legacy")
-    assert result.returncode == 0, result.stderr
-    assert mac.exe() == "lf-hub" and "old helper restart-rust" in result.stdout
-    assert not mac.leftovers()
-
-
 def test_a_failure_after_stopping_the_app_reloads_its_agent(mac):
     # The old app was stopped (its job booted out); the agent backup then
     # fails. Nothing changed, so the stopped app's agent is loaded again.
@@ -582,7 +553,7 @@ REJECTIONS = {
     "bundle-version": ({"info": {"CFBundleShortVersionString": "0.0.1"}}, "bundle version does not match"),
     "exe-version": ({"exe": {"version": "0.0.1"}}, "lf-desktop reports 'lf-desktop 0.0.1'"),
     "does-not-start": ({"exe": {"fail": True}}, "does not start on this Mac"),
-    "macos-too-old": ({"info": {"LSMinimumSystemVersion": "99.0"}}, "LocalFlow's default app needs macOS 99.0 or later; this Mac runs 15.1. Use LOCALFLOW_UI=legacy or LOCALFLOW_RUNTIME=python."),
+    "macos-too-old": ({"info": {"LSMinimumSystemVersion": "99.0"}}, "LocalFlow's default app needs macOS 99.0 or later; this Mac runs 15.1. Use LOCALFLOW_RUNTIME=python."),
     "no-helper": ({}, "has no executable login-agent helper"),
     "no-plist": ({}, "has no Info.plist"),
     "extra-root": ({}, "has an unexpected member: Other.app"),
@@ -881,30 +852,22 @@ def test_checkout_install_without_xcode_fails_with_guidance(mac):
     result = mac.run("--no-launch", script=ROOT / "install.sh")
     assert result.returncode == 1, result.stdout
     assert "needs full Xcode" in result.stderr
-    assert "LOCALFLOW_UI=legacy" in result.stderr and "LOCALFLOW_APP_ARCHIVE" in result.stderr
+    assert "LOCALFLOW_APP_ARCHIVE" in result.stderr and "LOCALFLOW_RUNTIME=python" in result.stderr
     assert mac.state() == before and not mac.leftovers()
     assert not mac.downloads()
 
 
-def test_legacy_ui_builds_lf_hub_and_never_downloads_the_app(mac):
-    for arch in ("arm64", "x86_64"):
-        (mac.release / _asset(arch)).unlink()
-    mac.write_sums()
-    old_agent = mac.seed_hub()
+def test_legacy_ui_is_retired_and_rejected(mac):
+    mac.seed_hub()
+    before = mac.state()
     result = mac.run("--no-launch", LOCALFLOW_UI="legacy")
-    assert result.returncode == 0, result.stderr
-    builds = [c for c in mac.calls() if c[0] == "build_rust_app.sh"]
-    # Built into a staging directory beside the app, never over the live bundle.
-    assert len(builds) == 1 and Path(builds[0][1]).parent.parent == mac.app.parent
-    assert Path(builds[0][1]).parent.name.startswith(".localflow-app-install.")
-    assert mac.exe() == "lf-hub"
-    assert mac.agent_args() == [str(mac.app / "Contents/MacOS/lf-hub")]
-    assert (mac.backup / f"{LABEL}.plist").read_bytes() == old_agent
-    assert not [c for c in mac.downloads() if "macos" in " ".join(c)]
-    assert not mac.leftovers()
+    assert result.returncode == 2
+    assert "Invalid LOCALFLOW_UI: legacy (expected gpui; the legacy AppKit app has been retired)." in result.stderr
+    assert mac.state() == before and not mac.leftovers()
+    assert not mac.downloads()
 
 
-@pytest.mark.parametrize("value", ["typo", "", "GPUI"])
+@pytest.mark.parametrize("value", ["legacy", "typo", "", "GPUI"])
 def test_ui_is_only_validated_for_the_macos_rust_runtime(value):
     # Contract C5: LOCALFLOW_UI is ignored by the Python runtime and on Linux.
     script = (ROOT / "install.sh").read_text(encoding="utf-8").split('\nPYTHON=""', 1)[0]
@@ -916,7 +879,10 @@ def test_ui_is_only_validated_for_the_macos_rust_runtime(value):
         result = subprocess.run([BASH, "-c", patched], env=env, capture_output=True, text=True, check=False)
         assert result.returncode == status, (system, runtime, result.stderr)
         if status:
-            assert f"Invalid LOCALFLOW_UI: {value} (expected gpui or legacy)." in result.stderr
+            assert (
+                f"Invalid LOCALFLOW_UI: {value} (expected gpui; the legacy AppKit app has been retired)."
+                in result.stderr
+            )
 
 
 # --- older macOS ---------------------------------------------------------------
@@ -928,29 +894,9 @@ def test_macos_below_13_is_told_before_any_download(mac, system):
     result = mac.run("--no-launch", FAKE_MACOS=system, FAKE_NO_RAW="1" if system.startswith("11") else "")
     assert result.returncode == 1
     assert (f"LocalFlow's default app needs macOS 13.0 or later; this Mac runs {system}. "
-            "Use LOCALFLOW_UI=legacy or LOCALFLOW_RUNTIME=python.") in result.stderr
+            "Use LOCALFLOW_RUNTIME=python.") in result.stderr
     assert "is not the LocalFlow app" not in result.stderr and "bundle identifier" not in result.stderr
     assert not mac.downloads() and mac.state() == before and not mac.leftovers()
-
-
-def test_macos_11_without_plutil_raw_still_reads_bundles_through_plistbuddy(mac):
-    # `plutil -extract ... raw` is macOS 12+. An lf-hub user on macOS 11 using
-    # the legacy app must not be refused as a foreign bundle.
-    old_agent = mac.seed_hub()
-    result = mac.run("--no-launch", LOCALFLOW_UI="legacy", FAKE_MACOS="11.7.10", FAKE_NO_RAW="1")
-    assert result.returncode == 0, result.stderr
-    assert "bundle identifier" not in result.stderr
-    assert mac.exe() == "lf-hub"
-    assert (mac.backup / f"{LABEL}.plist").read_bytes() == old_agent
-    # install.sh prefers the system PlistBuddy, which bypasses the fake on a real Mac.
-    if not Path("/usr/libexec/PlistBuddy").exists():
-        assert any(c[0] == "PlistBuddy" for c in mac.calls())
-    # ...and a foreign bundle is still refused on that path.
-    shutil.rmtree(mac.app)
-    _bundle(mac.app, "lf-hub", "org.example.other")
-    result = mac.run("--no-launch", LOCALFLOW_UI="legacy", FAKE_MACOS="11.7.10", FAKE_NO_RAW="1")
-    assert result.returncode == 1
-    assert "its bundle identifier is not" in result.stderr
 
 
 def test_default_install_on_a_mac_without_plutil_raw_checks_the_bundle_through_plistbuddy(mac):

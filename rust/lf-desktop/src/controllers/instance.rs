@@ -7,9 +7,8 @@
 //! tmp + rename, per-consumer claim, 20 s TTL, 4 KiB cap).
 //!
 //! Namespaces are separate on purpose:
-//! - real mode: `~/.localflow/desktop/` — never the legacy Hub's
-//!   `~/.localflow/main-app.lock` / `page-request.json`, so `lf-hub` and the
-//!   Python Hub keep their own routing until cutover;
+//! - real mode: `~/.localflow/desktop/` — separate from the legacy Hub's
+//!   `~/.localflow/main-app.lock` / `page-request.json`;
 //! - sandbox: `<sandbox dir>/desktop-instance/` — inside the sandbox, so a
 //!   sandbox can never steer the real window and two sandboxes with
 //!   different `--data-dir` are independent. `--sandbox-reset` keeps this

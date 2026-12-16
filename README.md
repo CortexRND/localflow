@@ -1,6 +1,6 @@
 # localflow
 
-Local push-to-talk dictation for macOS, with best-effort Linux and Windows support. Fully offline STT using Whisper or Parakeet, optional LLM cleanup, and phone access via Tailscale.
+Local push-to-talk dictation for macOS, with best-effort Linux and Windows support. Fully offline STT using Whisper or Parakeet and optional LLM cleanup.
 
 See the [Wispr Flow feature parity comparison](docs/wispr-parity.md) for a feature-by-feature overview.
 
@@ -14,7 +14,7 @@ An open-source WisprFlow-style dictation app:
 - **Optional cleanup** with Ollama or an OpenAI-compatible provider (fix punctuation, casing, remove filler words)
 - **Instant paste** into the frontmost app
 - **Local history and recall**: search past dictations, ask questions across them and your meetings, and let agents search them through the [MCP server](docs/recall-and-mcp.md#mcp-server-for-agents)
-- **Server mode** for phone access: record in browser over HTTPS (Tailscale), get transcript, copy to clipboard
+- **Local HTTP API**: token-authenticated REST server for transcription, meetings, recall, configuration, and agents
 
 ## Documentation
 
@@ -24,7 +24,6 @@ An open-source WisprFlow-style dictation app:
 - [Meetings, notes, speaker labels, and work prompts](docs/meetings.md)
 - [Recall and MCP server for agents](docs/recall-and-mcp.md)
 - [Configuration reference](docs/configuration.md)
-- [Phone access](docs/phone-access.md)
 - [Troubleshooting](docs/troubleshooting.md)
 - [Native GPUI migration](docs/gpui-migration.md)
 - [Granola feature parity](docs/granola-parity.md)
@@ -42,7 +41,7 @@ The DMG is unsigned and not notarized. On macOS 15 and later it may show a dialo
 xattr -d com.apple.quarantine ~/Downloads/LocalFlow-Installer.dmg
 ```
 
-Then open the DMG again and double-click **Install LocalFlow**. See the [installation guide](docs/installation.md) for rollback, runtime choices, VoiceOver/legacy installs, permissions, autostart, uninstall, and troubleshooting details.
+Then open the DMG again and double-click **Install LocalFlow**. See the [installation guide](docs/installation.md) for rollback, runtime choices, permissions, autostart, uninstall, and troubleshooting details.
 
 **Windows:** download `Install LocalFlow.cmd` from the same release (or the Actions artifact) and double-click it.
 
@@ -63,13 +62,13 @@ LocalFlow's native setup wizard checks your machine, helps select and download s
 Download the installer for the pinned release, check its SHA-256, then run it:
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/CortexRND/localflow/v0.2.7/install.sh && echo "29e4862fc9379e78bbf6c0cf2a95a4ba4edee6c459cd70f32853fae3c080e2a2  install.sh" | sh -c 'if command -v sha256sum >/dev/null 2>&1; then sha256sum -c -; else shasum -a 256 -c -; fi' && bash install.sh
+curl -fsSLO https://raw.githubusercontent.com/CortexRND/localflow/v0.2.7/install.sh && echo "03d3636b2a8bf0d69bd703c370129a5a84318ec354c05bcffd45254e3cb544d8  install.sh" | sh -c 'if command -v sha256sum >/dev/null 2>&1; then sha256sum -c -; else shasum -a 256 -c -; fi' && bash install.sh
 ```
 
 To skip the optional Ollama cleanup-model install, use the `--no-ollama` variant:
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/CortexRND/localflow/v0.2.7/install.sh && echo "29e4862fc9379e78bbf6c0cf2a95a4ba4edee6c459cd70f32853fae3c080e2a2  install.sh" | sh -c 'if command -v sha256sum >/dev/null 2>&1; then sha256sum -c -; else shasum -a 256 -c -; fi' && bash install.sh --no-ollama
+curl -fsSLO https://raw.githubusercontent.com/CortexRND/localflow/v0.2.7/install.sh && echo "03d3636b2a8bf0d69bd703c370129a5a84318ec354c05bcffd45254e3cb544d8  install.sh" | sh -c 'if command -v sha256sum >/dev/null 2>&1; then sha256sum -c -; else shasum -a 256 -c -; fi' && bash install.sh --no-ollama
 ```
 
 The installer is pinned to release `v0.2.7`. It downloads `localflow-0.2.7.tar.gz` from that release and verifies it against the release's `SHA256SUMS` before unpacking; on macOS it also verifies the native app archive before replacing the current app. See the [installation guide](docs/installation.md#macos-and-linux) for the full verification, checkout, and override behavior.
@@ -102,7 +101,7 @@ localflow
 - Text pastes into your frontmost app
 - Run from terminal; watch for model download (~1s first run) and transcription timing
 
-Continue with [models](docs/models.md), [dictation](docs/dictation.md), [meetings](docs/meetings.md), [recall and MCP](docs/recall-and-mcp.md), [configuration](docs/configuration.md), [phone access](docs/phone-access.md), and [troubleshooting](docs/troubleshooting.md).
+Continue with [models](docs/models.md), [dictation](docs/dictation.md), [meetings](docs/meetings.md), [recall and MCP](docs/recall-and-mcp.md), [configuration](docs/configuration.md), and [troubleshooting](docs/troubleshooting.md).
 
 ## Architecture
 

@@ -1,7 +1,6 @@
-//! Speaker labels of saved meetings (post-stop and Recent panels): the
-//! AppKit Hub's state machine (`lf_ui::mac::pages::meetings`) ported onto the
-//! shared `hub_model` helpers. Pure and GPUI-free; the blocking calls at the
-//! end run on the background executor.
+//! Speaker labels of saved meetings (post-stop and Recent panels), built on
+//! the shared `hub_model` helpers. Pure and GPUI-free; the blocking calls at
+//! the end run on the background executor.
 //!
 //! Ordering rules:
 //! * Recent notes are read only when their frontmatter has a `meeting_id`,
