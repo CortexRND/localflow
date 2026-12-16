@@ -645,10 +645,8 @@ def test_macos_builder_relocates_signs_and_ships_the_default_app_identity(fake, 
     assert plist["LSMinimumSystemVersion"] == "13.3", "highest minos across executable and bundled dylibs"
     assert plist["LocalFlowRuntime"] == "rust"
     assert plist["LSUIElement"] is False and plist["NSHighResolutionCapable"] is True
-    # Same usage strings as the legacy lf-hub bundle, so the prompts read the same.
-    legacy = (ROOT / "scripts/build_rust_app.sh").read_text(encoding="utf-8")
     for key in ("NSMicrophoneUsageDescription", "NSAccessibilityUsageDescription", "NSInputMonitoringUsageDescription"):
-        assert plist[key] and plist[key] in legacy, key
+        assert plist[key], key
     files = sorted(str(p.relative_to(app)) for p in app.rglob("*") if p.is_file())
     assert files == ["Contents/Frameworks/libonnxruntime.dylib", "Contents/Frameworks/libsherpa-onnx-c-api.dylib",
                      "Contents/Info.plist", "Contents/MacOS/lf-desktop", "Contents/Resources/LocalFlow.icns",
@@ -796,13 +794,10 @@ def test_macos_builder_failures_keep_the_previous_output(fake, tmp_path, fault):
     assert sorted(p.name for p in out.iterdir()) == [previous.name]
 
 
-def test_builder_ships_the_main_identity_and_leaves_the_legacy_builder_alone():
-    # The legacy lf-hub builder (LOCALFLOW_UI=legacy) is unchanged.
-    legacy = (ROOT / "scripts/build_rust_app.sh").read_text(encoding="utf-8")
-    assert "plutil -insert LocalFlowRuntime -string rust" in legacy
-    assert "com.cortexrnd.localflow.app" in legacy and "desktop-preview" not in legacy
-    assert "--bin lf-hub" in legacy
-    # The GPUI builder now produces the same identity for macOS.
+def test_builder_ships_the_main_identity_without_legacy_builder():
+    # The legacy lf-hub builder has been retired.
+    assert not (ROOT / "scripts/build_rust_app.sh").exists()
+    # The GPUI builder produces the main macOS identity.
     builder = (ROOT / "scripts/build_gpui_package.sh").read_text(encoding="utf-8")
     assert f'APP_ID="{APP_ID}"' in builder and "desktop-preview" not in builder
     assert "plutil -insert LocalFlowRuntime -string rust" in builder
@@ -1971,7 +1966,7 @@ def test_release_wiring_is_one_tag_only_job_after_every_package():
         assert step.index(check) < step.index(create), check
     installers = (ROOT / ".github/workflows/installers.yml").read_text(encoding="utf-8")
     shellcheck = next(line for line in installers.splitlines() if "run: shellcheck" in line)
-    for script in ("install.sh", "scripts/release-assets.sh", "scripts/build_rust_app.sh",
+    for script in ("install.sh", "scripts/release-assets.sh",
                    "scripts/macos_launchagent.sh", "scripts/build_gpui_package.sh",
                    "scripts/verify_gpui_package.sh", "scripts/install_gpui_preview.sh",
                    "scripts/gpui_preview_assets.sh", "scripts/mac_app_assets.sh"):

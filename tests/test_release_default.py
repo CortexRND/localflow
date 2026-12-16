@@ -434,62 +434,6 @@ def test_platform_runtime_selection(tmp_path, system, runtime, expected):
 
 
 @pytest.mark.skipif(BASH is None, reason="requires Bash")
-@pytest.mark.parametrize("clt,rust,expected", [
-    ("ready", "ready", None), ("install", "install", None),
-    ("fail", "ready", "Could not start Xcode"),
-    ("timeout", "ready", "Timed out waiting"),
-    ("ready", "download-fail", "Rust installation failed"),
-    ("ready", "install-fail", "Rust installation failed"),
-    ("ready", "missing", "Cargo is unavailable"),
-])
-def test_rust_preflight_provisions_or_reports_failure(tmp_path, clt, rust, expected):
-    tools = tmp_path / "bin"
-    tools.mkdir()
-    for name in ("sh", "mktemp", "rm", "mkdir", "chmod"):
-        (tools / name).symlink_to(shutil.which(name))
-    stubs = {
-        "uname": "echo Darwin",
-        "sleep": 'echo wait >> "$HOME/waits"',
-        "cmake": "exit 0",
-        "uv": "exit 99",
-        "xcode-select": '''if [ "$1" = --install ]; then
-echo install > "$HOME/clt-request"
-[ "$CLT" != fail ] || exit 1
-[ "$CLT" != install ] || echo ready > "$HOME/clt-ready"
-exit 0
-fi
-[ "$CLT" = ready ] || [ -f "$HOME/clt-ready" ]''',
-        "curl": '''[ "$RUST" != download-fail ] || exit 22
-while [ "$1" != -o ]; do shift; done
-printf '%s\\n' 'echo "$*" > "$HOME/rustup-args"' '[ "$RUST" != install-fail ] || exit 1' '[ "$RUST" != missing ] || exit 0' 'mkdir -p "$HOME/.cargo/bin"' 'printf "#!/bin/sh\\nexit 0\\n" > "$HOME/.cargo/bin/cargo"' 'chmod +x "$HOME/.cargo/bin/cargo"' > "$2"''',
-    }
-    if rust == "ready":
-        stubs["cargo"] = "exit 0"
-    for name, body in stubs.items():
-        path = tools / name
-        path.write_text(f"#!/bin/sh\n{body}\n")
-        path.chmod(0o755)
-    script = (ROOT / "install.sh").read_text(encoding="utf-8").split("\nSCRIPT_SOURCE=", 1)[0]
-    script = script.replace(
-        "for brew_dir in /opt/homebrew/bin /usr/local/bin; do",
-        "for brew_dir in; do",
-    )
-    # Provisioning belongs to the legacy AppKit app, built on the Mac.
-    env = {"PATH": str(tools), "HOME": str(tmp_path), "CLT": clt, "RUST": rust, "LOCALFLOW_UI": "legacy"}
-    result = subprocess.run([BASH, "-c", script], env=env, capture_output=True, text=True, check=False)
-    assert result.returncode == (1 if expected else 0), result.stderr
-    if expected:
-        assert expected in result.stderr
-    if clt == "install":
-        assert (tmp_path / "clt-request").exists()
-    if rust == "install":
-        assert (tmp_path / "rustup-args").read_text(encoding="utf-8").strip() == "-y --profile minimal --default-toolchain stable"
-        assert (tmp_path / ".cargo/bin/cargo").exists()
-    if clt == "timeout":
-        assert len((tmp_path / "waits").read_text(encoding="utf-8").splitlines()) == 180
-
-
-@pytest.mark.skipif(BASH is None, reason="requires Bash")
 @pytest.mark.parametrize("ui", [None, "gpui"])
 def test_default_macos_prefix_provisions_no_developer_tools(tmp_path, ui):
     # The default app is prebuilt and checksum-verified, so the macOS prefix of

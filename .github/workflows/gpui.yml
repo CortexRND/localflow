@@ -162,8 +162,8 @@ jobs:
 
   macos:
     # Verifies the macOS cfg paths (GPUI Metal backend, xattr shim, CGEventTap
-    # readiness hook, Metal whisper.cpp) compile. lf-hub stays the macOS app;
-    # this job does not package anything or run a runtime.
+    # readiness hook, Metal whisper.cpp) compile. This job does not package
+    # anything or run a runtime.
     runs-on: macos-latest
     timeout-minutes: 90
     steps:

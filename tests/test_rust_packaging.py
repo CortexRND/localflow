@@ -6,7 +6,6 @@ import plistlib
 import shutil
 import subprocess
 import sys
-import textwrap
 from pathlib import Path
 
 import pytest
@@ -737,64 +736,6 @@ def test_restart_reports_failure_instead_of_claiming_success(restart_mac, failur
         assert 'Rust LaunchAgent did not start a new LocalFlow process: ' + str(rust) in result.stderr
 
 
-@pytest.mark.parametrize("failure", [None, "MISSING_ORT", "BAD_DEP", "FAIL_VERIFY"])
-def test_builder_bundles_rewrites_and_verifies_before_replacing(mac, failure):
-    home, env = mac
-    app = home / "Applications/LocalFlow.app"
-    app.mkdir(parents=True)
-    sentinel = app / "previous-app"
-    sentinel.touch()
-    if failure:
-        env[failure] = "1"
-    result = subprocess.run(
-        [BASH, str(ROOT / "scripts/build_rust_app.sh"), str(app)],
-        check=False,
-        env=env,
-        text=True,
-        capture_output=True,
-    )
-    if failure:
-        assert result.returncode != 0
-        assert sentinel.exists()
-        return
-    assert result.returncode == 0, result.stderr
-    assert not sentinel.exists()
-    plist = plistlib.loads((app / "Contents/Info.plist").read_bytes())
-    assert plist["CFBundleIdentifier"] == "com.cortexrnd.localflow.app"
-    assert plist["CFBundleExecutable"] == "lf-hub"
-    assert plist["CFBundleIconFile"] == "LocalFlow.icns"
-    assert (app / "Contents/Resources/LocalFlow.icns").read_bytes() == (ROOT / "packaging/macos/LocalFlow.icns").read_bytes()
-    assert plist["LSUIElement"] is False
-    for key in (
-        "NSMicrophoneUsageDescription",
-        "NSAccessibilityUsageDescription",
-        "NSInputMonitoringUsageDescription",
-    ):
-        assert plist[key]
-    assert (app / "Contents/Frameworks/libonnxruntime.dylib").exists()
-    assert (app / "Contents/Resources/macos_launchagent.sh").exists()
-    calls = [json.loads(line) for line in Path(env["CALLS"]).read_text().splitlines()]
-    assert any(
-        call[:3]
-        == ["install_name_tool", "-add_rpath", "@executable_path/../Frameworks"]
-        for call in calls
-    )
-    assert any(
-        call[:3] == ["install_name_tool", "-delete_rpath", "/build/native libs"]
-        for call in calls
-    )
-    assert any(
-        call[:3] == ["install_name_tool", "-delete_rpath", "@loader_path"]
-        for call in calls
-    )
-    assert any(
-        call[:6] == ["codesign", "--force", "-s", "-", "--identifier", plist["CFBundleIdentifier"]]
-        and "--requirements" not in call
-        for call in calls
-    )
-    assert any(call[:2] == ["codesign", "--verify"] for call in calls)
-
-
 @pytest.mark.parametrize(
     "runtime,exe_name",
     [("rust", "lf-hub"), ("rust", "lf-desktop"), ("python", "launcher")],
@@ -857,7 +798,7 @@ def test_invalid_runtime_rejected_before_any_install(mac, value):
     assert not Path(env["CALLS"]).exists()
 
 
-@pytest.mark.parametrize("value", ["typo", "", "GPUI", "hub"])
+@pytest.mark.parametrize("value", ["legacy", "typo", "", "GPUI", "hub"])
 def test_invalid_ui_rejected_before_any_install(mac, value):
     # Contract C5: validated on Darwin with the Rust runtime, exit 2, nothing
     # installed (no tool, download or launchctl call).
@@ -867,29 +808,13 @@ def test_invalid_ui_rejected_before_any_install(mac, value):
         [BASH, str(ROOT / "install.sh")], check=False, env=env, text=True, capture_output=True
     )
     assert result.returncode == 2, result.stderr
-    assert f"Invalid LOCALFLOW_UI: {value} (expected gpui or legacy)." in result.stderr
+    assert (
+        f"Invalid LOCALFLOW_UI: {value} (expected gpui; the legacy AppKit app has been retired)."
+        in result.stderr
+    )
     calls = Path(env["CALLS"])
     assert not calls.exists() or all(
         json.loads(line)[0] == "uname" for line in calls.read_text().splitlines()
     )
     assert not (home / "Applications").exists()
     assert not (home / ".localflow").exists()
-
-
-@pytest.mark.parametrize("present", [(), ("sherpa",), ("onnx",), ("sherpa", "onnx")])
-def test_installer_cache_guard_reextracts_only_incomplete_sdk(tmp_path, present):
-    workflow = (ROOT / ".github/workflows/installers.yml").read_text(encoding="utf-8")
-    step = workflow.split("      - name: Restore complete sherpa SDK cache\n", 1)[1].split("\n      - ", 1)[0]
-    script = textwrap.dedent(step.split("        run: |\n", 1)[1])
-    cache = tmp_path / "rust/target/sherpa-onnx-prebuilt"
-    sdk = cache / "sherpa-onnx-v2.0.1-osx-arm64-shared-lib"
-    lib = sdk / "lib"
-    lib.mkdir(parents=True)
-    archive = cache / "sdk.tar.bz2"
-    archive.touch()
-    for kind, name in (("sherpa", "libsherpa-onnx-c-api.dylib"), ("onnx", "libonnxruntime.dylib")):
-        if kind in present:
-            (lib / name).touch()
-    subprocess.run([BASH, "-eu", "-c", script], cwd=tmp_path, check=True)
-    assert sdk.exists() == (len(present) == 2)
-    assert archive.exists()

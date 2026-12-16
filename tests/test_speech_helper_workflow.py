@@ -72,6 +72,7 @@ def test_native_workflow_runs_measurements_after_fixed_clip_and_uploads_evidence
     workflow = (ROOT / ".github/workflows/rust.yml").read_text()
     assert (
         workflow.index("scripts/ci_parakeet_memory.py")
+        < workflow.index("cargo build --manifest-path rust/lf-desktop/Cargo.toml --release --features runtime")
         < workflow.index("scripts/ci_speech_helper.py")
         < workflow.index("name: memory-measurements")
     )
@@ -80,53 +81,9 @@ def test_native_workflow_runs_measurements_after_fixed_clip_and_uploads_evidence
         "LF_HUB_SPEECH_PROFILE"
         in (ROOT / "rust/lf-ui/src/speech_profile.rs").read_text()
     )
-
-
-PROFILE_DRIVER_REV = "ce56b6130c4289f89a4d13dbc4aa1ddb78befc18"
-
-
-def test_memory_baseline_includes_signal_module_used_by_profile_driver():
-    workflow = (ROOT / ".github/workflows/rust.yml").read_text()
-    assert (
-        'git show "$profile_driver_rev:rust/lf-ui/src/termination.rs"'
-        ' > "$baseline/rust/lf-ui/src/termination.rs"'
-    ) in workflow
-    assert r"printf '\n#[cfg(unix)]\nmod termination;\n'" in workflow
-
-
-def test_memory_baseline_pins_whole_profile_driver_to_one_revision():
-    workflow = (ROOT / ".github/workflows/rust.yml").read_text()
-    step = workflow[
-        workflow.index("name: Same-runner baseline") : workflow.index("python3 - <<'PY'")
-    ]
-    assert f"profile_driver_rev={PROFILE_DRIVER_REV}\n" in step
-    assert "git worktree add --detach \"$baseline\" 991677fc\n" in step
-    assert (
-        'git diff 991677fc "$profile_driver_rev" --'
-        " rust/lf-ui/src/mac/app.rs rust/lf-ui/src/mac.rs"
-    ) in step
-    for module in ("mac/memory_profile.rs", "launch_agent.rs", "termination.rs"):
-        assert (
-            f'git show "$profile_driver_rev:rust/lf-ui/src/{module}"'
-            f' > "$baseline/rust/lf-ui/src/{module}"'
-        ) in step
-    # No baseline input may come from the moving working tree / HEAD.
-    assert "cp rust/lf-ui/src/" not in step
-    assert "git diff 991677fc --" not in step
-    assert step.index("profile_driver_rev=") < step.index("git diff 991677fc")
-    # The optimized build is still the current tree, unpinned.
-    assert (
-        "cargo build --manifest-path rust/Cargo.toml --release -p lf-ui"
-        " --bin lf-hub --features runtime\n"
-    ) in step
-    assert '"$PWD/artifacts/memory/after" rust/target/release/lf-hub --page Home' in step
-
-
-def test_memory_baseline_uses_separate_cargo_artifacts():
-    workflow = (ROOT / ".github/workflows/rust.yml").read_text()
-    assert 'CARGO_TARGET_DIR="$baseline/target" cargo build' in workflow
-    assert '"$baseline/target/release/lf-hub" --page Home' in workflow
-    assert '"$PWD/artifacts/memory/after" rust/target/release/lf-hub --page Home' in workflow
+    assert "lf-ui-snapshots:" not in workflow
+    assert "ci_hub_pages.sh" not in workflow
+    assert "ci_hub_rss.sh" not in workflow
 
 
 def test_windows_rust_job_cleans_whisper_cmake_cache_before_clippy():
@@ -152,7 +109,11 @@ def test_whisper_smoke_selects_auto_tiny_and_validates_a_real_helper(
 
     class Process:
         def __init__(self, command, env, **kwargs):
-            assert command[-2:] == ["--page", "Home"]
+            assert command[0].endswith("/LocalFlow.app/Contents/MacOS/lf-desktop")
+            assert command[1:] == ["--background"]
+            bundle = Path(command[0]).parents[2]
+            assert (bundle / "Contents/Info.plist").is_file()
+            assert (bundle / "Contents/Resources/macos_launchagent.sh").is_file()
             config = Path(env["LOCALFLOW_CONFIG"]).read_text()
             assert 'provider = "auto"' in config
             assert 'model = "tiny.en"' in config

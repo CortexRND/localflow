@@ -306,9 +306,6 @@ Python). macOS may ask again for Microphone, Accessibility and Input
 Monitoring for the new app. The previous app is kept in
 ~/.localflow/app-backup; to go back to it, run in Terminal:
   bash ~/.localflow/app/install.sh --rollback
-For a screen reader (VoiceOver), or on macOS older than 13, install the
-previous AppKit app instead:
-  LOCALFLOW_UI=legacy bash ~/.localflow/app/install.sh
 For local transcript cleanup the installer also installs and starts Ollama
 (with Homebrew) and downloads the small qwen2.5:1.5b cleanup model (about
 1 GB). Without Homebrew or a network connection it prints a warning and

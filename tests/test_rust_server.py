@@ -139,12 +139,18 @@ def test_public_and_auth_contract(servers):
     compare(servers, "/api/config?" + urlencode({"token": token}), auth=False, headers={"X-Localflow-Token": "wrong"})
 
 
-def test_embedded_ui_and_request_token(servers):
+def test_retired_web_ui_on_rust_and_legacy_pages_on_python(servers):
+    python, rust = servers
+    # Python still serves the legacy Web HTML UI until its retirement PR.
     for path in ["/", "/settings"]:
-        responses = compare(servers, path, auth=path != "/")
-        for _, _, headers in responses:
-            assert headers["Cache-Control"] == "no-store"
-    compare(servers, "/settings", headers={"X-Localflow-Token": "wrong"})
+        status, _, headers = python.request(path, auth=path != "/")
+        assert status == 200 and headers["Cache-Control"] == "no-store"
+    assert python.request("/settings", headers={"X-Localflow-Token": "wrong"})[0] == 401
+    # Rust retired /, /settings, and /api/launch-code: auth-gated and 404 when authenticated.
+    for method, path in [("GET", "/"), ("GET", "/settings"), ("POST", "/api/launch-code")]:
+        assert rust.request(path, method, auth=False)[0] == 401
+        assert rust.request(path, method, auth=False, headers={"Host": "remote.example"})[0] == 403
+        assert rust.request(path, method)[0] == 404
 
 
 def test_configuration_and_provider_contract(servers):
@@ -220,23 +226,22 @@ def test_secrets_reject_unknown_and_never_expose_values(servers):
         assert all(value is False for value in status.values())
 
 
-def test_launch_codes_expire_or_replay_without_exposing_token(servers):
-    token = servers[0].token_path.read_text().strip()
-    for server in servers:
-        status, issued, _ = server.request("/api/launch-code", "POST", headers={"X-Localflow-Token": token})
-        assert status == 200 and issued["expires_in"] == 60 and len(issued["code"]) == 43
-        form = urlencode({"launch": issued["code"]})
-        headers = {"Content-Type": "application/x-www-form-urlencoded"}
-        assert server.request("/api/config", "POST", form, auth=False, headers=headers)[0] == 401
-        assert server.request("/settings", "POST", {"launch": issued["code"]}, auth=False)[0] == 401
-        status, page, response_headers = server.request("/settings", "POST", form, auth=False, headers=headers)
-        assert status == 200 and token in page and response_headers["Cache-Control"] == "no-store"
-        # Explicit replay rotates; startup itself did not. Each server owns an
-        # independent in-memory token. Do not compare them after this point.
-        status, body, _ = server.request("/settings", "POST", form, auth=False, headers=headers)
-        assert (status, body) == (401, {"detail": "launch link expired or already used"})
-        assert server.token_path.read_text().strip() != token
-        assert server.request("/api/config", auth=False, headers={"X-Localflow-Token": token})[0] == 401
+def test_launch_codes_expire_or_replay_on_python_and_404_on_rust(servers):
+    python, rust = servers
+    token = python.token_path.read_text().strip()
+    assert rust.request("/api/launch-code", "POST", headers={"X-Localflow-Token": token})[0] == 404
+    status, issued, _ = python.request("/api/launch-code", "POST", headers={"X-Localflow-Token": token})
+    assert status == 200 and issued["expires_in"] == 60 and len(issued["code"]) == 43
+    form = urlencode({"launch": issued["code"]})
+    headers = {"Content-Type": "application/x-www-form-urlencoded"}
+    assert python.request("/api/config", "POST", form, auth=False, headers=headers)[0] == 401
+    assert python.request("/settings", "POST", {"launch": issued["code"]}, auth=False)[0] == 401
+    status, page, response_headers = python.request("/settings", "POST", form, auth=False, headers=headers)
+    assert status == 200 and token in page and response_headers["Cache-Control"] == "no-store"
+    status, body, _ = python.request("/settings", "POST", form, auth=False, headers=headers)
+    assert (status, body) == (401, {"detail": "launch link expired or already used"})
+    assert python.token_path.read_text().strip() != token
+    assert python.request("/api/config", auth=False, headers={"X-Localflow-Token": token})[0] == 401
 
 
 def test_upload_limit_and_error_routes(servers):

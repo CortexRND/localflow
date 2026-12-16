@@ -1,8 +1,9 @@
-"""Measure the actual AppKit Hub, runtime and same-binary speech helper."""
+"""Measure lf-desktop, its embedded runtime, and its same-binary speech helper."""
 
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -11,6 +12,20 @@ REFERENCE = (
     "Well, I don't wish to see it any more, observed Phebe, turning away her eyes. "
     "It is certainly very like the old portrait."
 )
+
+MINIMAL_INFO_PLIST = """<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key>
+    <string>com.cortexrnd.localflow.app</string>
+    <key>CFBundleExecutable</key>
+    <string>lf-desktop</string>
+    <key>LocalFlowRuntime</key>
+    <string>rust</string>
+</dict>
+</plist>
+"""
 
 
 def validate(result, mode):
@@ -48,6 +63,35 @@ def validate(result, mode):
         )
 
 
+def stage_desktop_bundle(root: Path, output: Path) -> Path:
+    """Stage a minimal LocalFlow.app so `capabilities::owns_dictation` enables autostart."""
+    bundle = output / "LocalFlow.app"
+    contents = bundle / "Contents"
+    macos = contents / "MacOS"
+    resources = contents / "Resources"
+    macos.mkdir(parents=True, exist_ok=True)
+    resources.mkdir(parents=True, exist_ok=True)
+
+    (contents / "Info.plist").write_text(MINIMAL_INFO_PLIST, encoding="utf-8")
+    helper_dst = resources / "macos_launchagent.sh"
+    helper_src = root / "scripts/macos_launchagent.sh"
+    if helper_src.is_file():
+        shutil.copy2(helper_src, helper_dst)
+    else:
+        helper_dst.write_text("#!/bin/bash\nexit 0\n", encoding="utf-8")
+        helper_dst.chmod(0o755)
+
+    release_dir = root / "rust/lf-desktop/target/release"
+    exe_src = release_dir / "lf-desktop"
+    exe_dst = macos / "lf-desktop"
+    if exe_src.is_file():
+        shutil.copy2(exe_src, exe_dst)
+        exe_dst.chmod(0o755)
+        for dylib in release_dir.glob("*.dylib"):
+            shutil.copy2(dylib, macos / dylib.name)
+    return exe_dst
+
+
 def run(root, output, mode):
     output.mkdir(parents=True, exist_ok=True)
     config = output / "config.toml"
@@ -68,9 +112,10 @@ def run(root, output, mode):
     env.pop("LOCALFLOW_SPEECH_IN_PROCESS", None)
     if mode == "inprocess":
         env["LOCALFLOW_SPEECH_IN_PROCESS"] = "1"
+    exe = stage_desktop_bundle(root, output)
     with (output / "hub.log").open("w") as log:
         process = subprocess.Popen(
-            [str(root / "rust/target/release/lf-hub"), "--page", "Home"],
+            [str(exe), "--background"],
             env=env,
             stdout=log,
             stderr=log,
@@ -81,7 +126,11 @@ def run(root, output, mode):
                 error = destination.with_suffix(".error")
                 if error.exists():
                     raise RuntimeError(error.read_text())
-                assert process.poll() is None, (mode, "Hub exited", process.returncode)
+                assert process.poll() is None, (
+                    mode,
+                    "lf-desktop exited",
+                    process.returncode,
+                )
                 assert time.monotonic() < deadline, (mode, "measurement timeout")
                 time.sleep(0.1)
             result = json.loads(destination.read_text())
@@ -136,7 +185,7 @@ def report(results):
         lines.append(f"| {mode} | {values} |")
     lines += [
         "",
-        "6c in-process int8 CPU reference (standalone benchmark, not AppKit Hub):",
+        "6c in-process int8 CPU reference (standalone benchmark, not lf-desktop):",
         "",
         "| Stage | RSS MiB | Footprint MiB |",
         "| --- | ---: | ---: |",

@@ -1,10 +1,5 @@
 # Troubleshooting
 
-## Microphone blocked on HTTP
-
-- **Symptom**: "NotAllowedError: Permission denied" in browser on phone
-- **Fix**: Use Tailscale (HTTPS required; see [Phone access setup](phone-access.md#setup)). Localhost works on desktop but not from phone.
-
 ## First run is slow
 
 - **Symptom**: 5–30s delay before recording starts

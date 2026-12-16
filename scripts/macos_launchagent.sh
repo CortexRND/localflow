@@ -16,8 +16,8 @@ program() {
     plutil -extract ProgramArguments.0 raw -o - "$1" 2>/dev/null || true
 }
 
-# Both native front ends run the Rust runtime: the GPUI app (lf-desktop, the
-# default) and the legacy AppKit Hub (lf-hub, LOCALFLOW_UI=legacy).
+# Native macOS bundles running the Rust runtime: the GPUI app (lf-desktop) and
+# pre-upgrade AppKit bundles (lf-hub, kept here so upgrades/rollbacks stop them).
 is_rust() { [[ "$1" == */Contents/MacOS/lf-hub || "$1" == */Contents/MacOS/lf-desktop ]]; }
 
 skip_launchctl_notice() {

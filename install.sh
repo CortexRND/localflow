@@ -38,14 +38,11 @@ Options:
 Environment:
   LOCALFLOW_RUNTIME       rust (macOS default), python (Linux default; macOS fallback)
   LOCALFLOW_UI             macOS with the Rust runtime only:
-                           gpui (default) downloads the prebuilt LocalFlow app
-                             for this Mac from the $LOCALFLOW_RELEASE release and
-                             verifies its SHA-256; macOS 13 or later (or the
-                             app's higher minimum), no
-                             developer tools needed
-                           legacy builds the previous AppKit app (lf-hub, with
-                             screen-reader support) on this Mac; Rust and the
-                             Xcode CLT are provisioned, CMake uses Homebrew
+                           gpui (default and only supported native UI) downloads
+                             the prebuilt LocalFlow app for this Mac from the
+                             $LOCALFLOW_RELEASE release and verifies its
+                             SHA-256; macOS 13 or later (or the app's higher
+                             minimum), no developer tools needed
   LOCALFLOW_APP_ARCHIVE    Absolute path of a LocalFlow-<ver>-macos-<arch>.tar.gz
                            app archive (with its .sha256 beside it) to install
                            instead of the release download; not release-verified
@@ -91,8 +88,7 @@ install from a git checkout or LOCALFLOW_REF never downloads the release's
 app: it builds the app from that source, which needs full Xcode. The previous
 app and login agent are kept in ~/.localflow/app-backup; macOS may ask again
 for Microphone, Accessibility and Input Monitoring because the app changed.
-LOCALFLOW_UI=legacy needs the Xcode Command Line Tools; accept the dialog when
-prompted. For the Python app, run LOCALFLOW_RUNTIME=python bash install.sh; it
+For the Python app, run LOCALFLOW_RUNTIME=python bash install.sh; it
 can provision Python using uv.
 
 By default the installer also installs and starts Ollama and pulls the
@@ -159,14 +155,13 @@ while [[ $# -gt 0 ]]; do
     shift
 done
 
-# Which native app the Rust runtime installs on macOS: the GPUI app
-# (lf-desktop, prebuilt) or the legacy AppKit app (lf-hub, built here).
+# Native macOS app installed by the Rust runtime: the GPUI app (lf-desktop).
 UI="${LOCALFLOW_UI-gpui}"
 # Not for --uninstall / --rollback, which never use it.
 if [[ "$OS" == Darwin && "$RUNTIME" == rust && "$UNINSTALL" != 1 && "$ROLLBACK" != 1 ]]; then
     case "$UI" in
-        gpui|legacy) ;;
-        *) echo "Invalid LOCALFLOW_UI: $UI (expected gpui or legacy)." >&2; exit 2 ;;
+        gpui) ;;
+        *) echo "Invalid LOCALFLOW_UI: $UI (expected gpui; the legacy AppKit app has been retired)." >&2; exit 2 ;;
     esac
 fi
 if [[ "$UNINSTALL" == 1 && "$ROLLBACK" == 1 ]]; then
@@ -184,11 +179,10 @@ GIT_REF_INSTALLED=0
 HAVE_BREW=0
 
 # --- The macOS app (~/Applications/LocalFlow.app) ------------------------------
-# One transactional routine installs either native app (the prebuilt GPUI app
-# or the legacy lf-hub built here): stage beside the destination, stop the
-# running app, swap, restart the login agent, and on any failure put the
-# previous bundle and agent back. The replaced bundle and agent are kept in
-# ~/.localflow/app-backup for --rollback.
+# One transactional routine installs the native GPUI app (lf-desktop): stage
+# beside the destination, stop the running app, swap, restart the login agent,
+# and on any failure put the previous bundle and agent back. The replaced bundle
+# and agent are kept in ~/.localflow/app-backup for --rollback.
 APP_DIR="$HOME/Applications"
 APP="$APP_DIR/LocalFlow.app"
 APP_ID=com.cortexrnd.localflow.app
@@ -225,7 +219,7 @@ require_default_app_macos() {
     local system
     system="$(sw_vers -productVersion 2>/dev/null || true)"
     if [[ "$system" =~ ^[0-9]+(\.[0-9]+)*$ ]] && version_lt "$system" "$DEFAULT_APP_MIN_MACOS"; then
-        app_die "LocalFlow's default app needs macOS $DEFAULT_APP_MIN_MACOS or later; this Mac runs $system. Use LOCALFLOW_UI=legacy or LOCALFLOW_RUNTIME=python. Nothing was changed."
+        app_die "LocalFlow's default app needs macOS $DEFAULT_APP_MIN_MACOS or later; this Mac runs $system. Use LOCALFLOW_RUNTIME=python. Nothing was changed."
     fi
 }
 
@@ -265,7 +259,7 @@ rollback_command() {
 }
 
 # Print the newest login-agent helper available: this installer's own copy,
-# then the live app's, then the backup's. Older helpers (v0.2.5 lf-hub bundles)
+# then the live app's, then the backup's. Older helpers (pre-v0.2.6 bundles)
 # lack stop-app and the lf-desktop rules, so they are skipped.
 newest_helper() {
     local dir="" candidate
@@ -292,8 +286,7 @@ refuse_foreign_app() {
     fi
 }
 
-# Start the installed app's login agent (contract C5): the one restart line
-# for lf-desktop (default) and lf-hub (LOCALFLOW_UI=legacy).
+# Start the installed app's login agent (contract C5).
 restart_app_agent() {
     local helper="$1" app_exe="$2"
     bash "$helper" restart-rust "$HOME/Applications/LocalFlow.app/Contents/MacOS/$app_exe"
@@ -395,10 +388,9 @@ swap_in_app() {
     # (A subshell, so a refusal still removes the staged app.)
     ( refuse_foreign_app ) || { rm -rf "$work"; exit 1; }
     # stop-app is new in v0.2.6: an older staged helper (LOCALFLOW_REF of an
-    # earlier release with LOCALFLOW_UI=legacy) lacks it. Then use the newest
-    # helper that has it (copied, since the live app's copy moves below); with
-    # none, the old helper's restart-rust stops the old lf-hub after the swap,
-    # as every install before v0.2.6 did.
+    # earlier release) lacks it. Then use the newest helper that has it (copied,
+    # since the live app's copy moves below); with none, the old helper's
+    # restart-rust stops the previous native app after the swap.
     if grep -q 'stop-app)' "$helper"; then
         stop_helper="$helper"
     elif stop_helper="$(newest_helper)"; then
@@ -408,9 +400,9 @@ swap_in_app() {
     else
         stop_helper=""
     fi
-    # The old app (lf-hub and its speech helper, or lf-desktop) must exit
-    # before its bundle moves. From here on, a failure before the swap
-    # reloads the stopped app's login agent.
+    # The old native app (and its speech helper) must exit before its bundle
+    # moves. From here on, a failure before the swap reloads the stopped app's
+    # login agent.
     if [[ -e "$APP" && -n "$stop_helper" ]] && ! bash "$stop_helper" stop-app "$APP"; then
         rm -rf "$work"
         reload_agent
@@ -484,7 +476,7 @@ rollback_app() {
     [[ "$OS" == Darwin ]] || app_die "--rollback currently supports macOS only."
     if [[ ! -d "$saved" || -L "$saved" ]]; then
         echo "No previous LocalFlow app to roll back to ($saved does not exist); nothing was changed." >&2
-        echo "To reinstall instead: bash install.sh (default app), LOCALFLOW_UI=legacy bash install.sh (legacy app) or LOCALFLOW_RUNTIME=python bash install.sh." >&2
+        echo "To reinstall instead: bash install.sh (default app) or LOCALFLOW_RUNTIME=python bash install.sh." >&2
         exit 1
     fi
     if [[ "$(plist_value "$saved/Contents/Info.plist" CFBundleIdentifier)" != "$APP_ID" ]]; then
@@ -596,7 +588,7 @@ fi
 if [[ "$OS" == Darwin && "$RUNTIME" == rust ]]; then
     # Refuse a foreign ~/Applications/LocalFlow.app before downloading anything.
     refuse_foreign_app
-    if [[ "$UI" == gpui ]]; then require_default_app_macos; fi
+    require_default_app_macos
 fi
 if [[ "$RUNTIME" == rust && "$OS" != Darwin ]]; then
     echo "LOCALFLOW_RUNTIME=rust currently supports macOS only." >&2
@@ -1018,7 +1010,7 @@ provision_ollama() {
     fi
 }
 
-APP_HINTS="Use LOCALFLOW_UI=legacy bash install.sh (the AppKit app, built on this Mac) or LOCALFLOW_RUNTIME=python bash install.sh."
+APP_HINTS="Use LOCALFLOW_RUNTIME=python bash install.sh."
 
 # The release's app archive architecture for this Mac. A Rosetta shell
 # (uname -m prints x86_64 on Apple silicon) still gets the arm64 app.
@@ -1047,7 +1039,7 @@ build_app_archive() {
     xcrun -sdk macosx -f metal >/dev/null 2>&1 || missing="$missing Xcode's Metal compiler (xcrun -sdk macosx -f metal)"
     if [[ -n "$missing" ]]; then
         echo "Building LocalFlow's app from the source in $REPO needs full Xcode (not only the Command Line Tools), Rust and CMake; missing:$missing." >&2
-        echo "Install Xcode and rerun, or use LOCALFLOW_UI=legacy (the AppKit app, needs only the Command Line Tools), or set LOCALFLOW_APP_ARCHIVE to an absolute LocalFlow-<ver>-macos-<arch>.tar.gz with its .sha256 beside it." >&2
+        echo "Install Xcode and rerun, or set LOCALFLOW_APP_ARCHIVE to an absolute LocalFlow-<ver>-macos-<arch>.tar.gz with its .sha256 beside it, or use LOCALFLOW_RUNTIME=python." >&2
         return 1
     fi
     echo "Building LocalFlow's app from $REPO (this takes a while)..."
@@ -1176,7 +1168,7 @@ check_app_bundle() {
         return 1
     fi
     if version_lt "$system" "$minimum"; then
-        echo "LocalFlow's default app needs macOS $minimum or later; this Mac runs $system. Use LOCALFLOW_UI=legacy or LOCALFLOW_RUNTIME=python." >&2
+        echo "LocalFlow's default app needs macOS $minimum or later; this Mac runs $system. Use LOCALFLOW_RUNTIME=python." >&2
         return 1
     fi
     codesign --verify --deep --strict "$new" || { echo "$name's code signature does not verify." >&2; return 1; }
@@ -1192,22 +1184,13 @@ check_app_bundle() {
     rm -f "$work/version.err"
 }
 
-# Install the Rust runtime's app: the prebuilt GPUI app by default, or the
-# legacy AppKit app built here (LOCALFLOW_UI=legacy). Every check runs on a
+# Install the Rust runtime's app (the prebuilt GPUI app). Every check runs on a
 # staged copy; the live app and agent change only in swap_in_app.
 install_native_app() {
     local work fetched archive name
     refuse_foreign_app
     mkdir -p "$APP_DIR"
     work="$(mktemp -d "$APP_DIR/.localflow-app-install.XXXXXX")"
-    if [[ "$UI" == legacy ]]; then
-        if ! bash scripts/build_rust_app.sh "$work/LocalFlow.app"; then
-            rm -rf "$work"
-            app_die "Could not build the legacy LocalFlow app; the existing install was left unchanged."
-        fi
-        swap_in_app "$work" lf-hub
-        return
-    fi
     if ! fetched="$(fetch_app_archive "$work")"; then
         rm -rf "$work"
         exit 1
@@ -1227,47 +1210,8 @@ if [[ "$OS" == Darwin ]]; then
         if [[ -x "$brew_dir/brew" ]]; then export PATH="$PATH:$brew_dir"; fi
     done
 fi
-if [[ "$OS" == "Darwin" && "$RUNTIME" == rust && "$UI" == gpui ]]; then
+if [[ "$OS" == "Darwin" && "$RUNTIME" == rust ]]; then
     : # The default app is prebuilt and checksum-verified: no developer tools.
-elif [[ "$OS" == "Darwin" && "$RUNTIME" == rust ]]; then
-    # LOCALFLOW_UI=legacy builds the AppKit app (lf-hub) on this Mac.
-    if ! mac_has_clt; then
-        echo "Opening Apple's Xcode Command Line Tools installer. Click Install and accept the license; waiting up to 30 minutes..."
-        if ! xcode-select --install; then
-            echo "Could not start Xcode Command Line Tools installation. Run xcode-select --install, complete installation, then rerun LocalFlow." >&2
-            exit 1
-        fi
-        for ((attempt = 0; attempt < 180; attempt++)); do
-            if mac_has_clt; then break; fi
-            sleep 10
-        done
-        mac_has_clt || { echo "Timed out waiting for Xcode Command Line Tools. Complete the Apple installer, then rerun LocalFlow." >&2; exit 1; }
-    fi
-    export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
-    if ! command -v cargo >/dev/null 2>&1 || ! cargo --version >/dev/null 2>&1; then
-        echo "Installing Rust (stable, minimal profile) for this user..."
-        rustup_installer="$(mktemp)"
-        if ! curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs -o "$rustup_installer" \
-            || ! sh "$rustup_installer" -y --profile minimal --default-toolchain stable; then
-            rm -f "$rustup_installer"
-            echo "Rust installation failed. Check your internet connection and rerun LocalFlow (https://rustup.rs)." >&2
-            exit 1
-        fi
-        rm -f "$rustup_installer"
-        if ! command -v cargo >/dev/null 2>&1 || ! cargo --version >/dev/null 2>&1; then
-            echo "Rust installation completed but Cargo is unavailable; check CARGO_HOME and rerun LocalFlow." >&2
-            exit 1
-        fi
-    fi
-    if ! command -v cmake >/dev/null 2>&1; then
-        if command -v brew >/dev/null 2>&1; then
-            echo "Installing CMake..."
-            brew install cmake || { echo "CMake installation failed. Check Homebrew and rerun LocalFlow." >&2; exit 1; }
-        else
-            echo "LOCALFLOW_RUNTIME=rust requires CMake; install cmake (https://cmake.org/download/) or install Homebrew and rerun." >&2
-            exit 1
-        fi
-    fi
 elif [[ "$OS" == "Darwin" ]]; then
     if command -v brew >/dev/null 2>&1; then
         HAVE_BREW=1
@@ -1455,10 +1399,10 @@ elif [[ "$OS" == "Darwin" ]]; then
     # failed probe prints nothing, so nothing is deleted.
     native_probe='import sys, os, plistlib; p=sys.argv[1]; path=os.path.join(p, "Contents", "Info.plist"); info=plistlib.load(open(path, "rb")) if os.path.exists(path) else {}; exec_file=info.get("CFBundleExecutable") if isinstance(info, dict) else None; native=isinstance(info, dict) and info.get("LocalFlowRuntime") == "rust" or exec_file in ("lf-hub", "lf-desktop") or (not isinstance(exec_file, str) and any(os.path.lexists(os.path.join(p, "Contents", "MacOS", n)) for n in ("lf-hub", "lf-desktop"))); print("native" if native else "python")'
     if [[ "$(.venv/bin/python -c "$native_probe" "$app" 2>/dev/null || true)" == native ]]; then
-        # The native app (lf-hub or lf-desktop, and its speech helper) must
-        # exit before its bundle is deleted, and before the Python login
-        # agent starts: a native app still holding the dictation lock would
-        # make Python exit at once, and launchd does not restart a clean exit.
+        # The native app (and its speech helper) must exit before its bundle is
+        # deleted, and before the Python login agent starts: a native app still
+        # holding the dictation lock would make Python exit at once, and
+        # launchd does not restart a clean exit.
         if [[ -f "$launch_helper" ]] && ! bash "$launch_helper" stop-app "$app"; then
             echo "Warning: could not stop the running LocalFlow app; quit it if it is still open." >&2
         fi
