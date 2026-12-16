@@ -1,17 +1,10 @@
-//! `lf-rs`: optional Rust command-line client for LocalFlow's local data.
+//! `lf` / `lf-rs`: native Rust command-line client for LocalFlow.
 //!
-//! The Python `lf` stays the default CLI. This crate ports the subset of its
-//! commands that work on local files (config, dictionary, history) plus the
-//! provider-key/LLM commands and a read-only `status` that asks the running
-//! server. The `serve` command hosts the Rust dictation and meeting services.
-//! `meeting start|stop|dismiss` POST to the running server, `prompts` reviews
-//! and dispatches the shared work-prompt queue, and `recall` searches local
-//! history, transcripts and notes; their Rich console output is reproduced by
-//! [`richfmt`]. `tweak` previews, applies and undoes plain-language settings
-//! changes through the local `lf-agent` settings agent. `perf` summarizes the
-//! local perf ledger (no server needed).
-//! `agent` installs launch at login and `setup install-app` the macOS app
-//! bundles, both pointing at the Python installation.
+//! Works directly on LocalFlow's local stores (config, dictionary, history,
+//! provider keys, perf ledger, work-prompt queue, recall, and speaker models),
+//! talks to the local HTTP server (`status`, `meeting`, `speakers`), runs the
+//! local settings agent (`tweak`), launches the native desktop app (`hub`),
+//! manages autostart (`agent`), and hosts the Rust server (`serve`).
 
 use std::ffi::OsString;
 use std::fmt;
@@ -46,7 +39,6 @@ mod native;
 mod prompt;
 pub mod pyfmt;
 mod pyfs;
-mod python;
 pub mod richfmt;
 
 pub use clipboard::{Clipboard, SystemClipboard};
@@ -144,7 +136,7 @@ impl log::Log for StderrLogger {
     }
 
     fn log(&self, record: &log::Record<'_>) {
-        if !self.enabled(record.metadata()) || config_log_quieted(record.target()) {
+        if !self.enabled(record.metadata()) {
             return;
         }
         let level = match record.level() {
@@ -162,40 +154,6 @@ impl log::Log for StderrLogger {
 }
 
 static STDERR_LOGGER: StderrLogger = StderrLogger;
-
-thread_local! {
-    /// Depth of active [`quiet_config_log`] scopes on this thread.
-    static QUIET_CONFIG_LOG: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-/// True when `target` is the config target and this thread is inside a
-/// [`quiet_config_log`] scope. Other targets and threads are never quieted.
-fn config_log_quieted(target: &str) -> bool {
-    target == lf_core::config::LOG_TARGET
-        && QUIET_CONFIG_LOG
-            .try_with(|depth| depth.get() > 0)
-            .unwrap_or(false)
-}
-
-/// Leaves a [`quiet_config_log`] scope on drop, so a panic unwinding out of
-/// the scope (or a nested one) restores the depth.
-struct QuietConfigLog;
-
-impl Drop for QuietConfigLog {
-    fn drop(&mut self) {
-        let _ = QUIET_CONFIG_LOG.try_with(|depth| depth.set(depth.get().saturating_sub(1)));
-    }
-}
-
-/// Run `f` with [`StderrLogger`] dropping only `localflow.config` records on
-/// this thread, as Python's launcher guard silences that logger around its
-/// read-only configured check. The global level, stderr and every other
-/// target and thread are unchanged; scopes nest.
-pub(crate) fn quiet_config_log<R>(f: impl FnOnce() -> R) -> R {
-    QUIET_CONFIG_LOG.with(|depth| depth.set(depth.get() + 1));
-    let _scope = QuietConfigLog;
-    f()
-}
 
 /// Install [`StderrLogger`] unless a logger is already installed (then that
 /// one and its level filter are kept).
@@ -318,7 +276,7 @@ fn dispatch(command: Command, io: &mut Io<'_>) -> anyhow::Result<()> {
         Command::Speakers(command) => cmd_speakers::run(command, io),
         Command::Prompts(command) => cmd_prompts::run(command, io),
         Command::Recall(args) => cmd_recall::run(args, io),
-        Command::Hub { page, gpui, legacy } => cmd_hub::run(page, gpui, legacy, io),
+        Command::Hub { page } => cmd_hub::run(page, io),
         Command::Token => cmd_token::run(io),
         Command::Tweak(args) => cmd_tweak::run(args, io),
         Command::Agent(command) => cmd_agent::run(command, io),
@@ -371,6 +329,7 @@ mod tests {
         let agent = run_cli(&["agent", "--help"]);
         assert!(agent.out.contains("install") && agent.out.contains("uninstall"));
         assert!(run_cli(&["setup", "--help"]).out.contains("install-app"));
+        assert!(run_cli(&["speakers", "--help"]).out.contains("download"));
     }
 
     #[test]
@@ -444,13 +403,9 @@ mod tests {
                  use today, yesterday, 7d, 30d or YYYY-MM-DD",
             ),
             (
-                &["hub", "--page", "x", "--gpui", "--legacy"],
+                &["hub", "--page", "x"],
                 "Invalid value for '--page': 'x' is not one of 'home', 'ask', 'hot phrases', \
                  'dictionary', 'prompts', 'meetings', 'history', 'style', 'models', 'settings'.",
-            ),
-            (
-                &["hub", "--page", "SETTINGS", "--gpui", "--legacy"],
-                "--gpui and --legacy can't be used together",
             ),
             (&["prompts", "show"], "Missing argument 'PROMPT_ID'."),
             (&["prompts", "approve"], "Missing argument 'IDS...'."),
@@ -508,32 +463,5 @@ mod tests {
         super::init_stderr_logger();
         super::init_stderr_logger();
         assert!(log::max_level() >= log::LevelFilter::Warn);
-    }
-
-    #[test]
-    fn quiet_config_log_drops_only_config_records_in_scope() {
-        use super::{config_log_quieted, quiet_config_log};
-        let config = lf_core::config::LOG_TARGET;
-        assert!(!config_log_quieted(config));
-        quiet_config_log(|| {
-            assert!(config_log_quieted(config));
-            assert!(!config_log_quieted("localflow.secrets"));
-            assert!(!config_log_quieted("lf"));
-            // Another thread is never quieted.
-            assert!(!std::thread::spawn(move || config_log_quieted(config))
-                .join()
-                .unwrap());
-            // Nested scopes restore the outer one.
-            assert!(quiet_config_log(|| config_log_quieted(config)));
-            assert!(config_log_quieted(config));
-        });
-        assert!(!config_log_quieted(config));
-        // A panic inside (nested) scopes restores the depth on unwind.
-        let caught = std::panic::catch_unwind(|| {
-            quiet_config_log(|| quiet_config_log(|| panic!("boom")));
-        });
-        assert!(caught.is_err());
-        assert!(!config_log_quieted(config));
-        assert_eq!(quiet_config_log(|| 7), 7);
     }
 }

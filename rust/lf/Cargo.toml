@@ -4,7 +4,8 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Optional Rust command-line client for LocalFlow local data (Stage 1)"
+default-run = "lf-rs"
+description = "LocalFlow command-line client"
 
 [lib]
 name = "lf"
@@ -14,13 +15,17 @@ path = "src/lib.rs"
 name = "lf-rs"
 path = "src/main.rs"
 
+[[bin]]
+name = "lf"
+path = "src/bin/lf.rs"
+
 [features]
 default = []
 # Speaker labels in `lf-rs serve` meetings via sherpa-onnx (default off).
-diarize = ["dep:lf-diarize", "lf-diarize/sherpa"]
+diarize = ["lf-diarize/sherpa"]
 
 [dependencies]
-lf-diarize = { path = "../lf-diarize", optional = true }
+lf-diarize = { path = "../lf-diarize" }
 lf-agent = { path = "../lf-agent" }
 lf-agents = { path = "../lf-agents" }
 lf-ask = { path = "../lf-ask" }
@@ -39,22 +44,23 @@ unicode-width = "0.2"
 chrono = { workspace = true }
 # Facade for lf-core's warnings; `run_main` installs a small stderr logger.
 log = { workspace = true }
-# `status` only talks plain HTTP to the loopback server.
+# `status` talks to the loopback server; `speakers download` downloads pinned HF blobs.
 reqwest = { workspace = true }
+# `speakers download` verifies pinned SHA-256 digests and stages atomic temp files.
+sha2 = "0.10"
+tempfile = { workspace = true }
 # Clipboard for `history copy`/`history raw`; image support is not needed.
 arboard = { version = "3", default-features = false }
 # `secret set` reads the value from a terminal without echoing it.
 rpassword = "7"
 # `hub --page` folds case like click's `Choice(case_sensitive=False)`.
 caseless = { workspace = true }
-# `hub --gpui` reads the macOS preview bundle's Info.plist (pure Rust).
+# `hub` and `agent` read macOS app bundle Info.plists and LaunchAgent plists (pure Rust).
 plist = "1"
-# zlib for the PNGs of the `setup install-app` icon (macOS).
-flate2 = "1"
 
 [target.'cfg(unix)'.dependencies]
 # `agent` (launchd) needs the uid for `gui/<uid>` and log ownership checks;
-# `hub --gpui`: `access(X_OK)` and `setsid` for the detached preview window.
+# `hub`: `access(X_OK)` and `setsid` for the detached desktop window.
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
@@ -63,6 +69,5 @@ libc = "0.2"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Registry"] }
 
 [dev-dependencies]
-tempfile = { workspace = true }
 # The parity example serializes lf-core values generically.
 serde = { workspace = true }

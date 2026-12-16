@@ -1,11 +1,13 @@
-//! `speakers status|list|enroll|rename|forget|export`: the Python
-//! `lf speakers` commands (`cli.py`). Every voiceprint command goes through
-//! the local server, the single writer of the registry. Raw audio uploads
-//! and the export only go to a loopback server, never through an environment
-//! proxy, and never follow a redirect. Model downloads are the Python
-//! `lf speakers download` (both runtimes read the same verified files).
+//! `speakers status|download|list|enroll|rename|forget|export`: speaker-label
+//! model management and enrolled voiceprint commands. Every voiceprint command
+//! goes through the local server, the single writer of the registry. Raw audio
+//! uploads and the export only go to a loopback server, never through an
+//! environment proxy, and never follow a redirect. Model downloads verify
+//! pinned sizes and SHA-256 digests into the Hugging Face hub cache layout.
 
 use std::{
+    fs,
+    io::{Read, Write},
     net::IpAddr,
     path::{Path, PathBuf},
     time::Duration,
@@ -13,9 +15,11 @@ use std::{
 
 use anyhow::Result;
 use lf_core::{config, symbols::pycompat as py};
+use lf_diarize::models::{self as diar_models, DiarModel, DIAR_MODELS};
 use lf_meetings::speakers::{self as data, bundle};
 use reqwest::Method;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 use crate::args::SpeakersCommand;
 use crate::cmd_meeting::{self, answer, connected, error_detail, segment, send, Errors};
@@ -37,6 +41,7 @@ pub(crate) fn run(command: SpeakersCommand, io: &mut Io<'_>) -> Result<()> {
     let console = Console::detect();
     match command {
         SpeakersCommand::Status { json } => status(json, io),
+        SpeakersCommand::Download => download(io),
         SpeakersCommand::List { json } => {
             let out = send(
                 io,
@@ -200,13 +205,195 @@ fn status(as_json: bool, io: &mut Io<'_>) -> Result<()> {
         writeln!(io.out, "{name}: {}", info[name] == true)?;
     }
     if info["models_ready"] != true {
-        // lf-rs has no downloader; say where the files come from.
-        writeln!(
-            io.out,
-            "download: run `lf speakers download` (LocalFlow's Python CLI); lf-rs reads the same verified files"
-        )?;
+        writeln!(io.out, "download: run `lf speakers download`")?;
     }
     Ok(())
+}
+
+/// `speakers download`: download and verify all pinned diarization models into
+/// the Hugging Face hub cache layout.
+fn download(io: &mut Io<'_>) -> Result<()> {
+    let cache = lf_stt::model_storage::hf_hub_cache(None);
+    let endpoint = std::env::var("HF_ENDPOINT")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "https://huggingface.co".to_string());
+    if let Err(error) = download_models(&cache, &endpoint, &DIAR_MODELS, io) {
+        return exit_with(io, &error);
+    }
+    Ok(())
+}
+
+fn hf_offline_mode() -> bool {
+    let value = std::env::var_os("HF_HUB_OFFLINE")
+        .filter(|value| !value.is_empty())
+        .or_else(|| std::env::var_os("TRANSFORMERS_OFFLINE"));
+    value.is_some_and(|value| {
+        matches!(
+            value.to_string_lossy().to_uppercase().as_str(),
+            "1" | "ON" | "YES" | "TRUE"
+        )
+    })
+}
+
+fn build_download_client(endpoint: &str) -> Result<reqwest::blocking::Client, String> {
+    let is_loopback = reqwest::Url::parse(endpoint)
+        .ok()
+        .and_then(|url| url.host_str().map(loopback_host))
+        .unwrap_or(false);
+    let mut builder = reqwest::blocking::Client::builder().timeout(Duration::from_secs(600));
+    if is_loopback {
+        builder = builder.no_proxy();
+    }
+    builder
+        .build()
+        .map_err(|error| format!("could not initialize HTTP client: {error}"))
+}
+
+fn download_models(
+    cache: &Path,
+    endpoint: &str,
+    models: &[DiarModel],
+    io: &mut Io<'_>,
+) -> Result<(), String> {
+    let endpoint = endpoint.trim_end_matches('/');
+    let mut client: Option<reqwest::blocking::Client> = None;
+    let token = std::env::var("HF_TOKEN")
+        .ok()
+        .filter(|value| !value.is_empty());
+
+    for model in models {
+        if let Ok(path) = diar_models::verified_path(cache, model) {
+            let _ = writeln!(
+                io.out,
+                "{}: already downloaded ({})",
+                model.id,
+                path.display()
+            );
+            continue;
+        }
+        if hf_offline_mode() {
+            return Err(format!(
+                "cannot download {}: HF_HUB_OFFLINE is enabled",
+                model.id
+            ));
+        }
+        let http = match &client {
+            Some(http) => http,
+            None => client.insert(build_download_client(endpoint)?),
+        };
+        let url = format!(
+            "{endpoint}/{}/resolve/{}/{}",
+            model.repo, model.revision, model.filename
+        );
+        let folder = diar_models::repo_folder(cache, model);
+        let blobs = folder.join("blobs");
+        let snapshot_dir = folder.join("snapshots").join(model.revision);
+        fs::create_dir_all(&blobs)
+            .map_err(|error| format!("could not create {}: {error}", blobs.display()))?;
+        fs::create_dir_all(&snapshot_dir)
+            .map_err(|error| format!("could not create {}: {error}", snapshot_dir.display()))?;
+
+        let mut request = http.get(&url);
+        if let Some(token) = &token {
+            request = request.bearer_auth(token);
+        }
+        let mut response = request
+            .send()
+            .map_err(|error| format!("download failed for {}: {error}", model.id))?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(format!(
+                "download failed for {}: HTTP {} for {url}",
+                model.id,
+                status.as_u16()
+            ));
+        }
+
+        let mut temporary = tempfile::NamedTempFile::new_in(&blobs)
+            .map_err(|error| format!("could not create temp file for {}: {error}", model.id))?;
+        let mut digest = Sha256::new();
+        let mut written = 0u64;
+        let mut buffer = [0u8; 64 * 1024];
+        loop {
+            let read = response
+                .read(&mut buffer)
+                .map_err(|error| format!("download interrupted for {}: {error}", model.id))?;
+            if read == 0 {
+                break;
+            }
+            written = written
+                .checked_add(read as u64)
+                .ok_or_else(|| format!("download size overflow for {}", model.id))?;
+            if written > model.size_bytes {
+                return Err(format!(
+                    "{} size mismatch: expected {} bytes, received more than {} bytes",
+                    model.filename, model.size_bytes, model.size_bytes
+                ));
+            }
+            temporary
+                .write_all(&buffer[..read])
+                .map_err(|error| format!("could not write {}: {error}", model.filename))?;
+            digest.update(&buffer[..read]);
+        }
+        if written != model.size_bytes {
+            return Err(format!(
+                "{} size mismatch: expected {} bytes, got {written} bytes",
+                model.filename, model.size_bytes
+            ));
+        }
+        let hex: String = digest
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        if hex != model.sha256 {
+            return Err(format!(
+                "{} SHA-256 mismatch: expected {}, got {hex}",
+                model.filename, model.sha256
+            ));
+        }
+        temporary
+            .as_file()
+            .sync_all()
+            .map_err(|error| format!("could not sync {}: {error}", model.filename))?;
+
+        let blob = blobs.join(model.sha256);
+        temporary
+            .persist(&blob)
+            .map_err(|error| format!("could not save {}: {}", blob.display(), error.error))?;
+
+        let pointer = diar_models::model_path(cache, model);
+        link_snapshot_blob(&blob, &pointer, model.sha256)
+            .map_err(|error| format!("could not link {}: {error}", pointer.display()))?;
+
+        let verified = diar_models::verified_path(cache, model)?;
+        let _ = writeln!(io.out, "{}: downloaded ({})", model.id, verified.display());
+    }
+    Ok(())
+}
+
+fn link_snapshot_blob(blob: &Path, pointer: &Path, sha256: &str) -> std::io::Result<()> {
+    if fs::symlink_metadata(pointer).is_ok() {
+        fs::remove_file(pointer)?;
+    }
+    #[cfg(unix)]
+    {
+        let _ = blob;
+        std::os::unix::fs::symlink(format!("../../blobs/{sha256}"), pointer)
+    }
+    #[cfg(windows)]
+    {
+        std::os::windows::fs::symlink_file(format!("..\\..\\blobs\\{sha256}"), pointer)
+            .or_else(|_| fs::hard_link(blob, pointer))
+            .or_else(|_| fs::copy(blob, pointer).map(|_| ()))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = sha256;
+        fs::hard_link(blob, pointer).or_else(|_| fs::copy(blob, pointer).map(|_| ()))
+    }
 }
 
 /// The URL's host is `localhost` or a loopback IP literal.
@@ -495,6 +682,234 @@ mod tests {
         }
         for host in ["192.168.1.2", "example.com", "0.0.0.0", "127.1"] {
             assert!(!loopback_host(host), "{host}");
+        }
+    }
+
+    mod download_tests {
+        use std::collections::HashMap;
+        use std::io::{BufRead, BufReader, Cursor, Write};
+        use std::net::TcpListener;
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+        use std::thread;
+
+        use super::*;
+        use crate::testing::FakeClipboard;
+
+        fn sha256_hex(bytes: &[u8]) -> &'static str {
+            let hex: String = Sha256::digest(bytes)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            Box::leak(hex.into_boxed_str())
+        }
+
+        fn synthetic_model(id: &'static str, filename: &'static str, bytes: &[u8]) -> DiarModel {
+            DiarModel {
+                id,
+                repo: "org/test-diar",
+                revision: "0123456789abcdef0123456789abcdef01234567",
+                filename,
+                sha256: sha256_hex(bytes),
+                size_bytes: bytes.len() as u64,
+                label: "Test model",
+                licence: "MIT",
+                match_threshold: None,
+            }
+        }
+
+        struct LoopbackHub {
+            endpoint: String,
+            hits: Arc<AtomicUsize>,
+        }
+
+        impl LoopbackHub {
+            fn start(routes: HashMap<String, (u16, Vec<u8>)>, expected_requests: usize) -> Self {
+                let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+                let addr = listener.local_addr().unwrap();
+                let hits = Arc::new(AtomicUsize::new(0));
+                let hits_bg = hits.clone();
+                thread::spawn(move || {
+                    for _ in 0..expected_requests {
+                        let Ok((mut stream, _)) = listener.accept() else {
+                            break;
+                        };
+                        hits_bg.fetch_add(1, Ordering::SeqCst);
+                        let mut reader = BufReader::new(stream.try_clone().unwrap());
+                        let mut request_line = String::new();
+                        if reader.read_line(&mut request_line).is_err() {
+                            break;
+                        }
+                        // Drain request headers.
+                        loop {
+                            let mut header = String::new();
+                            match reader.read_line(&mut header) {
+                                Ok(0) | Err(_) => break,
+                                Ok(_) if header == "\r\n" || header == "\n" => break,
+                                Ok(_) => {}
+                            }
+                        }
+                        let path = request_line.split_whitespace().nth(1).unwrap_or("");
+                        let (code, body) = routes
+                            .get(path)
+                            .cloned()
+                            .unwrap_or_else(|| (404, b"not found".to_vec()));
+                        let reason = match code {
+                            200 => "OK",
+                            404 => "Not Found",
+                            500 => "Internal Server Error",
+                            _ => "Error",
+                        };
+                        let response = format!(
+                            "HTTP/1.1 {code} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(response.as_bytes());
+                        let _ = stream.write_all(&body);
+                        let _ = stream.flush();
+                    }
+                });
+                Self {
+                    endpoint: format!("http://{addr}"),
+                    hits,
+                }
+            }
+        }
+
+        fn run_download(
+            cache: &Path,
+            endpoint: &str,
+            models: &[DiarModel],
+        ) -> (Result<(), String>, String) {
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            let mut input = Cursor::new(Vec::<u8>::new());
+            let mut clipboard = FakeClipboard::default();
+            let mut io = Io {
+                out: &mut out,
+                err: &mut err,
+                input: &mut input,
+                clipboard: &mut clipboard,
+                server_url: None,
+                terminal: false,
+            };
+            let result = download_models(cache, endpoint, models, &mut io);
+            (result, String::from_utf8(out).unwrap())
+        }
+
+        #[test]
+        fn download_verifies_creates_hf_layout_and_skips_when_already_verified() {
+            let cache = tempfile::tempdir().unwrap();
+            let seg_bytes = b"segmentation-onnx-bytes";
+            let emb_bytes = b"embedding-onnx-bytes-longer";
+            let seg = synthetic_model("seg", "model.onnx", seg_bytes);
+            let emb = synthetic_model("emb", "embed.onnx", emb_bytes);
+            let models = [seg, emb];
+
+            let mut routes = HashMap::new();
+            for (model, bytes) in [(&seg, seg_bytes.as_slice()), (&emb, emb_bytes.as_slice())] {
+                routes.insert(
+                    format!(
+                        "/{}/resolve/{}/{}",
+                        model.repo, model.revision, model.filename
+                    ),
+                    (200, bytes.to_vec()),
+                );
+            }
+            let hub = LoopbackHub::start(routes, 3);
+
+            // First run downloads both models and verifies end-to-end.
+            let (res, out) = run_download(cache.path(), &hub.endpoint, &models);
+            assert_eq!(res, Ok(()));
+            assert_eq!(hub.hits.load(Ordering::SeqCst), 2);
+            assert!(out.contains("seg: downloaded"));
+            assert!(out.contains("emb: downloaded"));
+            for model in &models {
+                let verified = diar_models::verified_path(cache.path(), model).unwrap();
+                assert_eq!(verified, diar_models::model_path(cache.path(), model));
+                #[cfg(unix)]
+                {
+                    let target = fs::read_link(&verified).unwrap();
+                    assert_eq!(
+                        target,
+                        PathBuf::from(format!("../../blobs/{}", model.sha256))
+                    );
+                }
+            }
+
+            // Second run is idempotent and makes zero HTTP requests.
+            let (res, out) = run_download(cache.path(), &hub.endpoint, &models);
+            assert_eq!(res, Ok(()));
+            assert_eq!(hub.hits.load(Ordering::SeqCst), 2);
+            assert!(out.contains("seg: already downloaded"));
+            assert!(out.contains("emb: already downloaded"));
+
+            // Corrupting a blob triggers a repair re-download on the next run.
+            let seg_blob = diar_models::repo_folder(cache.path(), &seg)
+                .join("blobs")
+                .join(seg.sha256);
+            fs::write(&seg_blob, b"corrupted-bytes-of-diff").unwrap();
+            assert!(diar_models::verified_path(cache.path(), &seg).is_err());
+            let (res, _) = run_download(cache.path(), &hub.endpoint, &models);
+            assert_eq!(res, Ok(()));
+            assert_eq!(hub.hits.load(Ordering::SeqCst), 3);
+            assert!(diar_models::verified_path(cache.path(), &seg).is_ok());
+        }
+
+        #[test]
+        fn download_rejects_sha256_mismatch_without_leaving_corrupt_blob() {
+            let cache = tempfile::tempdir().unwrap();
+            let expected = b"good-weights";
+            let model = synthetic_model("seg", "model.onnx", expected);
+            let mut routes = HashMap::new();
+            routes.insert(
+                format!(
+                    "/{}/resolve/{}/{}",
+                    model.repo, model.revision, model.filename
+                ),
+                // Same byte length as expected, different SHA-256.
+                (200, b"evil-weights".to_vec()),
+            );
+            let hub = LoopbackHub::start(routes, 1);
+
+            let (res, _) = run_download(cache.path(), &hub.endpoint, &[model]);
+            let error = res.unwrap_err();
+            assert!(error.contains("SHA-256 mismatch"), "{error}");
+
+            let folder = diar_models::repo_folder(cache.path(), &model);
+            let blob = folder.join("blobs").join(model.sha256);
+            assert!(!blob.exists(), "corrupt blob must not be persisted");
+            assert!(!diar_models::model_path(cache.path(), &model).exists());
+            assert_eq!(
+                fs::read_dir(folder.join("blobs")).unwrap().count(),
+                0,
+                "temp file must be removed on failure"
+            );
+        }
+
+        #[test]
+        fn download_reports_http_error_status_and_leaves_no_files() {
+            let cache = tempfile::tempdir().unwrap();
+            let model = synthetic_model("seg", "model.onnx", b"weights");
+            let mut routes = HashMap::new();
+            routes.insert(
+                format!(
+                    "/{}/resolve/{}/{}",
+                    model.repo, model.revision, model.filename
+                ),
+                (500, b"boom".to_vec()),
+            );
+            let hub = LoopbackHub::start(routes, 1);
+
+            let (res, _) = run_download(cache.path(), &hub.endpoint, &[model]);
+            let error = res.unwrap_err();
+            assert!(error.contains("HTTP 500"), "{error}");
+
+            let folder = diar_models::repo_folder(cache.path(), &model);
+            assert!(!folder.join("blobs").join(model.sha256).exists());
+            assert!(!diar_models::model_path(cache.path(), &model).exists());
         }
     }
 }
