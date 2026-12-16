@@ -320,92 +320,68 @@ this workspace, so the commands above don't build it. Build it with
 `scripts/run_gpui.sh --sandbox`; on macOS that needs full Xcode, not only
 Command Line Tools. See `lf-desktop/README.md` and `docs/gpui-migration.md`.
 
-## `lf-rs` commands
+## `lf` / `lf-rs` commands
 
-Names, flags, defaults and messages follow the Python `lf` (`localflow/cli.py`).
+The `lf` crate builds both `lf` and `lf-rs` (same native Rust CLI; `default-run = "lf-rs"`).
 
 ```
-lf-rs config path | show | get [SECTION.KEY] | set SECTION.KEY VALUE | migrate
-lf-rs dict list | add WORD | add --from X --to Y | remove WORD_OR_FROM | import FILE.csv|FILE.json
-lf-rs dictation on | off | status
-lf-rs stt list [--json] | use PROVIDER [MODEL] [--device auto|cpu|cuda] | download MODEL_ID
-lf-rs history [--limit N] [--search TEXT]
-lf-rs history list [--limit 20] | search QUERY [--limit 100]
-lf-rs history copy ID|last | raw ID|last | delete ID|last | clear [--yes] | stats
-lf-rs llm list [--provider P] [--base-url URL] [--json] | use PROVIDER [--base-url URL] [--model M] | test [...]
-lf-rs keys list | import [--file PATH] [--yes]
-lf-rs secret set NAME | unset NAME | status
-lf-rs status [--json]
-lf-rs serve [--host HOST] [--port PORT]
-lf-rs meeting start [-t TITLE] [-c CATEGORY] | stop | dismiss
-lf-rs meeting speakers [MEETING_ID] | rename-speaker [ID] SPEAKER NAME | merge-speakers [ID] FROM INTO
-lf-rs speakers status [--json] | list [--json] | rename OLD NEW | forget NAME_OR_ID | forget --all | export DIRECTORY
-lf-rs speakers enroll NAME (--from-meeting ID --speaker SID | --file FILE | --record 1-300)
-lf-rs prompts list [-s STATUS] | show ID | approve ID... | reject ID...
-lf-rs prompts dispatch [ID...] [--all] [--repo R] [--agent A] [--dry-run]
-lf-rs recall QUESTION [--since today|yesterday|7d|YYYY-MM-DD] [--k 1-20] [--no-llm] [--json]
-lf-rs token
-lf-rs hub [--page PAGE] [--gpui | --legacy]
-lf-rs tweak REQUEST [--yes] | --undo
-lf-rs agent install | uninstall | status
-lf-rs setup install-app
+lf config path | show | get [SECTION.KEY] | set SECTION.KEY VALUE | migrate
+lf dict list | add WORD | add --from X --to Y | remove WORD_OR_FROM | import FILE.csv|FILE.json
+lf dictation on | off | status
+lf stt list [--json] | use PROVIDER [MODEL] [--device auto|cpu|cuda] | download MODEL_ID
+lf history [--limit N] [--search TEXT]
+lf history list [--limit 20] | search QUERY [--limit 100]
+lf history copy ID|last | raw ID|last | delete ID|last | clear [--yes] | stats
+lf llm list [--provider P] [--base-url URL] [--json] | use PROVIDER [--base-url URL] [--model M] | test [...]
+lf keys list | import [--file PATH] [--yes]
+lf secret set NAME | unset NAME | status
+lf status [--json]
+lf serve [--host HOST] [--port PORT]
+lf meeting start [-t TITLE] [-c CATEGORY] | stop | dismiss
+lf meeting speakers [MEETING_ID] | rename-speaker [ID] SPEAKER NAME | merge-speakers [ID] FROM INTO
+lf speakers status [--json] | download | list [--json] | rename OLD NEW | forget NAME_OR_ID | forget --all | export DIRECTORY
+lf speakers enroll NAME (--from-meeting ID --speaker SID | --file FILE | --record 1-300)
+lf prompts list [-s STATUS] | show ID | approve ID... | reject ID...
+lf prompts dispatch [ID...] [--all] [--repo R] [--agent A] [--dry-run]
+lf recall QUESTION [--since today|yesterday|7d|YYYY-MM-DD] [--k 1-20] [--no-llm] [--json]
+lf token
+lf hub [--page PAGE]
+lf tweak REQUEST [--yes] | --undo
+lf agent install | uninstall | status
+lf setup install-app
 ```
 
 * `meeting speakers`, `rename-speaker`, `merge-speakers` and `speakers` are
-  hidden from `--help`, as in Python. There is no `speakers download`
-  ([Speaker labels](#speaker-labels)).
-* `agent` (hidden, as in Python) manages launch at login for
-  `LOCALFLOW_PLATFORM` or the real OS: the freedesktop autostart entry on
-  Linux, the launchd LaunchAgent on macOS (via `launchctl`, trimming its
-  oversized logs) and the HKCU `Run` value on Windows. `setup install-app`
-  writes `~/Applications/LocalFlow Setup.app` and `LocalFlow.app`. Both need
-  the Python LocalFlow install, as Python uses `sys.executable`: the first
-  interpreter (`VIRTUAL_ENV`, next to an `lf` on PATH, then `python3` and
-  `python` on PATH) that has the `localflow` script next to it, or in
-  `Scripts\` on Windows. `agent install` starts that script at login, also
-  where Python would name a missing `localflow.exe` next to a Windows
-  interpreter outside a virtualenv. `setup install-app` writes that
-  interpreter where Python writes its own `sys.executable`, and also accepts
-  one that only imports `localflow` (a `pip install --user`, whose scripts
-  live elsewhere). Without an install they exit 1 and change nothing. They
-  also exit 1 and change nothing, even with a Python install, when
-  `~/Applications/LocalFlow.app` is the native app (`Info.plist` has
-  `LocalFlowRuntime` = `rust` or `CFBundleExecutable` = `lf-hub` or
-  `lf-desktop`, or, with no `CFBundleExecutable`, `Contents/MacOS/lf-hub` or
-  `Contents/MacOS/lf-desktop` exists) or, for the macOS `agent install`, the
-  login agent starts `…/Contents/MacOS/lf-hub` or
-  `…/Contents/MacOS/lf-desktop`: they
-  never touch a native
-  install's app bundle or login job (switch back on purpose with
-  `LOCALFLOW_RUNTIME=python ./install.sh`). Bare `setup`
-  and `setup uninstall-app` are not ported.
+  hidden from `--help`. `speakers download` downloads and SHA-256 verifies
+  all pinned `lf-diarize` models directly into the Hugging Face cache layout
+  (idempotent when already verified; respects `HF_ENDPOINT`, `HF_HUB_CACHE`,
+  `HUGGINGFACE_HUB_CACHE`, `HF_HOME`, `XDG_CACHE_HOME`, and `HF_HUB_OFFLINE`).
+* `agent` (hidden) manages launch at login for `LOCALFLOW_PLATFORM` or the real
+  OS: the freedesktop autostart entry on Linux, the launchd LaunchAgent on macOS
+  (via `launchctl`, trimming its oversized logs) and the HKCU `Run` value on
+  Windows, targeting the installed `lf-desktop` binary. On macOS, `agent install`
+  and `setup install-app` refuse to overwrite a native `~/Applications/LocalFlow.app`
+  or its login agent (`Info.plist` `LocalFlowRuntime = rust`, `CFBundleExecutable`
+  `lf-desktop` or pre-upgrade `lf-hub`). `setup install-app` directs users to
+  install the prebuilt native bundle via `install.sh`.
 
 * `meeting` posts to the running server (API token read, never created);
   `prompts` works on the shared `~/.localflow/queue.json` and dispatches
   through the `orca` CLI; `recall` searches history, transcripts and notes
   locally and asks the configured LLM unless `--no-llm`. Their Rich console
   output (wrapping at `COLUMNS`, tables) is reproduced by `lf/src/richfmt.rs`;
-  `prompts list/show/approve/reject` and `recall` are hidden, as in Python.
+  `prompts list/show/approve/reject` and `recall` are hidden.
 * `token` prints the API token and never creates it (exit 1 with a hint when
-  there is none). `hub` follows `localflow/desktop_launch.py`
-  (`lf/src/desktop_launch.rs`): on Linux, macOS and Windows (the unzipped
-  `%LOCALAPPDATA%\Programs\LocalFlow Preview` folder) it opens an installed
-  `lf-desktop` by default once LocalFlow is set up (the Python
-  `main_app.is_configured` marker in the active config file, without its
-  legacy flat fallback), or with `--gpui`/`LOCALFLOW_UI=gpui`,
-  under the same discovery, probe and notice rules; it quietly opens the
-  legacy window when nothing is installed, on first run and for the
-  Setup page. On macOS it looks first at the default app,
-  `~/Applications/LocalFlow.app` (only when its `CFBundleExecutable` is
-  `lf-desktop`), then at an old `LocalFlow Preview.app`; when it finds the
-  owned default app (`com.cortexrnd.localflow.app`, `LocalFlowRuntime=rust`,
-  no `LOCALFLOW_DESKTOP_BIN`), first run and the Setup page open that app's
-  wizard too, and the request goes to the running app (`lf-desktop --handoff`)
-  or, when none is running, through `open -a`. `--legacy`, `LOCALFLOW_RUNTIME=python` or `LOCALFLOW_UI=legacy` always
-  opens the legacy window (v0.2.3 and later; v0.2.2 and earlier CLIs
-  don't have this selector). The legacy window is
-  `python -m localflow.hub_window --page PAGE` from the Python install
-  (the one `setup install-app` uses).
+  there is none). `hub` (`lf/src/desktop_launch.rs`) opens the native
+  `lf-desktop` app directly (checking `LOCALFLOW_DESKTOP_BIN`, then the
+  platform's owned install: `~/Applications/LocalFlow.app` or
+  `~/Applications/LocalFlow Preview.app` on macOS,
+  `~/.local/share/localflow-preview` on Linux, and
+  `%LOCALAPPDATA%\Programs\LocalFlow Preview` on Windows), after probing
+  `--help`. When the macOS default app is found, the request goes to the
+  running app (`lf-desktop --handoff`) or, when none is running, through
+  `open -a`. If no valid `lf-desktop` install is found, `hub` exits 1 with
+  install instructions.
 * `tweak` asks the loopback Ollama (the saved `llm.base_url` when the
   provider is `ollama` and the URL is loopback, else `localhost:11434`)
   through `lf-agent`, prints the escaped preview with its `WARNING:` and

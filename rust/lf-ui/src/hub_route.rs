@@ -1200,17 +1200,15 @@ mod tests {
         // Ask the child owner to consume the routed page request and report it.
         writeln!(child_in, "consume").unwrap();
         child_in.flush().unwrap();
-        let mut received = None;
-        loop {
+        let received = loop {
             line.clear();
             let read = child_out.read_line(&mut line).unwrap();
             assert!(read > 0, "child exited before reporting routed page");
             if let Some(page) = line.trim().strip_prefix("received:") {
-                received = Some(page.to_string());
-                break;
+                break page.to_string();
             }
-        }
-        assert_eq!(received.as_deref(), Some("History"));
+        };
+        assert_eq!(received, "History");
         assert_eq!(RequestFile::new(&dir).consume_request(&now), None);
 
         // Closing stdin lets the child release the lock and exit cleanly.
