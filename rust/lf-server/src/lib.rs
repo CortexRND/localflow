@@ -1,14 +1,12 @@
-//! Optional single-process LocalFlow HTTP host. Python remains the shipped app.
+//! LocalFlow REST API HTTP server.
 //!
 //! Construct a [`ServerState`] with a runtime [`backend::Backend`] to integrate
 //! independently ported features; [`serve`] uses an explicit unavailable backend.
-//! Static HTML is embedded unchanged from `localflow/static` at compile time.
 pub mod api;
 mod auth;
 pub mod backend;
 pub mod local;
 pub mod server_url;
-pub mod weblaunch;
 
 use axum::{
     body::{to_bytes, Bytes},
@@ -30,7 +28,6 @@ use std::{
 };
 
 pub const MAX_UPLOAD_BYTES: usize = 25 * 1024 * 1024;
-static STATIC: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/../../localflow/static");
 static RESOURCES: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/resources");
 
 pub type ConfigUpdater = dyn Fn(&Value) -> anyhow::Result<Config> + Send + Sync;
@@ -80,8 +77,8 @@ impl ServerState {
         backend_res
     }
 
-    /// In-memory auth scope: replay rotates only this instance's token. For the
-    /// standard on-disk token and persistent replay recovery, use `load_with_backend`.
+    /// In-memory auth scope for tests and isolated servers. For the standard
+    /// on-disk token, use `load_with_backend`.
     pub fn new(config: Config, token: String, backend: Arc<dyn Backend>) -> Self {
         Self {
             config: Mutex::new(config),
@@ -99,8 +96,7 @@ impl ServerState {
         Self::load_with_backend(Arc::new(UnavailableBackend))
     }
 
-    /// Reads the existing token (no startup rotation) and attaches replay
-    /// recovery to that exact file, independent of future environment changes.
+    /// Reads the existing token (no startup rotation).
     /// `PUT /api/config` applies to the saved file, keeping edits made since startup.
     pub fn load_with_backend(backend: Arc<dyn Backend>) -> anyhow::Result<Self> {
         Ok(Self {
@@ -331,16 +327,14 @@ fn json_body(body: &[u8], optional: bool) -> Result<Value, Box<Response>> {
 
 fn route_methods(path: &str) -> Option<&'static [&'static str]> {
     match path {
-        "/" | "/settings" => Some(&["GET", "POST"]),
         "/api/config" => Some(&["GET", "PUT"]),
         "/api/autostart" => Some(&["GET", "POST"]),
         "/openapi.json" | "/docs" | "/redoc" | "/docs/oauth2-redirect" => Some(&["GET", "HEAD"]),
         "/healthz" | "/api/status" | "/api/providers/stt" | "/api/providers/llm"
         | "/api/models" | "/api/secrets" | "/api/perf" | "/meeting/templates"
         | "/meeting/status" | "/prompts" => Some(&["GET"]),
-        "/api/launch-code" | "/api/test/llm" | "/transcribe" | "/meeting/start"
-        | "/meeting/notes" | "/meeting/chat" | "/api/recall" | "/meeting/stop"
-        | "/meeting/dismiss" => Some(&["POST"]),
+        "/api/test/llm" | "/transcribe" | "/meeting/start" | "/meeting/notes" | "/meeting/chat"
+        | "/api/recall" | "/meeting/stop" | "/meeting/dismiss" => Some(&["POST"]),
         // Voiceprints (B9); `export` also matches the `{ref}` rename/forget routes.
         "/api/speakers" => Some(&["GET", "POST", "DELETE"]),
         "/api/speakers/export" => Some(&["GET", "PATCH", "DELETE"]),
@@ -427,12 +421,6 @@ async fn handle(State(state): State<Arc<ServerState>>, request: Request) -> Resp
             .insert(header::ALLOW, methods.join(", ").parse().unwrap());
         return response;
     }
-    let page_token = request
-        .extensions()
-        .get::<auth::PageToken>()
-        .cloned()
-        .unwrap_or_default()
-        .0;
     let query = auth::query_values(request.uri().query());
     let peer = request
         .extensions()
@@ -468,16 +456,7 @@ async fn handle(State(state): State<Arc<ServerState>>, request: Request) -> Resp
         None => Bytes::new(),
     };
     match tokio::task::spawn_blocking(move || {
-        dispatch(
-            &state,
-            &method,
-            &path,
-            query,
-            parts.headers,
-            body,
-            page_token,
-            local,
-        )
+        dispatch(&state, &method, &path, query, parts.headers, body, local)
     })
     .await
     {
@@ -577,7 +556,6 @@ fn dispatch(
     query: HashMap<String, String>,
     headers: axum::http::HeaderMap,
     body: Bytes,
-    page_token: String,
     local: bool,
 ) -> Response {
     if path == "/healthz" {
@@ -588,31 +566,6 @@ fn dispatch(
             Ok(config) => *state.config.lock().unwrap() = config,
             Err(_) => return error(503, "could not load config"),
         }
-    }
-    if path == "/" || path == "/settings" {
-        let file = if path == "/" {
-            "index.html"
-        } else {
-            "settings.html"
-        };
-        let marker = if path == "/" {
-            "__LOCALFLOW_LAUNCH_TOKEN__"
-        } else {
-            "__LOCALFLOW_TOKEN__"
-        };
-        let page = render_page(
-            STATIC.get_file(file).unwrap().contents_utf8().unwrap(),
-            marker,
-            &page_token,
-        );
-        return ([(header::CACHE_CONTROL, "no-store")], Html(page)).into_response();
-    }
-    if path == "/api/launch-code" {
-        return match state.auth.lock().unwrap().issue() {
-            Ok(code) => Json(json!({"code": code, "expires_in": auth::LAUNCH_CODE_TTL_SECONDS}))
-                .into_response(),
-            Err(_) => error(500, "could not issue launch code"),
-        };
     }
     if path == "/api/config" && method == Method::PUT {
         let update = match json_body(&body, false) {
@@ -848,15 +801,6 @@ fn perf_summary(window: Option<&str>) -> Response {
     }
 }
 
-fn render_page(template: &str, marker: &str, token: &str) -> String {
-    // Python Path.read_text uses universal newlines, including on Windows
-    // checkouts where Git converts the embedded HTML to CRLF.
-    template
-        .replace("\r\n", "\n")
-        .replace('\r', "\n")
-        .replace(marker, &weblaunch::escape_html(token))
-}
-
 #[cfg(test)]
 mod openapi_tests {
     use super::*;
@@ -957,17 +901,6 @@ mod openapi_tests {
         assert!(
             !paths.contains_key("/api/diarization/download"),
             "not served by Rust"
-        );
-    }
-}
-
-#[cfg(test)]
-mod page_tests {
-    #[test]
-    fn crlf_checkouts_match_python_universal_newlines() {
-        assert_eq!(
-            super::render_page("<html>\r\nTOKEN\r</html>\n", "TOKEN", "a&b"),
-            "<html>\na&amp;b\n</html>\n"
         );
     }
 }

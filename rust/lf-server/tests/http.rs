@@ -37,7 +37,9 @@ async fn get(app: Router, path: &str, host: &str, token: Option<&str>) -> (u16, 
 #[tokio::test]
 async fn auth_covers_every_path_and_uses_scope_not_host() {
     for path in [
+        "/",
         "/settings",
+        "/api/launch-code",
         "/api/config",
         "/api/status",
         "/meeting/status",
@@ -159,65 +161,35 @@ async fn encoded_trailing_slashes_redirect_once_and_preserve_query() {
 }
 
 #[tokio::test]
-async fn pages_embed_only_proven_token_and_never_cache() {
-    let app = app();
-    for (path, token, expected) in [("/", None, false), ("/settings", Some("test-token"), true)] {
-        let mut request = Request::builder().uri(path).header("Host", "localhost");
-        if let Some(token) = token {
-            request = request.header("X-Localflow-Token", token);
-        }
-        let response = app
-            .clone()
-            .oneshot(request.body(Body::empty()).unwrap())
+async fn retired_web_ui_routes_return_404_when_authenticated() {
+    for (method, path) in [
+        ("GET", "/"),
+        ("POST", "/"),
+        ("GET", "/settings"),
+        ("POST", "/settings"),
+        ("POST", "/api/launch-code"),
+    ] {
+        let response = app()
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(path)
+                    .header("Host", "localhost")
+                    .header("X-Localflow-Token", "test-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
-        assert_eq!(response.headers()["cache-control"], "no-store");
-        let page = String::from_utf8(
-            to_bytes(response.into_body(), usize::MAX)
-                .await
-                .unwrap()
-                .to_vec(),
-        )
-        .unwrap();
-        assert_eq!(page.contains("test-token"), expected);
-        assert!(!page.contains("__LOCALFLOW_TOKEN__"));
-        assert!(!page.contains("__LOCALFLOW_LAUNCH_TOKEN__"));
+        assert_eq!(response.status(), 404, "{method} {path}");
     }
-    let issued = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/launch-code")
-                .header("X-Localflow-Token", "test-token")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    let issued: Value =
-        serde_json::from_slice(&to_bytes(issued.into_body(), 4096).await.unwrap()).unwrap();
-    let form = format!("launch={}", issued["code"].as_str().unwrap());
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/settings")
-                .header("Content-Type", "application/x-www-form-urlencoded")
-                .body(Body::from(form))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), 200);
-    let page = String::from_utf8(
-        to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap()
-            .to_vec(),
-    )
-    .unwrap();
-    assert!(page.contains("test-token"));
+    for path in ["/docs", "/redoc", "/docs/oauth2-redirect", "/openapi.json"] {
+        assert_eq!(
+            get(app(), path, "localhost", Some("test-token")).await.0,
+            200,
+            "{path}"
+        );
+    }
 }
 
 struct EchoBackend;
