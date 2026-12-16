@@ -201,10 +201,14 @@ where
         .first()
         .and_then(|arg| std::path::Path::new(arg).file_stem())
         .and_then(|stem| stem.to_str())
-        .and_then(|stem| match stem {
-            "lf" => Some("lf"),
-            "lf-rs" => Some("lf-rs"),
-            _ => None,
+        .and_then(|stem| {
+            if stem.eq_ignore_ascii_case("lf") {
+                Some("lf")
+            } else if stem.eq_ignore_ascii_case("lf-rs") {
+                Some("lf-rs")
+            } else {
+                None
+            }
         });
     let mut command = Cli::command();
     if let Some(name) = invoked {

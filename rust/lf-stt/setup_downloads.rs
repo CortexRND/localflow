@@ -123,22 +123,25 @@ impl NativeModel {
     ) -> Result<(), String> {
         let client = transfer::client(endpoint)?;
         let endpoint = endpoint.trim_end_matches('/');
-        let token = std::env::var("HF_TOKEN")
-            .ok()
-            .filter(|t| !t.is_empty())
-            .or_else(|| {
-                if files.is_none() {
-                    std::env::var_os("HF_TOKEN_PATH")
-                        .and_then(|path| std::fs::read_to_string(path).ok())
-                        .map(|token| token.trim().to_owned())
-                        .filter(|t| !t.is_empty())
-                        .or_else(|| hf_hub::Cache::from_env().token())
-                } else {
-                    hf_hub::Cache::new(root.into()).token()
-                }
-            });
-        let token =
-            token.filter(|_| files.is_some() || !hf_env_flag("HF_HUB_DISABLE_IMPLICIT_TOKEN"));
+        let endpoint_url = Url::parse(endpoint).map_err(|e| e.to_string())?;
+        let token = can_send_hf_token(&endpoint_url)
+            .then(|| {
+                std::env::var("HF_TOKEN")
+                    .ok()
+                    .filter(|t| !t.is_empty())
+                    .or_else(|| {
+                        if files.is_none() {
+                            std::env::var_os("HF_TOKEN_PATH")
+                                .and_then(|path| std::fs::read_to_string(path).ok())
+                                .map(|token| token.trim().to_owned())
+                                .filter(|t| !t.is_empty())
+                                .or_else(|| hf_hub::Cache::from_env().token())
+                        } else {
+                            hf_hub::Cache::new(root.into()).token()
+                        }
+                    })
+            })
+            .flatten();
         let request = |url| {
             let request = client.get(url);
             if let Some(token) = &token {
@@ -363,6 +366,30 @@ pub struct PinnedBlob<'a> {
     pub sha256: &'a str,
 }
 
+fn is_lock_contended(err: &std::io::Error) -> bool {
+    err.kind() == std::io::ErrorKind::WouldBlock
+        || (err.raw_os_error().is_some()
+            && err.raw_os_error() == fs2::lock_contended_error().raw_os_error())
+}
+
+fn can_send_hf_token(url: &Url) -> bool {
+    url.scheme() == "https"
+        && url
+            .host_str()
+            .is_some_and(|host| host.eq_ignore_ascii_case("huggingface.co"))
+        && url.port_or_known_default() == Some(443)
+        && url.username().is_empty()
+        && url.password().is_none()
+        && !hf_env_flag("HF_HUB_DISABLE_IMPLICIT_TOKEN")
+}
+
+fn redacted_url(url: &Url) -> String {
+    let mut clean = url.clone();
+    let _ = clean.set_username("");
+    let _ = clean.set_password(None);
+    clean.to_string()
+}
+
 fn ensure_plain_dir_chain(root: &Path, segments: &[&str]) -> Result<PathBuf, String> {
     let mut current = root.to_path_buf();
     std::fs::create_dir_all(&current)
@@ -378,8 +405,32 @@ fn ensure_plain_dir_chain(root: &Path, segments: &[&str]) -> Result<PathBuf, Str
                 ));
             }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                std::fs::create_dir(&current)
-                    .map_err(|e| format!("could not create {}: {e}", current.display()))?;
+                match std::fs::create_dir(&current) {
+                    Ok(()) => {}
+                    Err(create_err) if create_err.kind() == std::io::ErrorKind::AlreadyExists => {
+                        match std::fs::symlink_metadata(&current) {
+                            Ok(meta) if meta.file_type().is_dir() => {}
+                            Ok(_) => {
+                                return Err(format!(
+                                    "The model cache folder isn't a plain folder: {}",
+                                    current.display()
+                                ));
+                            }
+                            Err(inspect_err) => {
+                                return Err(format!(
+                                    "could not inspect {}: {inspect_err}",
+                                    current.display()
+                                ));
+                            }
+                        }
+                    }
+                    Err(create_err) => {
+                        return Err(format!(
+                            "could not create {}: {create_err}",
+                            current.display()
+                        ));
+                    }
+                }
             }
             Err(err) => return Err(format!("could not inspect {}: {err}", current.display())),
         }
@@ -486,12 +537,7 @@ pub fn download_pinned_blob(
     let cancel = AtomicBool::new(false);
     let blob_path = blobs_dir.join(blob.sha256);
     let destination = snapshot_parent.join(file_parts[file_parts.len() - 1]);
-    let send_token = url.scheme() == "https"
-        && url
-            .host_str()
-            .is_some_and(|host| host.eq_ignore_ascii_case("huggingface.co"))
-        && !hf_env_flag("HF_HUB_DISABLE_IMPLICIT_TOKEN");
-    let token = send_token
+    let token = can_send_hf_token(&url)
         .then(|| std::env::var("HF_TOKEN").ok().filter(|t| !t.is_empty()))
         .flatten();
 
@@ -506,7 +552,7 @@ pub fn download_pinned_blob(
         loop {
             match lock.try_lock_exclusive() {
                 Ok(()) => break,
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                Err(e) if is_lock_contended(&e) => {
                     tokio_sleep().await;
                 }
                 Err(e) => return Err(format!("could not lock {}: {e}", lock_path.display())),
@@ -537,7 +583,11 @@ pub fn download_pinned_blob(
             let mut response = request.send().await.map_err(|e| transfer::error(&e))?;
             let status = response.status();
             if !status.is_success() {
-                return Err(format!("HTTP {} for {url}", status.as_u16()));
+                return Err(format!(
+                    "HTTP {} for {}",
+                    status.as_u16(),
+                    redacted_url(&url)
+                ));
             }
             let mut temporary = tempfile::NamedTempFile::new_in(&blobs_dir)
                 .map_err(|e| format!("could not create temp file: {e}"))?;

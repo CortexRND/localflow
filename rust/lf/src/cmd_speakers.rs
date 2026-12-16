@@ -847,13 +847,22 @@ mod tests {
                 (200, b"weights".to_vec()),
             );
             let hub = LoopbackHub::start(routes, 1);
-            let prev = std::env::var_os("HF_TOKEN");
+            struct EnvRestore(&'static str, Option<std::ffi::OsString>);
+            impl Drop for EnvRestore {
+                fn drop(&mut self) {
+                    match &self.1 {
+                        Some(v) => std::env::set_var(self.0, v),
+                        None => std::env::remove_var(self.0),
+                    }
+                }
+            }
+
+            let _env_lock = crate::testing::ENV_LOCK
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            let _restore = EnvRestore("HF_TOKEN", std::env::var_os("HF_TOKEN"));
             std::env::set_var("HF_TOKEN", "hf_should_not_leak");
             let (res, _) = run_download(cache.path(), &hub.endpoint, &[model]);
-            match prev {
-                Some(v) => std::env::set_var("HF_TOKEN", v),
-                None => std::env::remove_var("HF_TOKEN"),
-            }
             assert_eq!(res, Ok(()));
             let seen = hub.headers.lock().unwrap();
             assert!(

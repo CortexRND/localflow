@@ -986,7 +986,7 @@ the last three answered turns as context.
 - **Finding the server.** `LOCALFLOW_MCP_BIN` may be set to an absolute path to
   `localflow-mcp`. When it is set, nothing else is tried. An absolute path that
   doesn't exist counts as not installed; any other unusable value (relative, a
-  directory, not executable, or a different binary name) is an error, and
+  directory, or not executable) is an error, and
   `LOCALFLOW_MCP_BIN=off` turns the tools off. Without it, Ask looks beside the
   `lf-desktop` executable and then in the absolute `PATH` directories for
   `localflow-mcp`. The server is
