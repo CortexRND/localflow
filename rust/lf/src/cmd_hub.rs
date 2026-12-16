@@ -1,16 +1,12 @@
-//! `hub`: the Python `lf hub` (`cli.hub_command`). The legacy window is
-//! `<python> -m localflow.hub_window --page <Page>` from the Python install,
-//! started without waiting, like Python's `subprocess.Popen`.
-
-use std::process::Command;
+//! `hub`: opens the native desktop app (`lf-desktop`).
 
 use anyhow::Result;
 
-use crate::desktop_launch::{flag_choice, Launcher};
+use crate::desktop_launch::Launcher;
 use crate::pyfmt::str_repr;
-use crate::{fail, python, usage, Io};
+use crate::{usage, Io};
 
-/// `localflow.hub_route.HUB_PAGES`.
+/// Valid canonical Hub pages (matching `lf_ui::hub_route::HUB_PAGES`).
 pub const HUB_PAGES: [&str; 10] = [
     "Home",
     "Ask",
@@ -23,10 +19,8 @@ pub const HUB_PAGES: [&str; 10] = [
     "Models",
     "Settings",
 ];
-pub const DEFAULT_PAGE: &str = "Home";
-const LEGACY_MODULE: &str = "localflow.hub_window";
 
-/// click's `Choice(HUB_PAGES, case_sensitive=False)`: the canonical name.
+/// Case-insensitive choice matching `HUB_PAGES`: returns the canonical name.
 pub fn page_choice(value: &str) -> Result<&'static str> {
     let fold = caseless::default_case_fold_str;
     let folded = fold(value);
@@ -41,28 +35,9 @@ pub fn page_choice(value: &str) -> Result<&'static str> {
     ))
 }
 
-pub(crate) fn run(page: Option<String>, gpui: bool, legacy: bool, io: &mut Io<'_>) -> Result<()> {
+pub(crate) fn run(page: Option<String>, io: &mut Io<'_>) -> Result<()> {
     let explicit = page.as_deref().map(page_choice).transpose()?;
-    let flag = flag_choice(gpui, legacy)?;
-    let page = explicit.unwrap_or(DEFAULT_PAGE);
-    // Bare `hub` sends no page to the native app (LocalFlow Preview opens only
-    // once LocalFlow is set up, so never its first-run wizard; the macOS
-    // default app owns dictation and runs its own); the legacy Hub always gets
-    // the canonical page.
-    Launcher::system().launch(flag, explicit, &mut |_| open_legacy(page), io)
-}
-
-fn open_legacy(page: &str) -> Result<()> {
-    let Some(python) = python::find_interpreter() else {
-        return fail(python::NO_INSTALL);
-    };
-    match Command::new(python)
-        .args(["-m", LEGACY_MODULE, "--page", page])
-        .spawn()
-    {
-        Ok(_) => Ok(()),
-        Err(_) => fail(python::NO_INSTALL),
-    }
+    Launcher::system().launch(explicit, io)
 }
 
 #[cfg(test)]
@@ -100,9 +75,6 @@ mod tests {
         assert!(source.contains(&format!(
             "pub const HUB_PAGES: [&str; 10] = [\n{}];",
             quoted.concat()
-        )));
-        assert!(source.contains(&format!(
-            "pub const DEFAULT_PAGE: &str = \"{DEFAULT_PAGE}\";"
         )));
     }
 }

@@ -688,17 +688,9 @@ fn hub_usage_errors_and_sandbox_refusal() {
         "Error: Invalid value for '--page': 'nope' is not one of 'home', 'ask', 'hot phrases', \
          'dictionary', 'prompts', 'meetings', 'history', 'style', 'models', 'settings'.\n"
     ));
-    let both = sandbox.run(&["hub", "--gpui", "--legacy"]);
-    assert_eq!(
-        (code(&both), stderr(&both)),
-        (
-            2,
-            "Error: --gpui and --legacy can't be used together\n".to_string()
-        )
-    );
     let refused = sandbox.run_with(
         &["hub", "--page", "ask"],
-        &[("LOCALFLOW_UI", "gpui"), ("LOCALFLOW_SANDBOX", "true")],
+        &[("LOCALFLOW_SANDBOX", "true")],
         "",
     );
     assert_eq!(code(&refused), 1);
@@ -718,21 +710,6 @@ mod hub_unix {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
-    /// A fake Python install whose `-m localflow.hub_window` records its argv.
-    fn fake_python(dir: &Path, has_module: bool) -> PathBuf {
-        let record = dir.join("legacy.txt");
-        let python = dir.join("bin").join("python3");
-        let found = if has_module { 0 } else { 1 };
-        script(
-            &python,
-            &format!(
-                "if [ \"$1\" = -c ]; then exit {found}; fi\necho \"$*\" >> '{}'",
-                record.display()
-            ),
-        );
-        record
-    }
-
     fn lines(record: &Path, count: usize) -> Vec<String> {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
@@ -749,59 +726,35 @@ mod hub_unix {
         "lf-desktop\n    --page <PAGE>  x\n    --setup  x\nEXIT STATUS (launch-status: 1):\n";
 
     #[test]
-    fn hub_opens_legacy_through_the_python_install_and_gpui_when_selected() {
+    fn hub_launches_desktop_directly_and_reports_install_errors() {
         let sandbox = Sandbox::new();
-        let empty = sandbox.root().join("empty-path");
-        std::fs::create_dir_all(&empty).unwrap();
-        let venv = sandbox.root().join("venv");
-        let other = sandbox.root().join("other");
-        let unused = fake_python(&venv, false);
-        let record = fake_python(&other, true);
-        let path = other.join("bin");
-        let env = [
-            ("VIRTUAL_ENV", venv.to_str().unwrap()),
-            ("PATH", path.to_str().unwrap()),
-        ];
 
-        let nowhere = [
-            ("VIRTUAL_ENV", empty.to_str().unwrap()),
-            ("PATH", empty.to_str().unwrap()),
-        ];
-        let none = sandbox.run_with(&["hub"], &nowhere, "");
+        // Missing desktop install fails with clear install guidance.
+        let missing = sandbox.run(&["hub"]);
+        assert_eq!(code(&missing), 1);
+        assert!(
+            stderr(&missing).starts_with("Error: LocalFlow"),
+            "{}",
+            stderr(&missing)
+        );
+
+        // Relative override is rejected cleanly.
+        let bad_override = sandbox.run_with(
+            &["hub", "--page", "Ask"],
+            &[("LOCALFLOW_DESKTOP_BIN", "lf-desktop")],
+            "",
+        );
         assert_eq!(
-            (code(&none), stderr(&none)),
+            (code(&bad_override), stderr(&bad_override)),
             (
                 1,
-                "Error: no Python LocalFlow install found; activate its virtualenv or put \
-                 its lf on PATH\n"
-                    .to_string()
+                "Error: LOCALFLOW_DESKTOP_BIN must be an absolute path to an executable \
+                 lf-desktop.\n"
+                    .into()
             )
         );
 
-        let bare = sandbox.run_with(&["hub"], &env, "");
-        assert_eq!(
-            (code(&bare), stdout(&bare), stderr(&bare)),
-            (0, String::new(), String::new())
-        );
-        let mut with_ui = env.to_vec();
-        with_ui.push(("LOCALFLOW_UI", " Bogus "));
-        let noticed = sandbox.run_with(&["hub", "--page", "hot phrases"], &with_ui, "");
-        assert_eq!(
-            (code(&noticed), stderr(&noticed)),
-            (
-                0,
-                "lf: LOCALFLOW_UI must be gpui or legacy; opening the legacy window.\n".into()
-            )
-        );
-        assert_eq!(
-            lines(&record, 2),
-            [
-                "-m localflow.hub_window --page Home",
-                "-m localflow.hub_window --page Hot Phrases"
-            ]
-        );
-        assert!(!unused.exists(), "the venv without localflow is skipped");
-
+        // Explicit LOCALFLOW_DESKTOP_BIN probes and launches directly.
         let desktop = sandbox.root().join("desktop").join("lf-desktop");
         let launched = sandbox.root().join("desktop.txt");
         script(
@@ -811,55 +764,35 @@ mod hub_unix {
                 launched.display()
             ),
         );
-        let mut gpui = env.to_vec();
-        gpui.push(("LOCALFLOW_DESKTOP_BIN", desktop.to_str().unwrap()));
-        // Not set up yet: probed, never started (no preview first-run wizard).
-        for args in [&["hub", "--gpui"][..], &["hub", "--gpui", "--page", "home"]] {
-            let run = sandbox.run_with(args, &gpui, "");
-            assert_eq!(
-                (code(&run), stderr(&run)),
-                (
-                    0,
-                    "lf: LocalFlow isn't set up yet (run lf setup); opening the legacy window.\n"
-                        .into()
-                ),
-                "{args:?}"
-            );
-        }
-        assert_eq!(lines(&launched, 2), ["--help", "--help"]);
-        assert_eq!(
-            lines(&record, 4)[2..],
-            [
-                "-m localflow.hub_window --page Home",
-                "-m localflow.hub_window --page Home"
-            ]
-        );
-        std::fs::remove_file(&launched).unwrap();
-        std::fs::create_dir_all(sandbox.config().parent().unwrap()).unwrap();
-        std::fs::write(
-            sandbox.config(),
-            "config_version = 2\n\n[setup]\nversion = 1\n",
-        )
-        .unwrap();
-        for args in [&["hub", "--gpui"][..], &["hub", "--gpui", "--page", "home"]] {
-            let run = sandbox.run_with(args, &gpui, "");
+        let env = [("LOCALFLOW_DESKTOP_BIN", desktop.to_str().unwrap())];
+        for args in [&["hub"][..], &["hub", "--page", "home"]] {
+            let run = sandbox.run_with(args, &env, "");
             assert_eq!((code(&run), stderr(&run)), (0, String::new()), "{args:?}");
         }
         assert_eq!(lines(&launched, 4), ["--help", "", "--help", "--page Home"]);
 
-        let mut relative = env.to_vec();
-        relative.push(("LOCALFLOW_DESKTOP_BIN", "lf-desktop"));
-        let bad = sandbox.run_with(&["hub", "--gpui", "--page", "Ask"], &relative, "");
-        assert_eq!(
-            (code(&bad), stderr(&bad)),
-            (
-                0,
-                "lf: LOCALFLOW_DESKTOP_BIN must be an absolute path to an executable \
-                 lf-desktop; opening the legacy window.\n"
-                    .into()
-            )
-        );
-        assert_eq!(lines(&record, 5)[4], "-m localflow.hub_window --page Ask");
+        // Installed preview package launches directly without needing legacy fallback.
+        std::fs::remove_file(&launched).unwrap();
+        if let Some(root) = install_preview(&sandbox.home(), GOOD_HELP, &launched) {
+            let run = sandbox.run(&["hub", "--page", "models"]);
+            assert_eq!((code(&run), stderr(&run)), (0, String::new()));
+            assert_eq!(lines(&launched, 2), ["--help", "--page Models"]);
+
+            // An old binary fails its --help probe and exits 1 with a clear error.
+            std::fs::remove_dir_all(&root).unwrap();
+            let old_help = "lf-desktop\n    --page <PAGE>  x\n";
+            assert!(install_preview(&sandbox.home(), old_help, &launched).is_some());
+            let old = sandbox.run(&["hub"]);
+            assert_eq!(
+                (code(&old), stderr(&old)),
+                (
+                    1,
+                    "Error: that lf-desktop is too old (update LocalFlow Preview) or isn't \
+                     LocalFlow Preview.\n"
+                        .into()
+                )
+            );
+        }
     }
 
     /// Where `scripts/install_gpui_preview.sh` puts the package, with its
@@ -902,251 +835,6 @@ mod hub_unix {
             ),
         );
         Some(root)
-    }
-
-    /// The sandbox's `LOCALFLOW_CONFIG` file.
-    fn write_config(sandbox: &Sandbox, text: &str) {
-        std::fs::create_dir_all(sandbox.config().parent().unwrap()).unwrap();
-        std::fs::write(sandbox.config(), text).unwrap();
-    }
-
-    #[test]
-    fn first_run_keeps_the_legacy_window_and_explicit_gpui_reports_not_set_up() {
-        let sandbox = Sandbox::new();
-        let venv = sandbox.root().join("venv");
-        let other = sandbox.root().join("other");
-        fake_python(&venv, false);
-        let record = fake_python(&other, true);
-        let path = other.join("bin");
-        let env = [
-            ("VIRTUAL_ENV", venv.to_str().unwrap()),
-            ("PATH", path.to_str().unwrap()),
-        ];
-        let launched = sandbox.root().join("desktop.txt");
-        if install_preview(&sandbox.home(), GOOD_HELP, &launched).is_none() {
-            return; // no preview package on this platform (covered above)
-        }
-        let quiet = |run: &Output| {
-            assert_eq!(
-                (code(run), stdout(run), stderr(run)),
-                (0, String::new(), String::new())
-            );
-        };
-        // No config, a malformed one, an unreadable legacy file, a config
-        // without the setup marker and a legacy flat file alone (native checks
-        // only the active file; its migration may be deferred or fail, as with
-        // a non-string Fireworks key) are all a first run: the legacy window
-        // opens quietly, the installed preview is never probed and nothing is
-        // migrated or written.
-        let legacy_file = sandbox.home().join(".localflow.toml");
-        let mut runs = 0;
-        for (config, legacy) in [
-            (None, None),
-            (Some("[setup\nversion = 1\n"), None),
-            (None, Some(&b"\xff\xfe not toml"[..])),
-            (None, Some(&b"model_size = \"base\"\n"[..])),
-            (
-                None,
-                Some(&b"model_size = \"base\"\nfireworks_api_key = 123\n"[..]),
-            ),
-            // No config_version and an invalid scalar: the probe's config
-            // warnings stay quiet, as in Python.
-            (Some("[llm]\nmodel = \"llama3\"\n"), None),
-            (Some("[cleanup]\nlevel = \"loud\"\n"), None),
-            (Some("config_version = 2\n\n[setup]\nversion = 0\n"), None),
-            (
-                Some("config_version = 2\n\n[stt]\nprovider = \" \"\nmodel = \"\"\n"),
-                None,
-            ),
-        ] {
-            let _ = std::fs::remove_file(sandbox.config());
-            let _ = std::fs::remove_file(&legacy_file);
-            if let Some(text) = config {
-                write_config(&sandbox, text);
-            }
-            if let Some(bytes) = legacy {
-                std::fs::write(&legacy_file, bytes).unwrap();
-            }
-            let before = std::fs::read(sandbox.config()).ok();
-            for args in [&["hub"][..], &["hub", "--page", "hot phrases"]] {
-                quiet(&sandbox.run_with(args, &env, ""));
-                runs += 1;
-            }
-            assert_eq!(
-                std::fs::read(sandbox.config()).ok(),
-                before,
-                "no config writes"
-            );
-            assert_eq!(
-                std::fs::read(&legacy_file).ok().as_deref(),
-                legacy,
-                "legacy file untouched"
-            );
-        }
-        assert_eq!(lines(&record, runs).len(), runs);
-        assert!(lines(&launched, 0).is_empty());
-
-        // An explicit choice of the preview probes it, then reports that
-        // LocalFlow isn't set up and opens the legacy window.
-        let _ = std::fs::remove_file(&legacy_file);
-        let _ = std::fs::remove_file(sandbox.config());
-        let mut gpui = env.to_vec();
-        gpui.push(("LOCALFLOW_UI", "gpui"));
-        for (args, env) in [
-            (&["hub"][..], &gpui[..]),
-            (&["hub", "--gpui", "--page", "home"][..], &env[..]),
-        ] {
-            let run = sandbox.run_with(args, env, "");
-            assert_eq!(
-                (code(&run), stdout(&run), stderr(&run)),
-                (
-                    0,
-                    String::new(),
-                    "lf: LocalFlow isn't set up yet (run lf setup); opening the legacy window.\n"
-                        .to_string()
-                ),
-                "{args:?}"
-            );
-            runs += 1;
-        }
-        assert_eq!(lines(&launched, 2), ["--help", "--help"]);
-        assert_eq!(lines(&record, runs).len(), runs);
-
-        // Set up without config_version and with an invalid scalar: the
-        // default opens the preview with no config warning from its probe,
-        // while an ordinary config command on the same file still warns.
-        let unversioned = "[setup]\nversion = 1\n\n[cleanup]\nlevel = \"loud\"\n";
-        write_config(&sandbox, unversioned);
-        quiet(&sandbox.run_with(&["hub"], &env, ""));
-        assert_eq!(lines(&launched, 4)[2..], ["--help", ""]);
-        assert_eq!(lines(&record, runs).len(), runs);
-        assert_eq!(
-            std::fs::read_to_string(sandbox.config()).unwrap(),
-            unversioned
-        );
-        let get = sandbox.run_with(&["config", "get", "cleanup.level"], &env, "");
-        assert_eq!((code(&get), stdout(&get)), (0, "light\n".to_string()));
-        assert!(
-            stderr(&get).contains("WARNING: missing config_version; assuming 2\n"),
-            "{}",
-            stderr(&get)
-        );
-        assert!(
-            stderr(&get).contains(
-                "WARNING: invalid config value for cleanup.level: 'loud'; using default\n"
-            ),
-            "{}",
-            stderr(&get)
-        );
-    }
-
-    #[test]
-    fn bare_hub_prefers_an_installed_preview_and_explicit_legacy_bypasses_it() {
-        let sandbox = Sandbox::new();
-        let venv = sandbox.root().join("venv");
-        let other = sandbox.root().join("other");
-        fake_python(&venv, false);
-        let record = fake_python(&other, true);
-        let path = other.join("bin");
-        let env = [
-            ("VIRTUAL_ENV", venv.to_str().unwrap()),
-            ("PATH", path.to_str().unwrap()),
-        ];
-        fn plus<'a>(
-            base: &[(&'a str, &'a str)],
-            extra: &[(&'a str, &'a str)],
-        ) -> Vec<(&'a str, &'a str)> {
-            let mut all = base.to_vec();
-            all.extend_from_slice(extra);
-            all
-        }
-        let quiet = |run: &Output| {
-            assert_eq!(
-                (code(run), stdout(run), stderr(run)),
-                (0, String::new(), String::new())
-            );
-        };
-        let launched = sandbox.root().join("desktop.txt");
-        let override_exe = sandbox.root().join("desktop").join("lf-desktop");
-        script(
-            &override_exe,
-            &format!(
-                "echo \"$*\" >> '{}'\nif [ \"$1\" = --help ]; then printf '%s' '{GOOD_HELP}'; exit 0; fi",
-                launched.display()
-            ),
-        );
-        let over = override_exe.to_str().unwrap();
-
-        let Some(root) = install_preview(&sandbox.home(), GOOD_HELP, &launched) else {
-            // No package on this platform: the default stays quietly legacy,
-            // even with an override.
-            quiet(&sandbox.run_with(
-                &["hub"],
-                &plus(&env, &[("LOCALFLOW_DESKTOP_BIN", over)]),
-                "",
-            ));
-            assert!(lines(&launched, 0).is_empty());
-            assert_eq!(lines(&record, 1), ["-m localflow.hub_window --page Home"]);
-            return;
-        };
-        // The default covers a set-up LocalFlow only (first run: see below).
-        write_config(&sandbox, "config_version = 2\n\n[setup]\nversion = 1\n");
-        // The installed package opens by default, with the closed argv.
-        quiet(&sandbox.run_with(&["hub"], &env, ""));
-        quiet(&sandbox.run_with(
-            &["hub", "--page", "models"],
-            &plus(&env, &[("LOCALFLOW_UI", " ")]),
-            "",
-        ));
-        assert_eq!(
-            lines(&launched, 4),
-            ["--help", "", "--help", "--page Models"]
-        );
-        // An explicit rollback never probes it, even with a sandbox request.
-        quiet(&sandbox.run_with(&["hub", "--legacy"], &env, ""));
-        quiet(&sandbox.run_with(
-            &["hub"],
-            &plus(
-                &env,
-                &[("LOCALFLOW_UI", "legacy"), ("LOCALFLOW_SANDBOX", "1")],
-            ),
-            "",
-        ));
-        assert_eq!(lines(&record, 2).len(), 2);
-        assert_eq!(lines(&launched, 4).len(), 4);
-        // A sandbox request with an installed package is refused, not downgraded.
-        let refused = sandbox.run_with(&["hub"], &plus(&env, &[("LOCALFLOW_SANDBOX", "true")]), "");
-        assert_eq!(code(&refused), 1);
-        assert!(stderr(&refused).starts_with("Error: LOCALFLOW_SANDBOX is set, and `lf` opens"));
-
-        // An old package is noticed once, then legacy opens once.
-        std::fs::remove_dir_all(&root).unwrap();
-        let old_help = "lf-desktop\n    --page <PAGE>  x\n";
-        assert!(install_preview(&sandbox.home(), old_help, &launched).is_some());
-        let old = sandbox.run_with(&["hub"], &env, "");
-        assert_eq!(
-            (code(&old), stderr(&old)),
-            (
-                0,
-                "lf: that lf-desktop is too old (update LocalFlow Preview) or isn't LocalFlow \
-                 Preview; opening the legacy window.\n"
-                    .into()
-            )
-        );
-        assert_eq!(lines(&launched, 5)[4], "--help");
-        assert_eq!(lines(&record, 3)[2], "-m localflow.hub_window --page Home");
-
-        // Without the package: quiet legacy, but an override alone is used.
-        std::fs::remove_dir_all(&root).unwrap();
-        quiet(&sandbox.run_with(&["hub"], &plus(&env, &[("LOCALFLOW_SANDBOX", "1")]), ""));
-        assert_eq!(lines(&record, 4).len(), 4);
-        quiet(&sandbox.run_with(
-            &["hub", "--page", "ask"],
-            &plus(&env, &[("LOCALFLOW_DESKTOP_BIN", over)]),
-            "",
-        ));
-        assert_eq!(lines(&launched, 7)[5..], ["--help", "--page Ask"]);
-        assert_eq!(lines(&record, 4).len(), 4);
     }
 }
 

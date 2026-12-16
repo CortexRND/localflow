@@ -47,8 +47,13 @@ def _assert_damaged_dmg_guidance(readme: str) -> None:
 def _build(tmp_path: Path, ref: str | None) -> Path:
     project = tmp_path / "project"
     (project / "scripts").mkdir(parents=True)
+    (project / "packaging" / "macos").mkdir(parents=True)
     shutil.copy(BUILD_SH, project / "scripts" / "build_mac_installer.sh")
     shutil.copy(ROOT / "install.sh", project / "install.sh")
+    shutil.copy(
+        ROOT / "packaging" / "macos" / "LocalFlow.icns",
+        project / "packaging" / "macos" / "LocalFlow.icns",
+    )
     env = {k: v for k, v in os.environ.items() if k != "LOCALFLOW_REF"}
     if ref is not None:
         env["LOCALFLOW_REF"] = ref
@@ -123,18 +128,30 @@ def test_launcher_is_valid_bash_with_pinned_ref(tmp_path: Path) -> None:
     assert BANNER in text
 
 
-def test_icon_is_omitted_off_macos_and_script_reuses_appbundle_generator(
+def test_icon_is_copied_from_packaging_and_missing_icon_fails(
     tmp_path: Path,
 ) -> None:
-    project = _build(tmp_path, "v1.2.3")
+    project = _build(tmp_path / "with-icon", "v1.2.3")
     app = project / "dist" / APP
     plist = plistlib.loads((app / "Contents" / "Info.plist").read_bytes())
 
-    assert "CFBundleIconFile" not in plist
-    assert not list((app / "Contents" / "Resources").glob("*.icns"))
-    script = BUILD_SH.read_text(encoding="utf-8")
-    assert "_make_icns" in script
-    assert "CFBundleIconFile" in script
+    assert plist["CFBundleIconFile"] == "InstallLocalFlow"
+    icon = app / "Contents" / "Resources" / "InstallLocalFlow.icns"
+    assert icon.read_bytes() == (ROOT / "packaging" / "macos" / "LocalFlow.icns").read_bytes()
+
+    missing = tmp_path / "missing-icon"
+    (missing / "scripts").mkdir(parents=True)
+    shutil.copy(BUILD_SH, missing / "scripts" / "build_mac_installer.sh")
+    shutil.copy(ROOT / "install.sh", missing / "install.sh")
+    result = subprocess.run(
+        [BASH, str(missing / "scripts" / "build_mac_installer.sh")],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "Missing installer icon" in result.stderr
+    assert not (missing / "dist" / "LocalFlow-Installer-mac.zip").exists()
 
 
 @pytest.mark.parametrize("in_git", [False, True])
@@ -261,8 +278,13 @@ def _darwin_build(
     """
     project = tmp_path / project_name
     (project / "scripts").mkdir(parents=True)
+    (project / "packaging" / "macos").mkdir(parents=True)
     shutil.copy(BUILD_SH, project / "scripts" / "build_mac_installer.sh")
     shutil.copy(ROOT / "install.sh", project / "install.sh")
+    shutil.copy(
+        ROOT / "packaging" / "macos" / "LocalFlow.icns",
+        project / "packaging" / "macos" / "LocalFlow.icns",
+    )
     stubs = tmp_path / "stubs"
     stubs.mkdir()
     stub_names = ("uname", "lipo", "codesign", "hdiutil", "sleep")

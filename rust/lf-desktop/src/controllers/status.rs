@@ -36,7 +36,7 @@ pub fn shortcut_note(macos: bool) -> &'static str {
     if macos {
         "Global shortcuts are handled by the LocalFlow app (with Accessibility permission), not by this window."
     } else {
-        "Global shortcuts are handled by the LocalFlow runtime, not by this window; on Linux they depend on the Python runtime and your desktop session (X11)."
+        "Global shortcuts are handled by the LocalFlow runtime, not by this window; on Linux they depend on your desktop session (X11)."
     }
 }
 

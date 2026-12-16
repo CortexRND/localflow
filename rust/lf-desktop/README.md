@@ -984,20 +984,18 @@ Error) and, when expanded, a preview of the result. Follow-up questions send
 the last three answered turns as context.
 
 - **Finding the server.** `LOCALFLOW_MCP_BIN` may be set to an absolute path to
-  `localflow-mcp`, to `lf` (run as `lf mcp`) or to a Python interpreter (run as
-  `python -m localflow.mcp_server`). The file name decides which. When it is set,
-  nothing else is tried. An absolute path that doesn't exist counts as not
-  installed; any other unusable value (relative, a directory, not executable)
-  is an error, and `LOCALFLOW_MCP_BIN=off` turns the tools off. Without it,
-  Ask looks beside the `lf-desktop` executable and then in the absolute `PATH` directories for
-  `localflow-mcp`, then for `lf` (only next to a `localflow` entry point, so an
-  unrelated `lf` is never started), then for `python3`/`python`. The server is
+  `localflow-mcp`. When it is set, nothing else is tried. An absolute path that
+  doesn't exist counts as not installed; any other unusable value (relative, a
+  directory, or not executable) is an error, and
+  `LOCALFLOW_MCP_BIN=off` turns the tools off. Without it, Ask looks beside the
+  `lf-desktop` executable and then in the absolute `PATH` directories for
+  `localflow-mcp`. The server is
   started without a shell, with fixed arguments, from its own directory, and
   with stderr discarded. A relative `LOCALFLOW_CONFIG` is made absolute against
   the desktop's working directory first, so the server reads the same config
   file (if that fails, the server isn't started and basic recall answers).
-- **Only the four tools.** A tool is used only if the server marks it read-only
-  and advertises the same input schema as `localflow/mcp_server.py`. Arguments
+- **Only the four tools.** A tool is used only if `localflow-mcp` marks it
+  read-only and advertises the expected input schema. Arguments
   are checked locally (types, enums, 200-character strings, `limit` at most 10).
   The model can't run commands, open files or reach URLs. The server's own
   instructions and tool descriptions are never given to the model. Tool results
@@ -1062,9 +1060,6 @@ the last three answered turns as context.
   and hides on the next mouse press on the page. A click still focuses (the
   composer shows its caret) but draws no ring or focus edge. Other pages show
   the ring on any focus.
-
-`LOCALFLOW_MCP_TEST_PYTHON=/abs/python cargo test … optional_real_python_server`
-also runs the client against the real Python server (with a temporary `HOME`).
 
 ## Known limitations
 

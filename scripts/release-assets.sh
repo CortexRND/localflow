@@ -3,8 +3,9 @@
 #   localflow-<ver>.tar.gz  git archive | gzip -n (no name or timestamp)
 #   localflow-<ver>.zip     git archive --format=zip
 #   SHA256SUMS              sha256sum format, covering both archives
-# <ver> is the tag without its leading "v" and must match pyproject.toml at
-# that tag. Both archives unpack into localflow-<ver>/.
+# <ver> is the tag without its leading "v" and must match rust/Cargo.toml
+# ([workspace.package]) and rust/lf-desktop/Cargo.toml ([package]) at that tag.
+# Both archives unpack into localflow-<ver>/.
 #
 # Usage: scripts/release-assets.sh <tag>        e.g. scripts/release-assets.sh v0.2.6
 #
@@ -31,10 +32,36 @@ if ! git rev-parse --verify --quiet "refs/tags/$tag^{commit}" >/dev/null; then
     exit 1
 fi
 
-tag_version="$(git show "refs/tags/$tag:pyproject.toml" \
-    | sed -n 's/^version *= *"\([^"]*\)".*/\1/p' | head -n 1)"
-if [[ "$tag_version" != "$version" ]]; then
-    echo "Tag $tag does not match pyproject.toml version '$tag_version' at that tag." >&2
+toml_section_version() {
+    local ref_path="$1" section="$2" content
+    content="$(git show "$ref_path")" || return 1
+    awk -v sec="$section" '
+        /^[[:space:]]*\[/ {
+            s = $0
+            sub(/^[[:space:]]*/, "", s)
+            sub(/[[:space:]]*(#.*)?$/, "", s)
+            in_sec = (s == sec)
+            next
+        }
+        !found && in_sec && /^[[:space:]]*version[[:space:]]*=[[:space:]]*"[^"]*"/ {
+            v = $0
+            sub(/^[^"]*"/, "", v)
+            sub(/".*$/, "", v)
+            print v
+            found = 1
+        }
+    ' <<< "$content"
+}
+
+workspace_version="$(toml_section_version "refs/tags/$tag:rust/Cargo.toml" "[workspace.package]")"
+if [[ "$workspace_version" != "$version" ]]; then
+    echo "Tag $tag does not match rust/Cargo.toml [workspace.package] version '$workspace_version' at that tag." >&2
+    exit 1
+fi
+
+desktop_version="$(toml_section_version "refs/tags/$tag:rust/lf-desktop/Cargo.toml" "[package]")"
+if [[ "$desktop_version" != "$version" ]]; then
+    echo "Tag $tag does not match rust/lf-desktop/Cargo.toml [package] version '$desktop_version' at that tag." >&2
     exit 1
 fi
 

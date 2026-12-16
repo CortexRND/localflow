@@ -1,14 +1,10 @@
-//! Command-line grammar. Names, flags, defaults and hidden commands follow
-//! `localflow/cli.py`.
+//! Command-line grammar for the LocalFlow CLI (`lf` / `lf-rs`).
 
 use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
-/// Optional Rust client for LocalFlow's local config, dictionary and history.
-///
-/// The Python `lf` command remains the default LocalFlow CLI; this binary
-/// reads and writes the same local files.
+/// Command-line client for LocalFlow's local config, dictionary, history, and runtime.
 #[derive(Debug, Parser)]
 #[command(name = "lf-rs", version, propagate_version = true)]
 pub struct Cli {
@@ -76,25 +72,12 @@ pub enum Command {
     /// Ask a question across your dictations, meeting transcripts and notes.
     #[command(hide = true)]
     Recall(RecallArgs),
-    /// Open the native history and settings hub.
+    /// Open the native desktop app (`lf-desktop`).
     #[command(args_override_self = true)]
     Hub {
         /// Hub page to open.  [default: Home]
         #[arg(long, value_name = "PAGE", allow_hyphen_values = true)]
         page: Option<String>,
-        /// Open the native GPUI app (LocalFlow on macOS, LocalFlow Preview on
-        /// Linux and Windows) instead of the legacy window. Without this flag,
-        /// the default LocalFlow app on macOS opens for every window, setup
-        /// included; elsewhere only lf hub and lf phrases use it, once
-        /// LocalFlow is set up and the preview is installed; setup and first
-        /// run stay legacy. No screen-reader support yet: use --legacy (or
-        /// LOCALFLOW_UI=legacy bash install.sh on macOS).
-        #[arg(long)]
-        gpui: bool,
-        /// Open the legacy window (also used when the native app isn't
-        /// installed).
-        #[arg(long)]
-        legacy: bool,
     },
     /// Print the API token (for a phone bookmark or an iOS Shortcut).
     Token,
@@ -191,6 +174,8 @@ pub enum SpeakersCommand {
         #[arg(long = "json")]
         json: bool,
     },
+    /// Download and verify the speaker-label models into the Hugging Face cache.
+    Download,
     /// List enrolled voices: name, samples, enrolled at, voice model.
     List {
         /// Print the server JSON (includes ids).

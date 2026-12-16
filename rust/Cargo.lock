@@ -1806,7 +1806,6 @@ dependencies = [
  "caseless",
  "chrono",
  "clap",
- "flate2",
  "lf-agent",
  "lf-agents",
  "lf-ask",

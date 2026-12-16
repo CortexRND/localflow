@@ -5,8 +5,8 @@ use anyhow::Result;
 use lf_core::config;
 use lf_providers::pyfmt::py_repr;
 use lf_server::api::{self, STT_IDS};
-use lf_stt::{model_storage, setup_downloads};
-use serde_json::{json, Value};
+use lf_stt::{factory, model_storage, setup_downloads};
+use serde_json::json;
 
 use crate::args::{SttCommand, SttDevice};
 #[cfg(test)]
@@ -34,50 +34,33 @@ fn unknown_provider(provider: &str, ids: &[&str]) -> String {
     ))
 }
 
-fn provider_ids(probe: &Value) -> Vec<&str> {
+fn provider_ids() -> Vec<&'static str> {
     let mut ids = STT_IDS.to_vec();
-    if let Some(plugins) = probe["plugins"].as_object() {
-        ids.extend(plugins.keys().map(String::as_str));
-    }
     ids.sort_unstable();
-    ids.dedup();
     ids
 }
 
-fn runtime_module(provider: &str) -> &str {
-    match provider {
-        "faster-whisper" => "faster_whisper",
-        "mlx-whisper" => "mlx_whisper",
-        "parakeet" => "parakeet_mlx",
-        _ => "",
-    }
+fn provider_available(id: &str) -> bool {
+    (id != "mlx-whisper" || cfg!(all(target_os = "macos", target_arch = "aarch64")))
+        && factory::backend_available(id)
 }
 
 fn list(json_output: bool, io: &mut Io<'_>) -> Result<()> {
     let config = config::load_config()?;
     let provider = api::resolve_stt_provider(config.field_str("stt_backend").unwrap_or("auto"));
-    let probe = probe_python("list", provider);
-    crashed(&probe, io)?;
-    let ids = provider_ids(&probe);
+    let ids = provider_ids();
     let providers = ids
         .iter()
         .map(|&id| {
-            let (offline, available) = if STT_IDS.contains(&id) {
-                let available = (id == "faster-whisper" || cfg!(target_os = "macos"))
-                    && probe["modules"][runtime_module(id)]
-                        .as_bool()
-                        .unwrap_or(false);
-                (Value::Bool(true), available)
-            } else {
-                (probe["plugins"][id].clone(), true)
-            };
-            json!({"id": id, "offline": offline, "available": available})
+            json!({
+                "id": id,
+                "offline": true,
+                "available": provider_available(id),
+            })
         })
         .collect::<Vec<_>>();
     let mut selected = if STT_IDS.contains(&provider) {
         api::models(&config, "stt", provider, None)
-    } else if ids.contains(&provider) {
-        probe["selected"].clone()
     } else {
         json!({"models": [], "error": unknown_provider(provider, &ids)})
     };
@@ -106,7 +89,6 @@ fn list(json_output: bool, io: &mut Io<'_>) -> Result<()> {
         }
     }
     if let Some(error) = selected["error"].as_str().filter(|s| !s.is_empty()) {
-        // console.print(f"[red]error:[/red] {error}")
         let console = Console::detect();
         write!(
             io.out,
@@ -119,16 +101,9 @@ fn list(json_output: bool, io: &mut Io<'_>) -> Result<()> {
 
 fn select(provider: &str, model: Option<String>, device: SttDevice, io: &mut Io<'_>) -> Result<()> {
     let selected = api::resolve_stt_provider(provider);
-    if !STT_IDS.contains(&selected) {
-        let probe = probe_python("use", selected);
-        crashed(&probe, io)?;
-        let ids = provider_ids(&probe);
-        if !ids.contains(&selected) {
-            return fail(unknown_provider(selected, &ids));
-        }
-        if let Some(error) = probe["error"].as_str() {
-            return fail(error);
-        }
+    let ids = provider_ids();
+    if !ids.contains(&selected) {
+        return fail(unknown_provider(selected, &ids));
     }
     let config = config::load_config()?;
     let updated = config::apply_config_update(
@@ -151,52 +126,63 @@ fn select(provider: &str, model: Option<String>, device: SttDevice, io: &mut Io<
 }
 
 fn download(model_id: &str, io: &mut Io<'_>) -> Result<()> {
-    let Some(repo) = model_storage::python_catalog_repo(model_id) else {
-        return fail(format!("unknown speech model: {model_id}"));
-    };
-    let apple_runtime = if model_id.starts_with("mlx-") {
-        Some(("mlx", "mlx-whisper"))
-    } else if model_id == "parakeet-v2" {
-        Some(("parakeet", "parakeet"))
-    } else {
-        None
-    };
-    if let Some((extra, provider)) = apple_runtime {
-        let probe = probe_python("runtime", provider);
-        crashed(&probe, io)?;
-        if probe["modules"][runtime_module(provider)] != true {
-            return fail(format!("install the runtime: pip install -e '.[{extra}]'"));
+    let (repo, native_target) = if let Some(size) = model_id.strip_prefix("mlx-") {
+        if model_storage::mlx_repo(size).is_none() {
+            return fail(format!("unknown speech model: {model_id}"));
         }
-        let apple_silicon = probe["apple_silicon"]
-            .as_bool()
-            .unwrap_or(cfg!(all(target_os = "macos", target_arch = "aarch64")));
-        if !apple_silicon {
+        if !factory::backend_available("mlx-whisper") {
+            return fail("mlx-whisper runtime is not compiled into this build.");
+        }
+        if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
             return fail(format!("{model_id} is only available on Apple Silicon."));
         }
-    }
+        let native =
+            setup_downloads::native_model("whisper-cpp", size).map_err(CliError::Failed)?;
+        (None, Some(native))
+    } else if model_id == "parakeet-v2" {
+        if !factory::backend_available("parakeet") {
+            return fail("parakeet runtime is not compiled into this build.");
+        }
+        if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+            return fail(format!("{model_id} is only available on Apple Silicon."));
+        }
+        let native =
+            setup_downloads::native_model("parakeet-onnx", "parakeet").map_err(CliError::Failed)?;
+        (None, Some(native))
+    } else {
+        let Some(repo) = model_storage::python_catalog_repo(model_id) else {
+            return fail(format!("unknown speech model: {model_id}"));
+        };
+        (Some(repo), None)
+    };
     let endpoint = env::var("HF_ENDPOINT").unwrap_or_else(|_| "https://huggingface.co".into());
     let cache = model_storage::hf_hub_cache(None);
     let mut progress = None;
     let terminal = std::io::stdout().is_terminal();
     let ascii = legacy_windows_console();
     let width = console_width(ascii);
-    let result = setup_downloads::download_snapshot(
-        &repo,
-        &cache,
-        &endpoint,
-        |done, total| {
-            progress = Some((done, total));
-            if terminal {
-                let _ = write!(
-                    io.out,
-                    "\r\x1b[2K{}",
-                    progress_line(model_id, progress, width, ascii)
-                );
-                let _ = io.out.flush();
-            }
-        },
-        ctrl_c(),
-    );
+    let mut on_progress = |done, total| {
+        progress = Some((done, total));
+        if terminal {
+            let _ = write!(
+                io.out,
+                "\r\x1b[2K{}",
+                progress_line(model_id, progress, width, ascii)
+            );
+            let _ = io.out.flush();
+        }
+    };
+    let result = if let Some(native) = native_target {
+        setup_downloads::download_native_model(&native, &cache, &endpoint, on_progress, ctrl_c())
+    } else {
+        setup_downloads::download_snapshot(
+            repo.as_deref().unwrap_or_default(),
+            &cache,
+            &endpoint,
+            &mut on_progress,
+            ctrl_c(),
+        )
+    };
     if terminal && progress.is_some() {
         write!(io.out, "\r\x1b[2K")?;
     }
@@ -209,7 +195,6 @@ fn download(model_id: &str, io: &mut Io<'_>) -> Result<()> {
         .as_ref()
         .is_err_and(|error| error == setup_downloads::INTERRUPTED)
     {
-        // click: KeyboardInterrupt -> blank line + "Aborted!" on stderr, exit 1.
         outln!(io.err)?;
         outln!(io.err, "Aborted!")?;
         return Err(CliError::Exit(1).into());
@@ -288,193 +273,29 @@ fn progress_line(
     format!("{title} {bar} {percent:>3}% {detail} {remaining}")
 }
 
-const PROBE: &str = r#"
-import contextlib
-import dataclasses
-import importlib.metadata
-import importlib.util
-import json
-import platform
-import sys
-import traceback
-
-def available(module):
-    try:
-        return importlib.util.find_spec(module) is not None
-    except (ImportError, ValueError):
-        return False
-
-def crash(exc):
-    report = traceback.TracebackException.from_exception(exc)
-    del report.stack[0]
-    text = "".join(report.format())
-    return text if report.stack else "Traceback (most recent call last):\n" + text
-
-sys.stdout.write("lf-stt-probe:%d:" % available("localflow"))
-sys.stdout.flush()
-mode, selected = sys.argv[1:]
-result = {}
-if mode in ("runtime", "list"):
-    result["modules"] = {m: available(m) for m in ("faster_whisper", "mlx_whisper", "parakeet_mlx")}
-    result["apple_silicon"] = sys.platform == "darwin" and platform.machine() in ("arm64", "aarch64")
-entries = {}
-if mode in ("list", "use"):
-    builtins = ("faster-whisper", "mlx-whisper", "parakeet")
-    try:
-        group = importlib.metadata.entry_points()
-        if hasattr(group, "select"):
-            group = group.select(group="localflow.stt_providers")
-        else:
-            group = group.get("localflow.stt_providers", ())
-        for entry in group:
-            if entry.name not in builtins:
-                entries.setdefault(entry.name, entry)
-    except Exception as exc:
-        result["traceback"] = crash(exc)
-    result["plugins"] = dict.fromkeys(entries)
-with contextlib.redirect_stdout(sys.stderr):
-    if mode == "list":
-        for name in sorted(entries):
-            try:
-                result["plugins"][name] = entries[name].load().offline
-            except Exception as exc:
-                result["traceback"] = crash(exc)
-                break
-        if selected in entries and "traceback" not in result:
-            try:
-                models = [dataclasses.asdict(m) for m in entries[selected].load()().list_models()]
-                result["selected"] = {"models": models, "error": None}
-            except Exception as exc:
-                result["selected"] = {"models": [], "error": str(exc)}
-    elif mode == "use" and selected in entries:
-        try:
-            entries[selected].load()
-        except KeyError as exc:
-            result["error"] = str(exc)
-        except Exception as exc:
-            result["traceback"] = crash(exc)
-print(json.dumps(result))
-"#;
-
-// Availability and entry points describe the installed Python runtime, not Rust
-// engine features. Only probe that boundary; config, catalogs and downloads are native.
-// The interpreter LocalFlow is installed in answers, like the Python CLI; with no
-// such candidate, the first one that ran the probe does (crashes included).
-fn probe_python(mode: &str, provider: &str) -> Value {
-    let results = crate::python::candidates().into_iter().map(|interpreter| {
-        let output = crate::python::probe(&interpreter, PROBE)
-            .args([mode, provider])
-            .output()
-            .ok()?;
-        probe_result(output.status.code(), &output.stdout, &output.stderr)
-    });
-    choose(results)
-}
-
-/// The first answer from an interpreter with LocalFlow installed, else the
-/// first answer at all. Stops probing at the first LocalFlow answer.
-fn choose(results: impl IntoIterator<Item = Option<(bool, Value)>>) -> Value {
-    let mut first = None;
-    for (localflow, result) in results.into_iter().flatten() {
-        if localflow {
-            return result;
-        }
-        first.get_or_insert(result);
-    }
-    first.unwrap_or(Value::Null)
-}
-
-/// `None` when the interpreter could not start the probe (spawn or imports);
-/// otherwise whether it has LocalFlow installed and its answer. Any failure
-/// after the start is that answer, like Python's crash.
-fn probe_result(code: Option<i32>, stdout: &[u8], stderr: &[u8]) -> Option<(bool, Value)> {
-    let stdout = stdout.strip_prefix(b"lf-stt-probe:")?;
-    let (localflow, stdout) = match stdout {
-        [b'1', b':', rest @ ..] => (true, rest),
-        [b'0', b':', rest @ ..] => (false, rest),
-        _ => return None,
-    };
-    if code == Some(0) {
-        if let Ok(result) = serde_json::from_slice(stdout) {
-            return Some((localflow, result));
-        }
-    }
-    Some((
-        localflow,
-        json!({
-            "traceback": String::from_utf8_lossy(stderr),
-            "exit": code.filter(|&code| code != 0).unwrap_or(1),
-        }),
-    ))
-}
-
-/// Python lets a plug-in's exception escape click: traceback, exit 1.
-fn crashed(probe: &Value, io: &mut Io<'_>) -> Result<()> {
-    let Some(traceback) = probe["traceback"].as_str() else {
-        return Ok(());
-    };
-    write!(io.err, "{traceback}")?;
-    let code = probe["exit"]
-        .as_i64()
-        .and_then(|code| i32::try_from(code).ok());
-    Err(CliError::Exit(code.unwrap_or(1)).into())
-}
-
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
-    use super::{choose, effective_width, probe_result, progress_line};
+    use super::{effective_width, progress_line, provider_available, provider_ids};
 
     #[test]
-    fn only_interpreters_that_cannot_run_the_probe_are_skipped() {
-        assert_eq!(probe_result(Some(1), b"", b"SyntaxError"), None);
-        assert_eq!(probe_result(Some(0), b"{}", b""), None);
-        assert_eq!(probe_result(Some(0), b"lf-stt-probe:{}", b""), None);
+    fn native_stt_providers_match_compiled_backends() {
         assert_eq!(
-            probe_result(Some(0), b"lf-stt-probe:1:{\"plugins\": {}}\r\n", b""),
-            Some((true, json!({"plugins": {}})))
+            provider_ids(),
+            ["faster-whisper", "mlx-whisper", "parakeet"]
         );
         assert_eq!(
-            probe_result(Some(3), b"lf-stt-probe:0:", b"bye\n"),
-            Some((false, json!({"traceback": "bye\n", "exit": 3})))
+            provider_available("faster-whisper"),
+            lf_stt::factory::backend_available("faster-whisper")
         );
         assert_eq!(
-            probe_result(None, b"lf-stt-probe:1:", b""),
-            Some((true, json!({"traceback": "", "exit": 1})))
+            provider_available("parakeet"),
+            lf_stt::factory::backend_available("parakeet")
         );
         assert_eq!(
-            probe_result(Some(0), b"lf-stt-probe:0:", b"oops"),
-            Some((false, json!({"traceback": "oops", "exit": 1})))
+            provider_available("mlx-whisper"),
+            cfg!(all(target_os = "macos", target_arch = "aarch64"))
+                && lf_stt::factory::backend_available("mlx-whisper")
         );
-    }
-
-    #[test]
-    fn the_localflow_interpreter_answers() {
-        let other = json!({"plugins": {}});
-        let install = json!({"plugins": {"demo": false}});
-        let crash = json!({"traceback": "boom", "exit": 1});
-        let first = json!({"plugins": {"first": null}});
-        let answer = |localflow, value: &serde_json::Value| Some((localflow, value.clone()));
-        assert_eq!(
-            choose([None, answer(false, &other), answer(true, &install)]),
-            install
-        );
-        assert_eq!(
-            choose([answer(false, &other), answer(true, &crash), None]),
-            crash
-        );
-        assert_eq!(
-            choose([None, answer(false, &first), answer(false, &other)]),
-            first
-        );
-        assert_eq!(choose([None, None]), serde_json::Value::Null);
-        let mut probed = 0;
-        let results = [Some((true, json!(1))), Some((true, json!(2)))]
-            .into_iter()
-            .inspect(|_| probed += 1);
-        assert_eq!(choose(results), json!(1));
-        assert_eq!(probed, 1);
     }
 
     #[test]

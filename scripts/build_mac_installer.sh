@@ -81,33 +81,15 @@ rm -rf "$APP" "$DMG" "$ZIP" "$DIST/.staging"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$ROOT/install.sh" "$APP/Contents/Resources/install.sh"
 
-# Optional icon: reuse the generator in localflow/appbundle.py (stdlib only, so
-# no LocalFlow dependencies are needed). macOS only; silently omitted elsewhere.
-ICON_XML=""
-if [[ "$(uname -s)" == "Darwin" && -f "$ROOT/localflow/appbundle.py" ]]; then
-    icon_python="$(command -v python3 || true)"
-    # /usr/bin/python3 shows an install dialog without the Command Line Tools.
-    if [[ -n "$icon_python" ]] \
-        && { [[ "$icon_python" != /usr/bin/* ]] || xcode-select -p >/dev/null 2>&1; } \
-        && "$icon_python" - "$ROOT/localflow/appbundle.py" \
-            "$APP/Contents/Resources/InstallLocalFlow.icns" >/dev/null 2>&1 <<'PY'
-import importlib.util
-import sys
-from pathlib import Path
-
-spec = importlib.util.spec_from_file_location("lf_appbundle", sys.argv[1])
-module = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(module)
-raise SystemExit(0 if module._make_icns(Path(sys.argv[2])) else 1)
-PY
-    then
-        ICON_XML="    <key>CFBundleIconFile</key>
-    <string>InstallLocalFlow</string>"
-    else
-        rm -f "$APP/Contents/Resources/InstallLocalFlow.icns"
-        echo "Note: building without an icon." >&2
-    fi
+# Bundle icon: copy the checked-in macOS icon asset and fail loudly if missing.
+ICON_SRC="$ROOT/packaging/macos/LocalFlow.icns"
+if [[ ! -f "$ICON_SRC" ]]; then
+    echo "Missing installer icon: $ICON_SRC" >&2
+    exit 1
 fi
+cp "$ICON_SRC" "$APP/Contents/Resources/InstallLocalFlow.icns"
+ICON_XML="    <key>CFBundleIconFile</key>
+    <string>InstallLocalFlow</string>"
 
 cat >"$APP/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>

@@ -1,8 +1,6 @@
-//! `agent install|uninstall|status`: the hidden Python `lf agent` group
-//! (`cli._autostart_*`) over `localflow.platform.current().autostart_*`:
-//! a freedesktop autostart entry on Linux (`platform/linux.py`), a launchd
-//! LaunchAgent on macOS (`launchagent.py`, with `logfiles.trim_in_place`
-//! for its logs) and the HKCU `Run` value on Windows (`platform/win32.py`).
+//! `agent install|uninstall|status`: manages launch at login (a freedesktop
+//! autostart entry on Linux, a launchd LaunchAgent on macOS with log trimming,
+//! and the HKCU `Run` value on Windows).
 
 use std::env;
 use std::ffi::OsStr;
@@ -16,10 +14,11 @@ use anyhow::{anyhow, bail, Result};
 use lf_core::home::python_home;
 
 use crate::args::AgentCommand;
+use crate::desktop_launch::{self, Launcher};
 use crate::pyfmt::{plist_xml, py_strip, str_repr, Plist};
 use crate::pyfs::{mkdir_parents, unlink, write_text, PyOsError};
 use crate::richfmt::Console;
-use crate::{native, python, CliError, Io};
+use crate::{native, CliError, Io};
 
 const LABEL: &str = "com.cortexrnd.localflow";
 const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
@@ -160,19 +159,24 @@ fn autostart_path() -> Result<PathBuf> {
     Ok(base.join("autostart").join("localflow.desktop"))
 }
 
-/// `name` in the scripts directory of the Python LocalFlow install, which
-/// is `Path(sys.executable).parent / name` except below a Windows
-/// interpreter outside a virtualenv. Without an install nothing is
-/// installed: a native install's login job must not be replaced by one for
-/// a missing script.
-fn install_program(name: &str) -> Result<PathBuf> {
-    let script =
-        python::find_script().ok_or_else(|| RuntimeError(python::NO_INSTALL.to_string()))?;
-    Ok(script.with_file_name(name))
+/// Resolve the native `lf-desktop` executable for `platform`.
+fn install_program(platform: Platform) -> Result<PathBuf> {
+    let target = match platform {
+        Platform::Darwin => desktop_launch::Platform::Macos,
+        Platform::Linux => desktop_launch::Platform::Linux,
+        Platform::Win32 => desktop_launch::Platform::Windows,
+    };
+    let launcher = Launcher {
+        platform: Some(target),
+        ..Launcher::system()
+    };
+    launcher
+        .find_desktop()
+        .map_err(|notice| RuntimeError(notice.to_string()).into())
 }
 
 fn linux_install() -> Result<PathBuf> {
-    let program = install_program("localflow")?;
+    let program = install_program(Platform::Linux)?;
     let path = autostart_path()?;
     if let Some(parent) = path.parent() {
         mkdir_parents(parent)?;
@@ -282,15 +286,15 @@ fn launchctl<S: AsRef<OsStr>>(args: &[S]) -> Result<Launchctl> {
 }
 
 /// `launchagent.install`: write the plist, trim the logs and (re)load it.
-/// A native install owns the shared label (its Hub manages start on login),
-/// so neither its agent nor that of its `LocalFlow.app` is replaced.
+/// A native `LocalFlow.app` owns the shared label (its Settings manages start
+/// on login), so neither its agent nor that of its `LocalFlow.app` is replaced.
 fn darwin_install(io: &mut Io<'_>) -> Result<PathBuf> {
     let path = plist_path()?;
     let app = python_home()?.join("Applications").join("LocalFlow.app");
     if native::is_native_agent(&path) || native::is_native_app(&app) {
         return Err(RuntimeError(native::NATIVE_AGENT.to_string()).into());
     }
-    let program = install_program("localflow")?;
+    let program = install_program(Platform::Darwin)?;
     let logs = log_dir()?;
     if let Some(parent) = path.parent() {
         mkdir_parents(parent)?;
@@ -507,7 +511,7 @@ mod win32 {
     }
 
     pub(super) fn install() -> Result<PathBuf> {
-        let program = super::install_program("localflow.exe")?;
+        let program = super::install_program(super::Platform::Win32)?;
         let key = RunKey::open(KEY_SET_VALUE)?;
         let name = wide("localflow");
         let data = wide(&format!("\"{}\"", program.to_string_lossy()));

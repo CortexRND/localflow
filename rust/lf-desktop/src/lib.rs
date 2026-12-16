@@ -1,8 +1,6 @@
 //! LocalFlow native desktop app (GPUI).
 //!
-//! A parallel front end over the existing portable `lf-core` / `lf-ui` stores
-//! and HTTP adapters. It does not replace `lf-hub`, `lf hub` or the Python
-//! runtime; see `docs/gpui-migration.md` for the cutover gates.
+//! Built over the shared portable `lf-core` / `lf-ui` stores and HTTP adapters.
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 

@@ -1,25 +1,20 @@
-//! The native (Rust) macOS install that `setup install-app` and the darwin
-//! `agent install` must leave alone: the `LocalFlow.app` bundle written by
-//! `scripts/build_gpui_package.sh` (`lf-desktop`, or a pre-upgrade `lf-hub`
-//! bundle) and the login agent written by
-//! `scripts/macos_launchagent.sh`, which share their paths and label with the
-//! Python install's.
+//! Recognition of the native (Rust) macOS app bundle and login agent:
+//! the `LocalFlow.app` bundle written by `scripts/build_gpui_package.sh`
+//! (`lf-desktop`, or a pre-upgrade `lf-hub` bundle) and its LaunchAgent plist.
 
 use std::fs;
 use std::path::Path;
 
-/// Why `setup install-app` refuses to replace a native `LocalFlow.app`.
-pub(crate) const NATIVE_APP: &str = "~/Applications/LocalFlow.app is the native LocalFlow app; \
-     lf-rs will not replace it. To switch back to Python run: LOCALFLOW_RUNTIME=python ./install.sh";
+/// Why `setup install-app` refuses to overwrite a native `LocalFlow.app`.
+pub(crate) const NATIVE_APP: &str =
+    "~/Applications/LocalFlow.app is the native LocalFlow app; reinstall or update it with install.sh.";
 
 /// Why `agent install` refuses to replace the native app's login agent.
 pub(crate) const NATIVE_AGENT: &str =
-    "the LocalFlow login agent belongs to the native LocalFlow app; \
-     lf-rs will not replace it. To switch back to Python run: LOCALFLOW_RUNTIME=python ./install.sh";
+    "the LocalFlow login agent belongs to the native LocalFlow app; manage start at login in LocalFlow Settings or reinstall with install.sh.";
 
-/// The native app's executables: the legacy AppKit Hub and the default GPUI
-/// app (`is_rust` in `scripts/macos_launchagent.sh`; Python
-/// `appbundle.NATIVE_EXECUTABLES`).
+/// The native app's executables: the current GPUI app (`lf-desktop`) and
+/// pre-upgrade `lf-hub` bundles.
 pub(crate) const NATIVE_EXECUTABLES: [&str; 2] = ["lf-hub", "lf-desktop"];
 
 /// A native bundle: its `Info.plist` has `LocalFlowRuntime` = `rust` (the

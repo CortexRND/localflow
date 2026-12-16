@@ -1128,49 +1128,106 @@ mod tests {
         assert!(acquire_main_app_at(temp.path(), Some("History")).is_err());
     }
 
-    #[cfg(unix)]
+    const CROSS_PROCESS_LOCK_DIR_ENV: &str = "LF_TEST_MAIN_APP_LOCK_DIR";
+
+    /// Helper invoked in a child subprocess by
+    /// `child_main_app_owner_excludes_parent_and_receives_the_page`.
     #[test]
-    fn python_main_app_owner_excludes_rust_and_receives_the_page() {
-        use std::io::{BufRead, BufReader};
-        use std::process::{Command, Stdio};
+    fn cross_process_main_app_lock_holder_helper() {
+        use std::io::{BufRead, Write};
+
+        let Some(dir) = std::env::var_os(CROSS_PROCESS_LOCK_DIR_ENV) else {
+            return;
+        };
+        let dir = PathBuf::from(dir);
+        let owner = acquire_main_app_at(&dir, None)
+            .unwrap()
+            .expect("child process must acquire main-app lock");
+        // Leading newline isolates markers from libtest's inline "test ... "
+        // prefix under RUST_TEST_THREADS=1.
+        let mut stdout = std::io::stdout().lock();
+        writeln!(stdout, "\nlf-lock-test:locked").unwrap();
+        stdout.flush().unwrap();
+
+        let mut stdin = std::io::stdin().lock();
+        let mut command = String::new();
+        stdin.read_line(&mut command).unwrap();
+        let page = RequestFile::new(&dir).consume_request(&now);
+        writeln!(stdout, "\nlf-lock-test:received:{}", page.unwrap_or("")).unwrap();
+        stdout.flush().unwrap();
+
+        // Hold the lock until the parent closes stdin.
+        command.clear();
+        let _ = stdin.read_line(&mut command);
+        drop(owner);
+    }
+
+    #[test]
+    fn child_main_app_owner_excludes_parent_and_receives_the_page() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::process::{Child, Command, Stdio};
+
+        struct ChildGuard(Option<Child>);
+        impl Drop for ChildGuard {
+            fn drop(&mut self) {
+                if let Some(mut child) = self.0.take() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+            }
+        }
 
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path().join(".localflow");
-        let mut python = Command::new("python3")
-            .args([
-                "-c",
-                r#"
-import sys
-sys.path.insert(0, sys.argv[1])
-from localflow.singleinstance import acquire
-lock = acquire('main-app')
-assert lock is not None
-print('locked', flush=True)
-sys.stdin.readline()
-lock.release()
-"#,
-            ])
-            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
-            .env("HOME", temp.path())
-            .env("LOCALFLOW_PLATFORM", "darwin")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut ready = String::new();
-        BufReader::new(python.stdout.take().unwrap())
-            .read_line(&mut ready)
-            .unwrap();
-        assert_eq!(ready.trim(), "locked");
+        let mut child = ChildGuard(Some(
+            Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "hub_route::tests::cross_process_main_app_lock_holder_helper",
+                    "--nocapture",
+                ])
+                .env(CROSS_PROCESS_LOCK_DIR_ENV, &dir)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        ));
+        let mut child_out = BufReader::new(child.0.as_mut().unwrap().stdout.take().unwrap());
+        let mut child_in = child.0.as_mut().unwrap().stdin.take().unwrap();
+
+        // Wait until the child confirms it holds the real OS lock.
+        let mut line = String::new();
+        loop {
+            line.clear();
+            let read = child_out.read_line(&mut line).unwrap();
+            assert!(read > 0, "child exited before acquiring lock");
+            if line.trim() == "lf-lock-test:locked" {
+                break;
+            }
+        }
+
+        // Parent is excluded across the process boundary and writes the routed page.
         assert!(acquire_main_app_at(&dir, Some("History"))
             .unwrap()
             .is_none());
-        assert_eq!(
-            RequestFile::new(&dir).consume_request(&now),
-            Some("History")
-        );
-        drop(python.stdin.take());
-        assert!(python.wait().unwrap().success());
+
+        // Ask the child owner to consume the routed page request and report it.
+        writeln!(child_in, "consume").unwrap();
+        child_in.flush().unwrap();
+        let received = loop {
+            line.clear();
+            let read = child_out.read_line(&mut line).unwrap();
+            assert!(read > 0, "child exited before reporting routed page");
+            if let Some(page) = line.trim().strip_prefix("lf-lock-test:received:") {
+                break page.to_string();
+            }
+        };
+        assert_eq!(received, "History");
+        assert_eq!(RequestFile::new(&dir).consume_request(&now), None);
+
+        // Closing stdin lets the child release the lock and exit cleanly.
+        drop(child_in);
+        assert!(child.0.take().unwrap().wait().unwrap().success());
         assert!(acquire_main_app_at(&dir, None).unwrap().is_some());
     }
 

@@ -1,20 +1,58 @@
-use lf_diarize::models::{model_path, DIAR_MODELS, SEGMENTATION};
+use lf_diarize::models::{model_path, repo_folder, DIAR_MODELS, SEGMENTATION};
+use std::collections::HashSet;
 use std::path::Path;
 
 #[test]
-fn catalog_matches_the_python_pins() {
-    let python = include_str!("../../../localflow/diarization/models.py");
+fn catalog_entries_are_well_formed_and_paths_match_layout() {
+    assert!(!DIAR_MODELS.is_empty());
+    let mut ids = HashSet::new();
     for model in DIAR_MODELS {
-        for value in [
-            model.id,
-            model.repo,
-            model.revision,
-            model.filename,
-            model.sha256,
-        ] {
-            assert!(python.contains(&format!("\"{value}\"")), "{value}");
-        }
-        assert!(python.contains(&format!("size_bytes={},", model.size_bytes)));
+        assert!(!model.id.is_empty());
+        assert!(ids.insert(model.id), "duplicate model id: {}", model.id);
+        assert!(!model.label.is_empty(), "empty label for {}", model.id);
+        assert!(!model.licence.is_empty(), "empty licence for {}", model.id);
+        let mut repo_parts = model.repo.split('/');
+        assert!(
+            matches!(
+                (repo_parts.next(), repo_parts.next(), repo_parts.next()),
+                (Some(org), Some(name), None) if !org.is_empty() && !name.is_empty()
+            ),
+            "invalid repo_id: {}",
+            model.repo
+        );
+        assert!(
+            !model.filename.is_empty() && !model.filename.contains('/'),
+            "invalid filename: {}",
+            model.filename
+        );
+        assert!(
+            model.revision.len() == 40
+                && model
+                    .revision
+                    .bytes()
+                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+            "invalid 40-char lowercase hex revision: {}",
+            model.revision
+        );
+        assert!(
+            model.sha256.len() == 64
+                && model
+                    .sha256
+                    .bytes()
+                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+            "invalid 64-char lowercase hex sha256: {}",
+            model.sha256
+        );
+        assert!(
+            model.size_bytes > 0,
+            "size_bytes must be > 0 for {}",
+            model.id
+        );
+        let expected = repo_folder(Path::new("/c"), &model)
+            .join("snapshots")
+            .join(model.revision)
+            .join(model.filename);
+        assert_eq!(model_path(Path::new("/c"), &model), expected);
     }
     assert_eq!(
         model_path(Path::new("/c"), &SEGMENTATION),

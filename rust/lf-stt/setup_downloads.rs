@@ -1,7 +1,7 @@
 //! Native engine artifacts in the standard, Python-compatible HF cache layout.
 use std::future::Future;
-use std::io::Write;
-use std::path::Path;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use fs2::FileExt;
@@ -123,22 +123,25 @@ impl NativeModel {
     ) -> Result<(), String> {
         let client = transfer::client(endpoint)?;
         let endpoint = endpoint.trim_end_matches('/');
-        let token = std::env::var("HF_TOKEN")
-            .ok()
-            .filter(|t| !t.is_empty())
-            .or_else(|| {
-                if files.is_none() {
-                    std::env::var_os("HF_TOKEN_PATH")
-                        .and_then(|path| std::fs::read_to_string(path).ok())
-                        .map(|token| token.trim().to_owned())
-                        .filter(|t| !t.is_empty())
-                        .or_else(|| hf_hub::Cache::from_env().token())
-                } else {
-                    hf_hub::Cache::new(root.into()).token()
-                }
-            });
-        let token =
-            token.filter(|_| files.is_some() || !hf_env_flag("HF_HUB_DISABLE_IMPLICIT_TOKEN"));
+        let endpoint_url = Url::parse(endpoint).map_err(|e| e.to_string())?;
+        let token = can_send_hf_token(&endpoint_url)
+            .then(|| {
+                std::env::var("HF_TOKEN")
+                    .ok()
+                    .filter(|t| !t.is_empty())
+                    .or_else(|| {
+                        if files.is_none() {
+                            std::env::var_os("HF_TOKEN_PATH")
+                                .and_then(|path| std::fs::read_to_string(path).ok())
+                                .map(|token| token.trim().to_owned())
+                                .filter(|t| !t.is_empty())
+                                .or_else(|| hf_hub::Cache::from_env().token())
+                        } else {
+                            hf_hub::Cache::new(root.into()).token()
+                        }
+                    })
+            })
+            .flatten();
         let request = |url| {
             let request = client.get(url);
             if let Some(token) = &token {
@@ -353,6 +356,371 @@ fn carry_forward_previous_snapshot(repo: &Path, target: &Metadata) -> Result<(),
 /// Error returned by [`download_snapshot`] when its `interrupt` resolved.
 pub const INTERRUPTED: &str = "Download interrupted.";
 
+/// Exact pinned Hugging Face file verified by byte size and lowercase SHA-256.
+#[derive(Clone, Copy, Debug)]
+pub struct PinnedBlob<'a> {
+    pub repo: &'a str,
+    pub revision: &'a str,
+    pub filename: &'a str,
+    pub size_bytes: u64,
+    pub sha256: &'a str,
+}
+
+fn is_lock_contended(err: &std::io::Error) -> bool {
+    err.kind() == std::io::ErrorKind::WouldBlock
+        || (err.raw_os_error().is_some()
+            && err.raw_os_error() == fs2::lock_contended_error().raw_os_error())
+}
+
+fn can_send_hf_token(url: &Url) -> bool {
+    url.scheme() == "https"
+        && url
+            .host_str()
+            .is_some_and(|host| host.eq_ignore_ascii_case("huggingface.co"))
+        && url.port_or_known_default() == Some(443)
+        && url.username().is_empty()
+        && url.password().is_none()
+        && !hf_env_flag("HF_HUB_DISABLE_IMPLICIT_TOKEN")
+}
+
+fn redacted_url(url: &Url) -> String {
+    let mut clean = url.clone();
+    let _ = clean.set_username("");
+    let _ = clean.set_password(None);
+    clean.to_string()
+}
+
+fn ensure_plain_dir_chain(root: &Path, segments: &[&str]) -> Result<PathBuf, String> {
+    let mut current = root.to_path_buf();
+    std::fs::create_dir_all(&current)
+        .map_err(|e| format!("could not create {}: {e}", current.display()))?;
+    for segment in segments {
+        current.push(segment);
+        match std::fs::symlink_metadata(&current) {
+            Ok(meta) if meta.file_type().is_dir() => {}
+            Ok(_) => {
+                return Err(format!(
+                    "The model cache folder isn't a plain folder: {}",
+                    current.display()
+                ));
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                match std::fs::create_dir(&current) {
+                    Ok(()) => {}
+                    Err(create_err) if create_err.kind() == std::io::ErrorKind::AlreadyExists => {
+                        match std::fs::symlink_metadata(&current) {
+                            Ok(meta) if meta.file_type().is_dir() => {}
+                            Ok(_) => {
+                                return Err(format!(
+                                    "The model cache folder isn't a plain folder: {}",
+                                    current.display()
+                                ));
+                            }
+                            Err(inspect_err) => {
+                                return Err(format!(
+                                    "could not inspect {}: {inspect_err}",
+                                    current.display()
+                                ));
+                            }
+                        }
+                    }
+                    Err(create_err) => {
+                        return Err(format!(
+                            "could not create {}: {create_err}",
+                            current.display()
+                        ));
+                    }
+                }
+            }
+            Err(err) => return Err(format!("could not inspect {}: {err}", current.display())),
+        }
+    }
+    Ok(current)
+}
+
+#[cfg(windows)]
+#[allow(clippy::permissions_set_readonly_false)]
+fn clear_readonly_if_file(path: &Path) -> Result<(), String> {
+    // Windows only: clears FILE_ATTRIBUTE_READONLY so atomic replace/remove works;
+    // does not widen POSIX permissions.
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if meta.file_type().is_file() && meta.permissions().readonly() {
+            let mut perms = meta.permissions();
+            perms.set_readonly(false);
+            std::fs::set_permissions(path, perms).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn clear_readonly_if_file(_path: &Path) -> Result<(), String> {
+    Ok(())
+}
+
+fn file_sha256_matches(path: &Path, expected_hex: &str) -> Result<bool, String> {
+    let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut digest = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        digest.update(&buf[..n]);
+    }
+    Ok(format!("{:x}", digest.finalize()) == expected_hex)
+}
+
+/// Download a single pinned public blob into the standard HF hub cache layout.
+///
+/// Validates all path segments and the HTTP(S) `endpoint` before touching disk,
+/// refuses symlinked cache subdirectories or targets, serializes concurrent
+/// downloads via `.locks/<repo>/<sha256>.lock`, enforces exact `size_bytes` and
+/// lowercase SHA-256 before persisting, and sends `HF_TOKEN` only to
+/// `https://huggingface.co` when `HF_HUB_DISABLE_IMPLICIT_TOKEN` is unset.
+pub fn download_pinned_blob(
+    blob: &PinnedBlob<'_>,
+    root: &Path,
+    endpoint: &str,
+) -> Result<PathBuf, String> {
+    if !valid_repo_id(blob.repo) {
+        return Err("Invalid HF model repository ID.".into());
+    }
+    if !hex(blob.revision, 40) {
+        return Err("Invalid HF commit hash.".into());
+    }
+    if blob.filename.is_empty() || !valid_artifact_path(blob.filename) {
+        return Err(format!("Invalid model artifact path: {}", blob.filename));
+    }
+    if !hex(blob.sha256, 64) || blob.sha256.bytes().any(|b| b.is_ascii_uppercase()) {
+        return Err(format!("Invalid SHA-256 digest for {}", blob.filename));
+    }
+    let client = transfer::client(endpoint)?;
+    let mut url = Url::parse(endpoint).map_err(|e| e.to_string())?;
+    {
+        let mut segments = url
+            .path_segments_mut()
+            .map_err(|_| "Invalid HF endpoint.")?;
+        segments.pop_if_empty();
+        segments.extend(blob.repo.split('/'));
+        segments.push("resolve");
+        segments.push(blob.revision);
+        segments.extend(blob.filename.split('/'));
+    }
+    if hf_offline_mode() {
+        return Err(format!(
+            "cannot download {}: HF_HUB_OFFLINE is enabled",
+            blob.filename
+        ));
+    }
+
+    let folder_name = model_storage::repo_folder_name(blob.repo);
+    let blobs_dir = ensure_plain_dir_chain(root, &[&folder_name, "blobs"])?;
+    let mut snapshot_segments: Vec<&str> = vec![&folder_name, "snapshots", blob.revision];
+    let file_parts: Vec<&str> = blob.filename.split('/').collect();
+    if file_parts.len() > 1 {
+        snapshot_segments.extend_from_slice(&file_parts[..file_parts.len() - 1]);
+    }
+    let snapshot_parent = ensure_plain_dir_chain(root, &snapshot_segments)?;
+    let locks_dir = ensure_plain_dir_chain(root, &[".locks", &folder_name])?;
+
+    let lock_path = locks_dir.join(format!("{}.lock", blob.sha256));
+    if let Ok(meta) = std::fs::symlink_metadata(&lock_path) {
+        if !meta.file_type().is_file() {
+            return Err(format!(
+                "The model cache lock isn't a plain file: {}",
+                lock_path.display()
+            ));
+        }
+    }
+    let cancel = AtomicBool::new(false);
+    let blob_path = blobs_dir.join(blob.sha256);
+    let destination = snapshot_parent.join(file_parts[file_parts.len() - 1]);
+    let token = can_send_hf_token(&url)
+        .then(|| std::env::var("HF_TOKEN").ok().filter(|t| !t.is_empty()))
+        .flatten();
+
+    transfer::run(&cancel, async {
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+            .map_err(|e| format!("could not open {}: {e}", lock_path.display()))?;
+        loop {
+            match lock.try_lock_exclusive() {
+                Ok(()) => break,
+                Err(e) if is_lock_contended(&e) => {
+                    tokio_sleep().await;
+                }
+                Err(e) => return Err(format!("could not lock {}: {e}", lock_path.display())),
+            }
+        }
+
+        let already_valid = match std::fs::symlink_metadata(&blob_path) {
+            Ok(meta) if meta.file_type().is_file() => {
+                meta.len() == blob.size_bytes && file_sha256_matches(&blob_path, blob.sha256)?
+            }
+            Ok(_) => {
+                return Err(format!(
+                    "The model cache blob isn't a plain file: {}",
+                    blob_path.display()
+                ));
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+            Err(err) => {
+                return Err(format!("could not inspect {}: {err}", blob_path.display()));
+            }
+        };
+
+        if !already_valid {
+            let mut request = client.get(url.clone());
+            if let Some(token) = &token {
+                request = request.bearer_auth(token);
+            }
+            let mut response = request.send().await.map_err(|e| transfer::error(&e))?;
+            let status = response.status();
+            if !status.is_success() {
+                return Err(format!(
+                    "HTTP {} for {}",
+                    status.as_u16(),
+                    redacted_url(&url)
+                ));
+            }
+            let mut temporary = tempfile::NamedTempFile::new_in(&blobs_dir)
+                .map_err(|e| format!("could not create temp file: {e}"))?;
+            let mut digest = Sha256::new();
+            let mut written = 0u64;
+            while let Some(chunk) = response.chunk().await.map_err(|e| transfer::error(&e))? {
+                written = written
+                    .checked_add(chunk.len() as u64)
+                    .ok_or_else(|| "Download size overflow.".to_string())?;
+                if written > blob.size_bytes {
+                    return Err(format!(
+                        "{} size mismatch: expected {} bytes, received more than {} bytes",
+                        blob.filename, blob.size_bytes, blob.size_bytes
+                    ));
+                }
+                temporary
+                    .write_all(&chunk)
+                    .map_err(|e| format!("could not write {}: {e}", blob.filename))?;
+                digest.update(&chunk);
+            }
+            if written != blob.size_bytes {
+                return Err(format!(
+                    "{} size mismatch: expected {} bytes, got {written} bytes",
+                    blob.filename, blob.size_bytes
+                ));
+            }
+            let actual = format!("{:x}", digest.finalize());
+            if actual != blob.sha256 {
+                return Err(format!(
+                    "{} SHA-256 mismatch: expected {}, got {actual}",
+                    blob.filename, blob.sha256
+                ));
+            }
+            temporary
+                .as_file()
+                .sync_all()
+                .map_err(|e| format!("could not sync {}: {e}", blob.filename))?;
+            clear_readonly_if_file(&blob_path)?;
+            temporary
+                .persist(&blob_path)
+                .map_err(|e| format!("could not save {}: {}", blob_path.display(), e.error))?;
+        }
+
+        if let Ok(meta) = std::fs::symlink_metadata(&destination) {
+            if meta.file_type().is_dir() {
+                return Err(format!(
+                    "The model cache pointer isn't a file: {}",
+                    destination.display()
+                ));
+            }
+            clear_readonly_if_file(&destination)?;
+            std::fs::remove_file(&destination)
+                .map_err(|e| format!("could not remove {}: {e}", destination.display()))?;
+        }
+        let mut relative = PathBuf::new();
+        for _ in 0..=file_parts.len() {
+            relative.push("..");
+        }
+        relative.push("blobs");
+        relative.push(blob.sha256);
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&relative, &destination)
+            .map_err(|e| format!("could not link {}: {e}", destination.display()))?;
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_file(&relative, &destination)
+            .or_else(|_| std::fs::hard_link(&blob_path, &destination))
+            .or_else(|_| std::fs::copy(&blob_path, &destination).map(|_| ()))
+            .map_err(|e| format!("could not link {}: {e}", destination.display()))?;
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = relative;
+            std::fs::hard_link(&blob_path, &destination)
+                .or_else(|_| std::fs::copy(&blob_path, &destination).map(|_| ()))
+                .map_err(|e| format!("could not link {}: {e}", destination.display()))?;
+        }
+        Ok(destination)
+    })
+}
+
+fn run_with_interrupt(
+    repo: &str,
+    files: Option<&[String]>,
+    root: &Path,
+    endpoint: &str,
+    progress: impl FnMut(u64, u64),
+    interrupt: impl Future<Output = ()>,
+) -> Result<(), String> {
+    let cancel = AtomicBool::new(false);
+    transfer::run(&cancel, async {
+        let mut interrupt = std::pin::pin!(interrupt);
+        let mut operation = std::pin::pin!(async {
+            let result =
+                NativeModel::download_inner(repo, files, root, endpoint, progress, &cancel).await;
+            // A signal during the final ref write still aborts (the completed cache entry is kept).
+            transfer::checkpoint().await;
+            result
+        });
+        std::future::poll_fn(|cx| {
+            if interrupt.as_mut().poll(cx).is_ready() {
+                return std::task::Poll::Ready(Err(INTERRUPTED.to_owned()));
+            }
+            operation.as_mut().poll(cx)
+        })
+        .await
+    })
+}
+
+/// Download a resolved [`NativeModel`]'s GGML/ONNX files into the shared HF cache
+/// with offline-mode checking and Ctrl+C interruption support.
+pub fn download_native_model(
+    model: &NativeModel,
+    root: &Path,
+    endpoint: &str,
+    progress: impl FnMut(u64, u64),
+    interrupt: impl Future<Output = ()>,
+) -> Result<(), String> {
+    model.validate()?;
+    if hf_offline_mode() {
+        return Err(format!(
+            "Cannot download {}: offline mode is enabled. To disable it, please unset the `HF_HUB_OFFLINE` environment variable.",
+            model.repo
+        ));
+    }
+    run_with_interrupt(
+        &model.repo,
+        Some(&model.files),
+        root,
+        endpoint,
+        progress,
+        interrupt,
+    )
+}
+
 /// Download an entire Python STT catalog repository into the shared HF cache.
 ///
 /// `interrupt` is polled first and before every step of the transfer, so a
@@ -373,25 +741,7 @@ pub fn download_snapshot(
     if !valid_repo_id(repo) {
         return Err("Invalid HF model repository ID.".into());
     }
-    let cancel = AtomicBool::new(false);
-    transfer::run(&cancel, async {
-        let mut interrupt = std::pin::pin!(interrupt);
-        let mut operation = std::pin::pin!(async {
-            let result =
-                NativeModel::download_inner(repo, None, root, endpoint, progress, &cancel).await;
-            // A signal during the final ref write still aborts, as in Python
-            // (the completed cache entry is kept).
-            transfer::checkpoint().await;
-            result
-        });
-        std::future::poll_fn(|cx| {
-            if interrupt.as_mut().poll(cx).is_ready() {
-                return std::task::Poll::Ready(Err(INTERRUPTED.to_owned()));
-            }
-            operation.as_mut().poll(cx)
-        })
-        .await
-    })
+    run_with_interrupt(repo, None, root, endpoint, progress, interrupt)
 }
 
 fn valid_artifact_path(name: &str) -> bool {

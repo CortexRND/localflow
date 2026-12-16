@@ -2177,7 +2177,6 @@ impl Shell {
             let _ = handle.update(cx, |_, window, _| window.focus(&focus));
         });
         let downloads = self.cx.services.downloads.clone();
-        let retry = self.cx.services.retry.clone();
         let engine = self.engine.take();
         cx.spawn(async move |this, cx| {
             let (jobs_stopped, engine_outcome, engine) = cx
@@ -2186,9 +2185,6 @@ impl Shell {
                     // Downloads are cancelled; deletions and persistent writes
                     // (keys, provider, setup, settings) are waited for.
                     downloads.cancel_all();
-                    if let Some(python) = retry.python() {
-                        python.stop();
-                    }
                     let jobs_stopped = downloads.wait_idle(Duration::from_secs(3))
                         && lf_ui::shutdown::wait_for_pending_writes(Duration::from_secs(3));
                     let (outcome, engine) = match engine {
@@ -2655,7 +2651,7 @@ pub(crate) fn pick_font(cx: &App) -> SharedString {
     ".SystemUIFont".into()
 }
 
-/// How [`run`] ended, for the process exit status. Launchers (`lf --gpui`)
+/// How [`run`] ended, for the process exit status. Launchers (`lf hub`)
 /// read exit 0 as "a window is up or the request was handed to the open one",
 /// so a window that never opened must not be 0.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -4885,9 +4881,9 @@ mod history_layout_tests {
 
     /// The failure from the bug report screenshot, verbatim.
     const REPORTED_ERROR: &str = "the Whisper tiny model isn't downloaded \
-        (ggerganov/whisper.cpp/ggml-tiny.bin), and the 'lf' found isn't a Python LocalFlow \
-        app that can retry. Download a Whisper model in Models & keys or install the Python \
-        LocalFlow app, then try again.";
+        (ggerganov/whisper.cpp/ggml-tiny.bin), and no cached native model weights were \
+        found for this dictation. Download a Whisper model in Models & keys or pick another \
+        model there, then try again.";
 
     /// The short transcript of the row in the bug report screenshot.
     const SHORT_TEXT: &str = "fixture final before retry";

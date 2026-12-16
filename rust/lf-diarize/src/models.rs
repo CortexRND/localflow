@@ -1,5 +1,5 @@
-//! The B6 speaker-label models (`localflow/diarization/models.py` `DIAR_MODELS`),
-//! read from the Hugging Face hub cache at their pinned revision.
+//! The speaker-label models (`DIAR_MODELS`), read from the Hugging Face hub
+//! cache at their pinned revision.
 //!
 //! Read-only: nothing here downloads, and nothing deletes a file that fails
 //! verification (`lf speakers download` owns repair and eviction).

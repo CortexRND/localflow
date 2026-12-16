@@ -468,7 +468,6 @@ fn real_launch_agent(caps: &Capabilities) -> Arc<dyn lf_ui::setup_flow::LaunchAg
 fn real_retry(secrets: &Arc<dyn SecretStore + Send + Sync>) -> Arc<dyn RetryBackend> {
     Arc::new(crate::controllers::retry::NativeRetry {
         secrets: secrets.clone(),
-        python: crate::controllers::retry_python::PythonRetry::system(),
     })
 }
 

@@ -26,7 +26,6 @@ import os
 import random
 import platform
 import plistlib
-import shlex
 import shutil
 import socket
 import sqlite3
@@ -1661,12 +1660,29 @@ def test_cli_stt_list(rust_build, sandbox, provider):
     path = sandbox["config"]
     save_config(Config(stt_backend=provider), path)
     before = path.read_bytes()
-    env = _stt_probes_same_python(sandbox)
-    for flags in ((), ("--json",)):
-        args = ("stt", "list", *flags)
-        assert _cli_output(lf(rust_build, sandbox, *args, env=env)) == (
-            _cli_output(_python_cli(sandbox, *args, env=env))
-        )
+    apple_silicon = sys.platform == "darwin" and platform.machine() in ("arm64", "aarch64")
+    expected_avail = {
+        "faster-whisper": True,
+        "mlx-whisper": apple_silicon,
+        "parakeet": True,
+    }
+    plain = lf(rust_build, sandbox, "stt", "list")
+    assert plain.returncode == 0 and plain.stderr == ""
+    for pid, avail in expected_avail.items():
+        assert f"{pid}: {'available' if avail else 'unavailable'}" in plain.stdout
+    raw = lf(rust_build, sandbox, "stt", "list", "--json")
+    assert raw.returncode == 0 and raw.stderr == ""
+    data = json.loads(raw.stdout)
+    assert data["providers"] == [
+        {"id": pid, "offline": True, "available": avail}
+        for pid, avail in expected_avail.items()
+    ]
+    if provider == "bad":
+        assert data["models"] == []
+        assert "unknown STT provider" in (data["error"] or "")
+    else:
+        assert data["error"] is None
+        assert len(data["models"]) >= 1
     assert path.read_bytes() == before
 
 
@@ -1691,150 +1707,13 @@ def test_cli_stt_use(rust_build, sandbox, options):
         assert rust.returncode == 0
 
 
-def test_cli_stt_python_plugin(rust_build, sandbox):
-    packages = sandbox["root"] / "site-packages"
-    metadata = packages / "speech_plugin-0.1.dist-info"
-    metadata.mkdir(parents=True)
-    (metadata / "entry_points.txt").write_text(
-        "[localflow.stt_providers]\ndemo = speech_plugin:Demo\n", encoding="utf-8",
-    )
-    (packages / "speech_plugin.py").write_text(
-        "from localflow.providers.base import ModelInfo\n"
-        "class Demo:\n"
-        "    offline = False\n"
-        "    def list_models(self):\n"
-        "        return [ModelInfo('demo-1', 'Démo', True)]\n",
-        encoding="utf-8",
-    )
-    env = {**_stt_probes_same_python(sandbox), "PYTHONPATH": os.pathsep.join(map(str, (packages, ROOT)))}
-    args = ("stt", "use", "demo", "demo-1")
-    python = _python_cli(sandbox, *args, env=env)
-    assert python.returncode == 0, python.stderr
-    expected = sandbox["config"].read_bytes()
-    sandbox["config"].unlink()
-    assert _cli_output(lf(rust_build, sandbox, *args, env=env)) == _cli_output(python)
-    assert sandbox["config"].read_bytes() == expected
-    args = ("stt", "list", "--json")
-    assert _cli_output(lf(rust_build, sandbox, *args, env=env)) == (
-        _cli_output(_python_cli(sandbox, *args, env=env))
-    )
-
-
-def _stt_plugin(packages, name):
-    metadata = packages / f"{name}_plugin-0.1.dist-info"
-    metadata.mkdir(parents=True)
-    (metadata / "entry_points.txt").write_text(
-        f"[localflow.stt_providers]\n{name} = {name}_plugin:Plugin\n", encoding="utf-8",
-    )
-    (packages / f"{name}_plugin.py").write_text(
-        "class Plugin:\n    offline = False\n    def list_models(self):\n        return []\n", encoding="utf-8",
-    )
-    return packages
-
-
-@pytest.mark.skipif(os.name != "posix", reason="the stand-in interpreters are shell scripts")
-def test_cli_stt_plugins_come_from_the_localflow_python(rust_build, sandbox):
-    """An earlier candidate without LocalFlow answers alone, but not ahead of the LocalFlow interpreter."""
-    packages = _stt_plugin(sandbox["root"] / "site-packages", "demo")
-    elsewhere = _stt_plugin(sandbox["root"] / "unrelated-packages", "elsewhere")
-    env = {**_stt_probes_same_python(sandbox), "PYTHONPATH": os.pathsep.join(map(str, (packages, ROOT)))}
-    python = shlex.quote(sys.executable)
-    unrelated, installed = sandbox["root"] / "unrelated-python", sandbox["root"] / "localflow-python"
-    for root, run in (
-        (unrelated / "bin", f"PYTHONPATH={shlex.quote(str(elsewhere))} exec {python} -S"),
-        (installed, f"exec {python}"),
-    ):
-        root.mkdir(parents=True)
-        (root / "python3").write_text(f"#!/bin/sh\n{run} \"$@\"\n", encoding="utf-8")
-        (root / "python3").chmod(0o755)
-    rust_env = {**env, "PATH": str(installed), "VIRTUAL_ENV": str(unrelated)}
-    alone = lf(rust_build, sandbox, "stt", "list", env={**rust_env, "PATH": ""})
-    assert alone.returncode == 0 and "elsewhere" in alone.stdout and "demo" not in alone.stdout
-    for args in (("stt", "list"), ("stt", "list", "--json"), ("stt", "use", "demo")):
-        expected = _python_cli(sandbox, *args, env=env)
-        assert expected.returncode == 0 and "elsewhere" not in expected.stdout, expected.stderr
-        saved = sandbox["config"].read_bytes() if sandbox["config"].exists() else None
-        sandbox["config"].unlink(missing_ok=True)
-        assert _cli_output(lf(rust_build, sandbox, *args, env=rust_env)) == _cli_output(expected)
-        assert (sandbox["config"].read_bytes() if sandbox["config"].exists() else None) == saved
-    assert b"demo" in saved and "demo" in _python_cli(sandbox, "stt", "list", env=env).stdout
-
-
-def _behind_healthy_python(rust_build, sandbox, env):
-    """Rust's env with a later candidate that sees no plug-ins and answers healthily (POSIX only)."""
-    if os.name != "posix":
-        return env
-    shim = sandbox["root"] / "healthy-python"
-    shim.mkdir()
-    (shim / "python3").write_text(
-        f"#!/bin/sh\nunset PYTHONPATH\nexec {shlex.quote(sys.executable)} \"$@\"\n", encoding="utf-8",
-    )
-    (shim / "python3").chmod(0o755)
-    rust_env = {**env, "PATH": str(shim)}
-    healthy = lf(rust_build, sandbox, "stt", "list", env={**rust_env, "VIRTUAL_ENV": str(shim)})
-    assert healthy.returncode == 0, healthy.stderr
-    assert "faster-whisper: " in healthy.stdout and "broken" not in healthy.stdout
-    return rust_env
-
-
-def _assert_same_stt_crash(rust_build, sandbox, args, env, rust_env):
-    header = "Traceback (most recent call last):\n"
-    python = _python_cli(sandbox, *args, env=env)
-    rust = lf(rust_build, sandbox, *args, env=rust_env)
-    assert (rust.returncode, rust.stdout) == (python.returncode, python.stdout) == (1, "")
-    assert python.stderr.startswith(header) and rust.stderr.startswith(header)
-    assert python.stderr.endswith(rust.stderr[len(header):])
-    assert not sandbox["config"].exists()
-    return rust
-
-
-def test_cli_stt_malformed_plugin_metadata(rust_build, sandbox):
-    packages = sandbox["root"] / "site-packages"
-    metadata = packages / "speech_plugins-0.1.dist-info"
-    metadata.mkdir(parents=True)
-    (metadata / "entry_points.txt").write_text("[localflow.stt_providers]\nbroken\n", encoding="utf-8")
-    env = {**_stt_probes_same_python(sandbox), "PYTHONPATH": os.pathsep.join(map(str, (packages, ROOT)))}
-    rust_env = _behind_healthy_python(rust_build, sandbox, env)
-    for args in (("stt", "list"), ("stt", "list", "--json"), ("stt", "use", "broken")):
-        rust = _assert_same_stt_crash(rust_build, sandbox, args, env, rust_env)
-        assert "importlib" in rust.stderr and rust.stderr.splitlines()[-1].startswith("TypeError: ")
-
-
-def test_cli_stt_broken_python_plugin(rust_build, sandbox):
-    packages = sandbox["root"] / "site-packages"
-    metadata = packages / "speech_plugins-0.1.dist-info"
-    metadata.mkdir(parents=True)
-    (metadata / "entry_points.txt").write_text(
-        "[localflow.stt_providers]\nbroken = broken_plugin:Broken\ndemo = speech_plugin:Demo\n",
-        encoding="utf-8",
-    )
-    (packages / "broken_plugin.py").write_text("raise RuntimeError('plugin import failed')\n", encoding="utf-8")
-    (packages / "speech_plugin.py").write_text(
-        "class Demo:\n    offline = False\n    def list_models(self):\n        return []\n", encoding="utf-8",
-    )
-    env = {**_stt_probes_same_python(sandbox), "PYTHONPATH": os.pathsep.join(map(str, (packages, ROOT)))}
-    rust_env = _behind_healthy_python(rust_build, sandbox, env)
-    for args in (("stt", "list"), ("stt", "list", "--json"), ("stt", "use", "broken")):
-        rust = _assert_same_stt_crash(rust_build, sandbox, args, env, rust_env)
-        assert "broken_plugin.py" in rust.stderr
-        assert rust.stderr.endswith("RuntimeError: plugin import failed\n")
-    args = ("stt", "use", "demo")
-    python = _python_cli(sandbox, *args, env=env)
-    assert python.returncode == 0, python.stderr
-    expected = sandbox["config"].read_bytes()
-    sandbox["config"].unlink()
-    assert _cli_output(lf(rust_build, sandbox, *args, env=env)) == _cli_output(python)
-    assert sandbox["config"].read_bytes() == expected
-
-
-@pytest.mark.parametrize("args", [
-    ("stt", "list"), ("stt", "list", "--json"), ("stt", "use", "not-a-provider"),
-    ("stt", "download", "mlx-tiny"),
+@pytest.mark.parametrize("args,expected_code", [
+    (("stt", "list"), 0),
+    (("stt", "list", "--json"), 0),
+    (("stt", "use", "not-a-provider"), 1),
+    (("stt", "download", "mlx-tiny"), 1),
 ])
-def test_cli_stt_probes_ignore_working_directory(rust_build, sandbox, args):
-    if args[1] == "download" and sys.platform == "darwin" and platform.machine() in ("arm64", "aarch64"):
-        if importlib.util.find_spec("mlx_whisper") is not None:
-            pytest.skip("the installed Apple Silicon runtime passes the download gate")
+def test_cli_stt_ignores_working_directory(rust_build, sandbox, args, expected_code):
     planted = sandbox["root"] / "planted"
     marker = sandbox["root"] / "imported"
     metadata = planted / "planted-0.1.dist-info"
@@ -1854,11 +1733,10 @@ def test_cli_stt_probes_ignore_working_directory(rust_build, sandbox, args):
     path = sandbox["config"]
     save_config(Config(model_size="small", stt_device="cpu", dictation_enabled=False), path)
     before = path.read_bytes()
-    env = {**_stt_probes_same_python(sandbox), "HF_HUB_OFFLINE": "1"}
-    rust = lf(rust_build, sandbox, *args, env=env, cwd=planted)
+    rust = lf(rust_build, sandbox, *args, env={"HF_HUB_OFFLINE": "1"}, cwd=planted)
     assert not marker.exists(), marker.read_text(encoding="utf-8")
     assert path.read_bytes() == before
-    assert _cli_output(rust) == _cli_output(_python_cli(sandbox, *args, env=env))
+    assert rust.returncode == expected_code
 
 
 def test_cli_stt_download_rejects_unknown_model(rust_build, sandbox):
@@ -1869,17 +1747,14 @@ def test_cli_stt_download_rejects_unknown_model(rust_build, sandbox):
     assert not sandbox["config"].exists()
 
 
-@pytest.mark.parametrize("model,module", [("mlx-tiny", "mlx_whisper"), ("parakeet-v2", "parakeet_mlx")])
-def test_cli_stt_download_runtime_gate(rust_build, sandbox, model, module):
+@pytest.mark.parametrize("model", ["mlx-tiny", "parakeet-v2"])
+def test_cli_stt_download_apple_silicon_gate(rust_build, sandbox, model):
+    rust = lf(rust_build, sandbox, "stt", "download", model, env={"HF_HUB_OFFLINE": "1"})
+    assert rust.returncode == 1
     if sys.platform == "darwin" and platform.machine() in ("arm64", "aarch64"):
-        if importlib.util.find_spec(module) is not None:
-            pytest.skip("the installed Apple Silicon runtime passes the download gate")
-    args = ("stt", "download", model)
-    env = {**_stt_probes_same_python(sandbox), "HF_HUB_OFFLINE": "1"}
-    python = _python_cli(sandbox, *args, env=env)
-    rust = lf(rust_build, sandbox, *args, env=env)
-    assert _cli_output(rust) == _cli_output(python)
-    assert rust.returncode == 1 and not rust.stdout
+        assert "offline mode" in rust.stderr.lower()
+    else:
+        assert f"{model} is only available on Apple Silicon." in rust.stderr
 
 
 def _git_blob_id(body):
@@ -3268,77 +3143,27 @@ def _hub_config(tmp_path, name, text):
     return {"LOCALFLOW_CONFIG": str(path)}
 
 
-def test_cli_hub_usage_errors_and_sandbox_refusal(hub, tmp_path):
-    from localflow.desktop_launch import SANDBOX_REFUSAL, platform_key
-
-    for args in [("hub", "--page", "x"), ("hub", "--page", "hot  phrases"), ("hub", "--page", ""),
-                 ("hub", "--page", "x", "--gpui", "--legacy"), ("hub", "--gpui", "--legacy"),
-                 ("hub", "--legacy", "--page", "Home", "--gpui")]:
-        (rust, *rust_runs), (python, *python_runs) = hub(*args)
-        assert _usage_error(rust) == _usage_error(python), args
-        assert rust.returncode == 2 and rust_runs == python_runs == [[], []], args
-    (rust, _, _), _ = hub("hub", "--page", "x")
+def test_cli_hub_usage_errors_and_sandbox_refusal(rust_build, sandbox):
+    for args in (("hub", "--page", "x"), ("hub", "--page", "hot  phrases"), ("hub", "--page", "")):
+        rust = lf(rust_build, sandbox, *args)
+        assert rust.returncode == 2 and rust.stdout == "", args
+    rust = lf(rust_build, sandbox, "hub", "--page", "x")
     assert rust.stderr.splitlines()[-1] == (
         "Error: Invalid value for '--page': 'x' is not one of 'home', 'ask', 'hot phrases', "
         "'dictionary', 'prompts', 'meetings', 'history', 'style', 'models', 'settings'."
     )
-    refusals = [(("hub", "--gpui"), {"LOCALFLOW_SANDBOX": "1"}),
-                (("hub", "--page", "ask"), {"LOCALFLOW_UI": "gpui", "LOCALFLOW_SANDBOX": "true"})]
-    if platform_key() is not None:  # the default with a candidate, once set up: refused before any probe
-        set_up = _hub_config(tmp_path, "set-up.toml", "[stt]\nprovider = \"faster-whisper\"\n")
-        refusals.append((("hub",), {"LOCALFLOW_DESKTOP_BIN": "lf-desktop", "LOCALFLOW_SANDBOX": "1", **set_up}))
-    for args, env in refusals:
-        python, legacy, desktop = _same_hub(hub(*args, env=env))
-        assert (python.returncode, python.stderr) == (1, f"Error: {SANDBOX_REFUSAL}\n"), args
-        assert legacy == desktop == [], args
-
-
-def test_cli_hub_legacy_launches(hub, sandbox):
-    from localflow import desktop_launch as dl
-
-    # No preview package in the sandbox HOME: the GPUI default is quietly legacy.
-    cases = [
-        (("hub",), {}, "Home", ""),
-        (("hub",), {"LOCALFLOW_UI": " "}, "Home", ""),
-        (("hub", "--page", "hot phrases"), {}, "Hot Phrases", ""),
-        (("hub", "--page", "Ask"), {"LOCALFLOW_SANDBOX": "1"}, "Ask", ""),
-        (("hub", "--legacy", "--page", "SETTINGS"), {"LOCALFLOW_UI": "gpui"}, "Settings", ""),
-        (("hub",), {"LOCALFLOW_UI": " Bogus "}, "Home", dl.NOTICE_INVALID_ENV + "\n"),
-        (("hub", "--page", "Ask"), {"LOCALFLOW_SANDBOX": "1", "LOCALFLOW_UI": "legacy"}, "Ask", ""),
-        # LOCALFLOW_RUNTIME=python beats LOCALFLOW_UI and the sandbox check, silently;
-        # any other value is ignored.
-        (("hub",), {"LOCALFLOW_RUNTIME": "python"}, "Home", ""),
-        (("hub", "--page", "models"), {"LOCALFLOW_RUNTIME": " Python ", "LOCALFLOW_UI": "gpui"},
-         "Models", ""),
-        (("hub",), {"LOCALFLOW_RUNTIME": "PYTHON", "LOCALFLOW_UI": "bogus"}, "Home", ""),
-        (("hub", "--page", "Ask"), {"LOCALFLOW_RUNTIME": "python", "LOCALFLOW_SANDBOX": "1"}, "Ask", ""),
-        (("hub",), {"LOCALFLOW_RUNTIME": "rust"}, "Home", ""),
-        (("hub",), {"LOCALFLOW_RUNTIME": "rust", "LOCALFLOW_UI": "bogus"}, "Home",
-         dl.NOTICE_INVALID_ENV + "\n"),
-    ]
-    if dl.platform_key() is None:  # no preview package: one notice, then the legacy window
-        cases.append((("hub", "--gpui", "--page", "models"), {}, "Models", dl.NOTICE_PLATFORM + "\n"))
-        # The default never looks for one here, even with an override.
-        cases.append((("hub",), {"LOCALFLOW_DESKTOP_BIN": "lf-desktop"}, "Home", ""))
-    for args, env, page, stderr in cases:
-        python, legacy, desktop = _same_hub(hub(*args, env=env))
-        assert (python.returncode, python.stdout, python.stderr) == (0, "", stderr), args
-        assert (legacy, desktop) == (_legacy(page), []), args
-
-    # An explicit rollback never looks at a candidate, even a booby-trapped one
-    # (a not-owned package root and a bad override would each print a notice).
-    sandbox["home"].joinpath(*(dl.MAC_PREVIEW_APP if sys.platform == "darwin" else dl.LINUX_ROOT)).mkdir(
-        parents=True)
-    for args, env in [(("hub", "--legacy"), {"LOCALFLOW_DESKTOP_BIN": "lf-desktop"}),
-                      (("hub",), {"LOCALFLOW_UI": "Legacy", "LOCALFLOW_DESKTOP_BIN": "lf-desktop"}),
-                      (("hub",), {"LOCALFLOW_UI": "legacy", "LOCALFLOW_SANDBOX": "1"})]:
-        python, legacy, desktop = _same_hub(hub(*args, env=env))
-        assert (python.returncode, python.stdout, python.stderr) == (0, "", ""), args
-        assert (legacy, desktop) == (_legacy("Home"), []), args
+    # Legacy flags are no longer accepted by the native CLI.
+    for args in (("hub", "--legacy"), ("hub", "--gpui")):
+        rust = lf(rust_build, sandbox, *args)
+        assert rust.returncode == 2, args
+    for env in ({"LOCALFLOW_SANDBOX": "1"}, {"LOCALFLOW_SANDBOX": "true"}):
+        rust = lf(rust_build, sandbox, "hub", "--page", "ask", env=env)
+        assert rust.returncode == 1 and rust.stdout == ""
+        assert rust.stderr.startswith("Error: LOCALFLOW_SANDBOX is set, and `lf` opens LocalFlow")
 
 
 @pytest.mark.skipif(os.name == "nt", reason="fake lf-desktop needs a POSIX executable")
-def test_cli_hub_gpui_notices_and_launches(hub, sandbox, tmp_path):
+def test_cli_hub_launches_desktop_directly_and_reports_errors(rust_build, sandbox, tmp_path):
     from localflow import desktop_launch as dl
 
     def fake(name, *, help_text=_DESKTOP_HELP, code=0, stay=0.0):
@@ -3349,124 +3174,43 @@ def test_cli_hub_gpui_notices_and_launches(hub, sandbox, tmp_path):
         path.chmod(0o755)
         return {"LOCALFLOW_DESKTOP_BIN": str(path)}
 
+    def run_hub(*args, env=None):
+        record = tmp_path / f"desktop-{len(runs)}.jsonl"
+        runs.append(record)
+        full = {**(env or {}), "LF_TEST_DESKTOP_RECORD": str(record)}
+        return lf(rust_build, sandbox, *args, env=full), _records(record)
+
+    runs = []
     good, early = fake("good"), fake("early", code=2)
     old = fake("old", help_text=_DESKTOP_HELP.replace("    --setup ", "    --set "))
     staying = fake("stay", code=1, stay=2.5)
     probe, launch = ["--help"], ["--page", "Hot Phrases"]
-    # Not set up yet (no active config, then one without the setup marker): the
-    # preview would open its own first-run wizard, so neither side spawns it.
-    not_set_up = [
-        (("hub", "--gpui"), {}, dl.not_installed_notice(dl.platform_key()), "Home", []),
-        (("hub", "--gpui"), good, dl.NOTICE_NOT_SET_UP, "Home", [probe]),
-        (("hub", "--gpui", "--page", "Home"), good, dl.NOTICE_NOT_SET_UP, "Home", [probe]),
-        (("hub", "--page", "hot phrases"), {**good, "LOCALFLOW_UI": "gpui"}, dl.NOTICE_NOT_SET_UP,
-         "Hot Phrases", [probe]),
-        (("hub", "--gpui", "--page", "History"), old, dl.NOTICE_PROBE, "History", [probe]),
-    ]
-    assert not sandbox["config"].exists()
-    for unmarked in (False, True):
-        if unmarked:
-            sandbox["config"].parent.mkdir(parents=True, exist_ok=True)
-            sandbox["config"].write_text("config_version = 2\n\n[setup]\nversion = 0\n")
-        for args, env, stderr, page, launches in not_set_up:
-            python, legacy, desktop = _same_hub(hub(*args, env=env))
-            assert (python.returncode, python.stdout, python.stderr) == (0, "", stderr + "\n"), args
-            assert (legacy, desktop) == (_legacy(page), launches), args
 
-    sandbox["config"].unlink()  # back to no config: first run for the default rows below
-    # The default covers a set-up LocalFlow only; rows that reach a launch carry `set_up`.
-    set_up = _hub_config(tmp_path, "set-up.toml", "config_version = 2\n\n[setup]\nversion = 1\n")
-    cases = [
-        (("hub", "--gpui"), {}, dl.not_installed_notice(dl.platform_key()), "Home", []),
-        (("hub", "--gpui"), {"LOCALFLOW_DESKTOP_BIN": "lf-desktop"}, dl.NOTICE_BAD_OVERRIDE, "Home", []),
-        (("hub", "--gpui", "--page", "ask"), {"LOCALFLOW_DESKTOP_BIN": str(tmp_path / "missing")},
-         dl.NOTICE_BAD_OVERRIDE, "Ask", []),
-        (("hub", "--gpui", "--page", "History"), old, dl.NOTICE_PROBE, "History", [probe]),
-        (("hub", "--gpui", "--page", "hot phrases"), {**early, **set_up},
-         "native-stderr\n" + dl.NOTICE_EARLY_EXIT.format(code=2), "Hot Phrases", [probe, launch]),
-        (("hub", "--gpui"), {**good, **set_up}, "native-stderr", None, [probe, []]),
-        (("hub", "--gpui", "--page", "Home"), {**good, **set_up}, "native-stderr", None,
-         [probe, ["--page", "Home"]]),
-        (("hub", "--page", "hot phrases"), {**good, **set_up, "LOCALFLOW_UI": "GPUI"}, "native-stderr", None,
-         [probe, launch]),
-        (("hub", "--gpui"), {**staying, **set_up}, "native-stderr", None, [probe, []]),
-        # The GPUI default: no candidate is quiet; an override alone is used,
-        # and every candidate problem is noticed once, then legacy once.
-        (("hub",), {}, "", "Home", []),
-        (("hub",), set_up, "", "Home", []),
-        (("hub", "--page", "hot phrases"), {**good, **set_up, "LOCALFLOW_UI": ""}, "native-stderr", None,
-         [probe, launch]),
-        (("hub", "--page", "ask"), {**good, **set_up}, "native-stderr", None, [probe, ["--page", "Ask"]]),
-        (("hub",), {**good, **set_up, "LOCALFLOW_UI": " \t"}, "native-stderr", None, [probe, []]),
-        # Set up without config_version and with an invalid scalar: the default
-        # stays free of config warnings through both of its set-up checks.
-        (("hub",), {**good, **_hub_config(tmp_path, "unversioned.toml",
-                                          '[setup]\nversion = 1\n\n[cleanup]\nlevel = "loud"\n')},
-         "native-stderr", None, [probe, []]),
-        (("hub",), {"LOCALFLOW_DESKTOP_BIN": "lf-desktop", **set_up}, dl.NOTICE_BAD_OVERRIDE, "Home", []),
-        (("hub", "--page", "History"), {**old, **set_up}, dl.NOTICE_PROBE, "History", [probe]),
-        (("hub", "--page", "hot phrases"), {**early, **set_up},
-         "native-stderr\n" + dl.NOTICE_EARLY_EXIT.format(code=2), "Hot Phrases", [probe, launch]),
-        (("hub",), {**staying, **set_up}, "native-stderr", None, [probe, []]),
-        # --gpui beats LOCALFLOW_RUNTIME=python; the runtime beats LOCALFLOW_UI and
-        # never probes; any other value is ignored.
-        (("hub", "--gpui", "--page", "hot phrases"), {**good, **set_up, "LOCALFLOW_RUNTIME": "python"},
-         "native-stderr", None, [probe, launch]),
-        (("hub", "--page", "hot phrases"),
-         {**good, **set_up, "LOCALFLOW_RUNTIME": "Python", "LOCALFLOW_UI": "gpui"}, "", "Hot Phrases", []),
-        (("hub",), {**good, **set_up, "LOCALFLOW_RUNTIME": " python\t"}, "", "Home", []),
-        (("hub",), {**good, **set_up, "LOCALFLOW_RUNTIME": "rust"}, "native-stderr", None, [probe, []]),
-        # First run under the default: quietly legacy, nothing probed, for any
-        # page and even with a candidate or a sandbox request.
-        (("hub",), good, "", "Home", []),
-        (("hub", "--page", "history"), {**good, "LOCALFLOW_SANDBOX": "1"}, "", "History", []),
-        (("hub",), {"LOCALFLOW_DESKTOP_BIN": "lf-desktop"}, "", "Home", []),
-        *((("hub", "--page", "ask"), {**good, **_hub_config(tmp_path, f"first-run-{index}.toml", text)},
-           "", "Ask", [])
-          for index, text in enumerate(_FIRST_RUN_CONFIGS)),
-    ]
-    for args, env, stderr, page, launches in cases:
-        python, legacy, desktop = _same_hub(hub(*args, env=env))
-        assert (python.returncode, python.stdout) == (0, ""), args
-        assert python.stderr == (stderr + "\n" if stderr else ""), args
-        assert (legacy, desktop) == ((_legacy(page) if page else []), launches), args
+    # Missing install, bad override, old binary, and early exit all fail cleanly (no legacy fallback).
+    res, seen = run_hub("hub")
+    assert res.returncode == 1 and seen == [] and "Error: LocalFlow" in res.stderr
+    res, seen = run_hub("hub", env={"LOCALFLOW_DESKTOP_BIN": "lf-desktop"})
+    assert res.returncode == 1 and seen == [] and "LOCALFLOW_DESKTOP_BIN must be an absolute path" in res.stderr
+    res, seen = run_hub("hub", "--page", "History", env=old)
+    assert res.returncode == 1 and seen == [probe] and "too old" in res.stderr
+    res, seen = run_hub("hub", "--page", "hot phrases", env=early)
+    assert res.returncode == 1 and seen == [probe, launch] and "exited during startup (code 2)" in res.stderr
 
-    # A legacy flat file alone is a first run for the default on both sides:
-    # native checks only the active file, and its migration may be deferred or
-    # fail (a non-string Fireworks key, no Fireworks env vars). Neither
-    # launcher probes, migrates or writes anything.
-    flat_file = sandbox["home"] / ".localflow.toml"
-    active = _hub_config(tmp_path, "legacy-only.toml", None)
-    for flat in ('model_size = "base"\n', 'model_size = "base"\nfireworks_api_key = 123\n'):
-        flat_file.write_text(flat, encoding="utf-8")
-        for args, page in ((("hub",), "Home"), (("hub", "--page", "hot phrases"), "Hot Phrases")):
-            python, legacy, desktop = _same_hub(hub(*args, env={**good, **active}))
-            assert (python.returncode, python.stdout, python.stderr) == (0, "", ""), args
-            assert (legacy, desktop) == (_legacy(page), []), args
-        assert not Path(active["LOCALFLOW_CONFIG"]).exists()
-        assert flat_file.read_text(encoding="utf-8") == flat
-    flat_file.unlink()
+    # Valid override launches directly with closed argv.
+    res, seen = run_hub("hub", env=good)
+    assert res.returncode == 0 and seen == [probe, []]
+    res, seen = run_hub("hub", "--page", "hot phrases", env=good)
+    assert res.returncode == 0 and seen == [probe, launch]
+    res, seen = run_hub("hub", env=staying)
+    assert res.returncode == 0 and seen == [probe, []]
 
-    # Something the preview installer didn't install sits at the package root.
+    # Unowned install root fails cleanly; owned install root launches directly.
     linux = sys.platform.startswith("linux")
     root = sandbox["home"].joinpath(*(dl.LINUX_ROOT if linux else dl.MAC_PREVIEW_APP))
     root.mkdir(parents=True)
-    for args, env in [(("hub", "--gpui", "--page", "models"), {}), (("hub", "--page", "models"), set_up)]:
-        python, legacy, desktop = _same_hub(hub(*args, env=env))
-        assert (python.returncode, python.stderr) == (0, dl.NOTICE_NOT_OWNED + "\n"), args
-        assert (legacy, desktop) == (_legacy("Models"), []), args
-    # On first run the default doesn't look at it at all.
-    python, legacy, desktop = _same_hub(hub("hub", "--page", "models"))
-    assert (python.returncode, python.stderr, legacy, desktop) == (0, "", _legacy("Models"), [])
-    # With a candidate, a sandbox request under the default is refused before
-    # any probe once set up; on first run it keeps its legacy behaviour.
-    python, legacy, desktop = _same_hub(hub("hub", env={"LOCALFLOW_SANDBOX": "true", **set_up}))
-    assert (python.returncode, python.stderr) == (1, f"Error: {dl.SANDBOX_REFUSAL}\n")
-    assert legacy == desktop == []
-    python, legacy, desktop = _same_hub(hub("hub", env={"LOCALFLOW_SANDBOX": "true"}))
-    assert (python.returncode, python.stderr, legacy, desktop) == (0, "", _legacy("Home"), [])
+    res, seen = run_hub("hub", "--page", "models")
+    assert res.returncode == 1 and seen == [] and "didn't install" in res.stderr
 
-    # The package the preview installer owns opens by default with the closed argv.
     if linux:
         (root / "MANIFEST.json").write_text('{"name": "localflow-preview"}', encoding="utf-8")
         exe = root / "bin" / "lf-desktop"
@@ -3476,26 +3220,10 @@ def test_cli_hub_gpui_notices_and_launches(hub, sandbox, tmp_path):
             plistlib.dumps({"CFBundleIdentifier": dl.MAC_PREVIEW_BUNDLE_ID}))
         exe = root / "Contents" / "MacOS" / "lf-desktop"
     exe.parent.mkdir(parents=True)
-    exe.write_bytes(_FAKE_DESKTOP.format(python=sys.executable, help=_DESKTOP_HELP, stay=0.0,
-                                         code=0).encode())
+    exe.write_bytes(_FAKE_DESKTOP.format(python=sys.executable, help=_DESKTOP_HELP, stay=0.0, code=0).encode())
     exe.chmod(0o755)
-    for args, launches in [(("hub",), [probe, []]), (("hub", "--page", "settings"), [probe, ["--page", "Settings"]])]:
-        python, legacy, desktop = _same_hub(hub(*args, env=set_up))
-        assert (python.returncode, python.stdout, python.stderr) == (0, "", "native-stderr\n"), args
-        assert (legacy, desktop) == ([], launches), args
-    # The same package on first run: the legacy window, unprobed; an explicit
-    # choice is probed, then reports not set up.
-    python, legacy, desktop = _same_hub(hub("hub", "--page", "settings"))
-    assert (python.stderr, legacy, desktop) == ("", _legacy("Settings"), [])
-    python, legacy, desktop = _same_hub(hub("hub", env={"LOCALFLOW_UI": "gpui"}))
-    assert (python.stderr, legacy, desktop) == (dl.NOTICE_NOT_SET_UP + "\n", _legacy("Home"), [probe])
-    # An explicit rollback bypasses it, and an old package is noticed once.
-    python, legacy, desktop = _same_hub(hub("hub", "--legacy", env={"LOCALFLOW_SANDBOX": "1", **set_up}))
-    assert (python.stderr, legacy, desktop) == ("", _legacy("Home"), [])
-    exe.write_bytes(_FAKE_DESKTOP.format(python=sys.executable, help="lf-desktop\n", stay=0.0,
-                                         code=0).encode())
-    python, legacy, desktop = _same_hub(hub("hub", env=set_up))
-    assert (python.stderr, legacy, desktop) == (dl.NOTICE_PROBE + "\n", _legacy("Home"), [probe])
+    res, seen = run_hub("hub", "--page", "settings")
+    assert res.returncode == 0 and seen == [probe, ["--page", "Settings"]]
 
 
 def _rust_str(literal: str) -> str:
@@ -3537,36 +3265,24 @@ def _rust_consts(source: str) -> dict:
     return found
 
 
-def test_desktop_launch_constants_and_notices_are_byte_identical():
-    """The macOS default-app vectors can't run through lf-rs off a Mac (its
-    platform is compiled in), so every shared constant and notice is compared
-    with the Rust source here; the Rust unit tests run the same vectors with an
-    injected platform."""
+def test_desktop_launch_constants_match_packaging_contract():
+    """Shared packaging/bundle constants in desktop_launch.rs and native.rs stay aligned."""
+    from localflow import appbundle, launchagent
     from localflow import desktop_launch as dl
 
     rust = _rust_consts((ROOT / "rust" / "lf" / "src" / "desktop_launch.rs").read_text(encoding="utf-8"))
     names = (
-        "UI_ENV", "RUNTIME_ENV", "BIN_ENV", "SANDBOX_ENV", "LINUX_ROOT", "LINUX_MANIFEST_NAME",
+        "BIN_ENV", "SANDBOX_ENV", "LINUX_ROOT", "LINUX_MANIFEST_NAME",
         "WINDOWS_ROOT", "MAC_APP", "MAC_BUNDLE_ID", "MAC_EXECUTABLE", "MAC_RUNTIME_KEY",
         "MAC_PREVIEW_APP", "MAC_PREVIEW_BUNDLE_ID", "HANDOFF_FLAG", "HANDOFF_NOT_RUNNING",
-        "MAC_OPEN", "LAUNCH_STATUS_MARKER", "NOTICE_INVALID_ENV", "NOTICE_PLATFORM",
-        "NOTICE_NOT_INSTALLED", "NOTICE_NOT_INSTALLED_WINDOWS", "NOTICE_NOT_INSTALLED_MACOS",
-        "NOTICE_NOT_OWNED", "NOTICE_MAIN_NOT_OWNED", "NOTICE_BAD_OVERRIDE", "NOTICE_PROBE",
-        "NOTICE_MAIN_PROBE", "NOTICE_SPAWN", "NOTICE_MAIN_SPAWN", "NOTICE_NOT_SET_UP",
-        "SANDBOX_REFUSAL",
+        "MAC_OPEN", "LAUNCH_STATUS_MARKER",
     )
     for name in names:
         assert rust.get(name) == getattr(dl, name), name
-    assert rust["notice_early_exit"] == dl.NOTICE_EARLY_EXIT
-    assert rust["notice_main_early_exit"] == dl.NOTICE_MAIN_EARLY_EXIT
-    # C6, in both languages.
     assert (dl.MAC_APP, dl.MAC_BUNDLE_ID, dl.MAC_EXECUTABLE) == (
         ("Applications", "LocalFlow.app"), "com.cortexrnd.localflow.app", "lf-desktop")
     assert (dl.MAC_PREVIEW_APP, dl.MAC_PREVIEW_BUNDLE_ID) == (
         ("Applications", "LocalFlow Preview.app"), "com.cortexrnd.localflow.desktop-preview")
-    # The native-app rules name the same executables.
-    from localflow import appbundle, launchagent
-
     native = (ROOT / "rust" / "lf" / "src" / "native.rs").read_text(encoding="utf-8")
     assert 'NATIVE_EXECUTABLES: [&str; 2] = ["lf-hub", "lf-desktop"];' in native
     assert appbundle.NATIVE_EXECUTABLES == ("lf-hub", "lf-desktop")
@@ -4499,55 +4215,57 @@ def _user_config_dir(python, env) -> Path:
     return Path(out.stdout.strip())
 
 
-def test_cli_agent_linux_autostart(rust_build, sandbox):
+def _fake_desktop_bin(directory: Path, name: str = "lf-desktop") -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    exe = directory / name
+    exe.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    if os.name != "nt":
+        exe.chmod(0o755)
+    return exe
+
+
+def test_cli_agent_linux_autostart(rust_build, sandbox, tmp_path):
     python, env = _same_python(sandbox)
-    # Python names `localflow` next to `sys.executable`; lf-rs names it next to
-    # the script that exists, which is in Scripts\\ for a non-venv Windows Python.
-    ours, theirs = (
-        f'Exec="{directory / "localflow"}"'.replace("\\", "\\\\").encode()
-        for directory in (_install_or_skip(python).parent, python.parent)
-    )
+    desktop = _fake_desktop_bin(tmp_path / "desktop")
     env["LOCALFLOW_PLATFORM"] = "linux"
+    env["LOCALFLOW_DESKTOP_BIN"] = str(desktop)
     autostart = _user_config_dir(python, env) / "autostart"
-    roots = [autostart]
-    for args in (("status",), ("install",), ("status",), ("install",), ("uninstall",), ("uninstall",)):
-        rust, _ = _both_clis(
-            rust_build, roots, python, env, "agent", *args, as_python=lambda content: content.replace(ours, theirs)
-        )
-        assert rust.returncode == 0 and rust.stderr == "", args
-        if args == ("install",):
-            assert ours in (autostart / "localflow.desktop").read_bytes()
-            assert "\ninstalled" not in rust.stdout and rust.stdout.startswith("installed: ")
-    assert _both_clis(rust_build, roots, python, env, "agent", "status")[0].stdout == "not installed\n"
+    desktop_file = autostart / "localflow.desktop"
+
+    assert _run_cli([str(rust_build[0]), "agent", "status"], env).stdout == "not installed\n"
+    installed = _run_cli([str(rust_build[0]), "agent", "install"], env)
+    assert installed.returncode == 0 and installed.stderr == ""
+    assert installed.stdout.startswith("installed: ")
+    assert f'Exec="{desktop}"'.replace("\\", "\\\\") in desktop_file.read_text(encoding="utf-8")
+    assert _run_cli([str(rust_build[0]), "agent", "status"], env).stdout.replace("\n", "") == f"installed ({desktop_file})"
+    uninstalled = _run_cli([str(rust_build[0]), "agent", "uninstall"], env)
+    assert uninstalled.returncode == 0 and uninstalled.stderr == ""
+    assert not desktop_file.exists()
+    assert _run_cli([str(rust_build[0]), "agent", "status"], env).stdout == "not installed\n"
 
     # OSError: the autostart folder is a file.
     shutil.rmtree(autostart)
     autostart.write_text("x")
-    rust, _ = _both_clis(rust_build, roots, python, env, "agent", "install")
-    assert rust.returncode == 1 and rust.stdout.startswith("error: [")
+    bad = _run_cli([str(rust_build[0]), "agent", "install"], env)
+    assert bad.returncode == 1 and bad.stdout.startswith("error: [")
     autostart.unlink()
     if os.name != "nt":
-        (autostart / "localflow.desktop").mkdir(parents=True)
-        rust, _ = _both_clis(rust_build, roots, python, env, "agent", "uninstall")
-        assert rust.returncode == 1 and rust.stdout.startswith("error: [Errno ")
+        desktop_file.mkdir(parents=True)
+        bad_rm = _run_cli([str(rust_build[0]), "agent", "uninstall"], env)
+        assert bad_rm.returncode == 1 and bad_rm.stdout.startswith("error: [Errno ")
 
 
-@pytest.mark.skipif(os.name == "nt", reason="symlinked interpreter directory")
+@pytest.mark.skipif(os.name == "nt", reason="needs POSIX executable path with special characters")
 def test_cli_agent_linux_exec_escaping(rust_build, sandbox, tmp_path):
-    # An interpreter directory whose path _desktop_exec has to escape.
-    real = Path(sys.executable).parent
-    link = tmp_path / 'py $HOME "q" `x` \\z'
-    link.symlink_to(real.parent, target_is_directory=True)
-    python, env = _same_python(sandbox, link / real.name)
-    seen = _run_cli([str(python), "-c", "import sys; print(sys.executable)"], env)
-    assert seen.returncode == 0, seen.stderr
-    if (seen := seen.stdout.strip()) != str(python):
-        pytest.skip(f"this Python resolves the symlink: sys.executable is {seen}")
+    python, env = _same_python(sandbox)
+    desktop = _fake_desktop_bin(tmp_path / 'bin $HOME "q" `x` \\z')
     env["LOCALFLOW_PLATFORM"] = "linux"
+    env["LOCALFLOW_DESKTOP_BIN"] = str(desktop)
     autostart = _user_config_dir(python, env) / "autostart"
-    _both_clis(rust_build, [autostart], python, env, "agent", "install")
-    text = (autostart / "localflow.desktop").read_text()
-    assert 'py \\$HOME \\"q\\" \\`x\\` \\\\z' in text, text
+    res = _run_cli([str(rust_build[0]), "agent", "install"], env)
+    assert res.returncode == 0, res.stdout + res.stderr
+    text = (autostart / "localflow.desktop").read_text(encoding="utf-8")
+    assert 'bin \\$HOME \\"q\\" \\`x\\` \\\\z' in text, text
 
 
 _FAKE_LAUNCHCTL = """#!/bin/sh
@@ -4565,36 +4283,30 @@ exit 64
 @pytest.mark.skipif(os.name == "nt", reason="launchd paths need os.getuid")
 def test_cli_agent_darwin_launchagent(rust_build, sandbox, tmp_path):
     fake = _fake_launchctl(tmp_path / "fake-bin")
-    python, env = _same_python(sandbox)
-    _install_or_skip(python)
+    desktop = _fake_desktop_bin(tmp_path / "desktop")
+    _, env = _same_python(sandbox)
     env["LOCALFLOW_PLATFORM"] = "darwin"
-    no_launchctl = {**env, "PATH": str(python.parent)}
+    env["LOCALFLOW_DESKTOP_BIN"] = str(desktop)
+    no_launchctl = {**env, "PATH": str(tmp_path / "empty-path")}
+    (tmp_path / "empty-path").mkdir()
     env["PATH"] = str(fake) + os.pathsep + env["PATH"]
     home = sandbox["home"]
-    roots = [home / "Library", home / ".localflow"]
-    logs = {"python": tmp_path / "python.log", "rust": tmp_path / "rust.log"}
+    log = tmp_path / "rust.log"
     plist = home / "Library" / "LaunchAgents" / "com.cortexrnd.localflow.plist"
     target = f"gui/{os.getuid()}/com.cortexrnd.localflow"
 
     def agent(*args, **fake_env):
-        """Both CLIs with the fake launchctl; returns lf-rs and its launchctl calls."""
-        for log in logs.values():
-            log.write_text("")
-        side = {**env, **fake_env}
-        rust, _ = _both_clis(
-            rust_build, roots, python, {**side, "FAKE_LAUNCHCTL_LOG": str(logs["python"])}, "agent", *args,
-            rust_env={**side, "FAKE_LAUNCHCTL_LOG": str(logs["rust"])},
-        )
-        calls = logs["rust"].read_text().splitlines()
-        assert calls == logs["python"].read_text().splitlines(), args
-        return rust, calls
+        log.write_text("")
+        side = {**env, **fake_env, "FAKE_LAUNCHCTL_LOG": str(log)}
+        rust = _run_cli([str(rust_build[0]), "agent", *args], side)
+        return rust, log.read_text().splitlines()
 
     rust, calls = agent("status")
     assert (rust.stdout, calls) == ("not installed\n", [])
     rust, calls = agent("install")
     assert calls == [f"bootout {target}", f"bootstrap gui/{os.getuid()} {plist}"]
     assert rust.stdout.startswith("installed ") and "KeepAlive" in rust.stdout and rust.returncode == 0
-    assert f"<string>{python.parent / 'localflow'}</string>" in plist.read_text()
+    assert f"<string>{desktop}</string>" in plist.read_text()
     assert agent("status", FAKE_PRINT_OUT="\tstate = running")[0].stdout == "running (com.cortexrnd.localflow)\n"
     assert agent("status", FAKE_PRINT_OUT="\tstate = waiting")[0].stdout.startswith("loaded, not running (")
     rust, calls = agent("status", FAKE_PRINT_RC="113")
@@ -4609,7 +4321,7 @@ def test_cli_agent_darwin_launchagent(rust_build, sandbox, tmp_path):
     assert rust.returncode == 1 and len(calls) == 3
     assert " ".join(rust.stdout.split()) == (
         "error: launchctl bootstrap failed: Bootstrap failed: 5: Input/output error; launchctl load fallback "
-        "also failed: Load failed: service already loaded " + "x" * 50)  # Rich drops the [wip] tag and wraps
+        "also failed: Load failed: service already loaded " + "x" * 50)
 
     # Oversized launchd logs are trimmed in place; symlinks are left alone.
     log_dir = home / ".localflow"
@@ -4625,13 +4337,13 @@ def test_cli_agent_darwin_launchagent(rust_build, sandbox, tmp_path):
     assert (rust.stdout, calls, plist.exists()) == ("uninstalled\n", [f"bootout {target}"], False)
     assert agent("uninstall")[1] == [f"bootout {target}"]
 
-    rust, _ = _both_clis(rust_build, roots, python, no_launchctl, "agent", "install")
+    rust = _run_cli([str(rust_build[0]), "agent", "install"], no_launchctl)
     assert (rust.returncode, rust.stdout) == (1, "error: [Errno 2] No such file or directory: 'launchctl'\n")
 
 
 @pytest.mark.skipif(os.name != "nt" or not os.environ.get("GITHUB_ACTIONS"),
                     reason="writes the real HKCU Run value; Windows CI only")
-def test_cli_agent_win32_run_key(rust_build, sandbox):
+def test_cli_agent_win32_run_key(rust_build, sandbox, tmp_path):
     import winreg
 
     key_path = r"Software\Microsoft\Windows\CurrentVersion\Run"
@@ -4653,35 +4365,24 @@ def test_cli_agent_win32_run_key(rust_build, sandbox):
             except FileNotFoundError:
                 pass
 
-    python, env = _same_python(sandbox)
-    # Python names `localflow.exe` next to `sys.executable`; lf-rs names the
-    # script that exists, which is in Scripts\\ for a non-venv Python.
-    script, beside = str(_install_or_skip(python)), str(python.parent / "localflow.exe")
-
-    def squeeze(text):  # Rich folds the two paths at different columns
-        return "".join(text.split())
-
-    def as_python(text):
-        return text if script == beside else squeeze(text).replace(squeeze(script), squeeze(beside))
-
+    _, env = _same_python(sandbox)
+    desktop = _fake_desktop_bin(tmp_path / "desktop", "lf-desktop.exe")
     env["LOCALFLOW_PLATFORM"] = "win32"
+    env["LOCALFLOW_DESKTOP_BIN"] = str(desktop)
     original = read()
     try:
         write(None)
-        for args in (("status",), ("install",), ("status",), ("uninstall",), ("uninstall",), ("status",)):
-            before = read()
-            py = _run_cli([str(python), "-m", "localflow.cli", "agent", *args], env)
-            py_after = read()
-            write(before)
-            rs = _run_cli([str(rust_build[0]), "agent", *args], env)
-            assert tuple(map(as_python, _cli_output(rs)[1:])) == tuple(map(as_python, _cli_output(py)[1:])), args
-            rs_after = read()
-            if rs_after and py_after != before:
-                rs_after = (rs_after[0].replace(script, beside), rs_after[1])
-            assert rs_after == py_after, args
-            assert rs.returncode == py.returncode == 0, args
-        _run_cli([str(rust_build[0]), "agent", "install"], env)
-        assert read() == (f'"{script}"', winreg.REG_SZ)
+        assert _run_cli([str(rust_build[0]), "agent", "status"], env).stdout == "not installed\n"
+        res = _run_cli([str(rust_build[0]), "agent", "install"], env)
+        assert res.returncode == 0, res.stdout + res.stderr
+        assert read() == (f'"{desktop}"', winreg.REG_SZ)
+        assert (
+            "installed ("
+            in _run_cli([str(rust_build[0]), "agent", "status"], env)
+            .stdout.replace("\n", "")
+        )
+        res = _run_cli([str(rust_build[0]), "agent", "uninstall"], env)
+        assert res.returncode == 0 and read() is None
     finally:
         write(original)
 
@@ -4701,78 +4402,31 @@ def test_cli_agent_platform_errors(rust_build, sandbox):
             assert py.stderr.splitlines()[-1].endswith(message)
 
 
-def test_cli_setup_install_app(rust_build, sandbox):
-    python, env = _same_python(sandbox)
-    _interpreter_or_skip(python, env)
+_INSTALL_APP_HINT = "LocalFlow.app is installed as a prebuilt native macOS bundle; run install.sh to install it."
+_NATIVE_APP = "~/Applications/LocalFlow.app is the native LocalFlow app; reinstall or update it with install.sh."
+_NATIVE_AGENT = (
+    "the LocalFlow login agent belongs to the native LocalFlow app; "
+    "manage start at login in LocalFlow Settings or reinstall with install.sh."
+)
+
+
+def test_cli_setup_install_app_reports_native_bundle_instructions(rust_build, sandbox):
+    _, env = _same_python(sandbox)
     apps = sandbox["home"] / "Applications"
-    for _ in range(2):  # the second run rewrites the existing bundles
-        rust, _ = _both_clis(rust_build, [apps], python, env, "setup", "install-app")
-        assert rust.returncode == 0 and rust.stderr == ""
-        assert rust.stdout.replace("\n", "").startswith(f"installed {apps}")
-    main = apps / "LocalFlow.app" / "Contents"
-    launcher = main / "MacOS" / "launcher"
-    assert launcher.read_text() == f'#!/bin/bash\nexec {shlex.quote(str(python))} -m localflow.main_app "$@"\n'
-    if os.name != "nt":
-        assert stat.S_IMODE(launcher.stat().st_mode) == 0o755
-    has_icon = (main / "Resources" / "LocalFlow.icns").exists()
-    assert ("CFBundleIconFile" in (main / "Info.plist").read_text()) == has_icon
-    assert not (apps / "LocalFlow Setup.app" / "Contents" / "Resources").exists()
-
-
-@pytest.mark.skipif(os.name == "nt", reason="needs shell-script interpreters")
-def test_cli_install_commands_skip_an_unrelated_virtualenv(rust_build, sandbox, tmp_path):
-    real, env = _same_python(sandbox)
-    _install_or_skip(real)
-    # VIRTUAL_ENV names a venv without LocalFlow; the real install is first on PATH.
-    other = _stub_python(tmp_path / "other-venv" / "bin", "exit 1")
-    env["VIRTUAL_ENV"] = str(other.parent)
-    # lf-rs then takes the interpreter next to the `lf` on PATH (resolved), else
-    # the bare python3 there; Python runs as that interpreter.
-    launcher = real.parent / "lf"
-    beside_lf = launcher.resolve().parent / "python3"
-    python = beside_lf if launcher.exists() and beside_lf.is_file() else real.parent / "python3"
-    autostart = _user_config_dir(python, env) / "autostart"
-    rust, _ = _both_clis(rust_build, [autostart], python, {**env, "LOCALFLOW_PLATFORM": "linux"}, "agent", "install")
-    assert rust.returncode == 0
-    assert f'Exec="{python.parent / "localflow"}"' in (autostart / "localflow.desktop").read_text()
-    apps = sandbox["home"] / "Applications"
-    rust, _ = _both_clis(rust_build, [apps], python, env, "setup", "install-app")
-    assert rust.returncode == 0
-    launcher_text = (apps / "LocalFlow.app" / "Contents" / "MacOS" / "launcher").read_text()
-    assert shlex.quote(str(python)) in launcher_text and str(other) not in launcher_text
-
-
-@pytest.mark.skipif(os.name == "nt", reason="needs shell-script interpreters")
-def test_cli_setup_install_app_for_a_python_with_scripts_elsewhere(rust_build, sandbox, tmp_path):
-    """As in a `pip install --user`: the interpreter imports localflow but the
-    `localflow` script is not next to it, so only `agent install` refuses."""
-    real, env = _same_python(sandbox)
-    user = _stub_python(tmp_path / "user-bin", f'exec {shlex.quote(str(real))} "$@"')
-    env.pop("VIRTUAL_ENV", None)
-    env["PATH"] = str(user)
-    home = sandbox["home"]
+    before = _snapshot(apps)
     rust = _run_cli([str(rust_build[0]), "setup", "install-app"], env)
-    assert rust.returncode == 0 and rust.stderr == ""
-    for name, module in (("LocalFlow Setup", "setup_window"), ("LocalFlow", "main_app")):
-        launcher = home / "Applications" / f"{name}.app" / "Contents" / "MacOS" / "launcher"
-        assert launcher.read_text() == (
-            f'#!/bin/bash\nexec {shlex.quote(str(user / "python3"))} -m localflow.{module} "$@"\n')
-    autostart = _user_config_dir(real, env) / "autostart"
-    rust = _run_cli([str(rust_build[0]), "agent", "install"], {**env, "LOCALFLOW_PLATFORM": "linux"})
-    assert (rust.returncode, " ".join(rust.stdout.split())) == (1, f"error: {_NO_INSTALL}")
-    assert not autostart.exists()
+    assert _cli_output(rust) == (1, "", f"Error: {_INSTALL_APP_HINT}\n")
+    assert _snapshot(apps) == before
 
 
-@pytest.mark.skipif(os.name == "nt", reason="needs shell-script interpreters")
-def test_cli_install_commands_refuse_without_a_python_install(rust_build, sandbox, tmp_path):
+@pytest.mark.skipif(os.name == "nt", reason="needs POSIX paths and os.getuid")
+def test_cli_install_commands_refuse_without_a_desktop_install(rust_build, sandbox, tmp_path):
     real, env = _same_python(sandbox)
-    # PATH holds only a python3 without LocalFlow and the fake launchctl.
-    bare = _stub_python(tmp_path / "bare-bin", "exit 1")
     fake = _fake_launchctl(tmp_path / "fake-bin")
     log = tmp_path / "launchctl.log"
     log.write_text("")
-    env.pop("VIRTUAL_ENV", None)
-    env.update(PATH=os.pathsep.join((str(bare), str(fake))), FAKE_LAUNCHCTL_LOG=str(log))
+    env.pop("LOCALFLOW_DESKTOP_BIN", None)
+    env.update(PATH=str(fake), FAKE_LAUNCHCTL_LOG=str(log))
     home = sandbox["home"]
     autostart = _user_config_dir(real, env) / "autostart"
     for args, extra, roots in (
@@ -4782,18 +4436,13 @@ def test_cli_install_commands_refuse_without_a_python_install(rust_build, sandbo
     ):
         before = _snapshot(*roots)
         rust = _run_cli([str(rust_build[0]), *args], {**env, **extra})
+        assert rust.returncode == 1, args
         if args[0] == "agent":
-            assert (rust.returncode, " ".join(rust.stdout.split()), rust.stderr) == (
-                1, f"error: {_NO_INSTALL}", ""), extra
+            assert rust.stdout.startswith("error: ") and rust.stderr == "", extra
         else:
-            assert _cli_output(rust) == (1, "", f"Error: {_NO_INSTALL}\n")
+            assert _cli_output(rust) == (1, "", f"Error: {_INSTALL_APP_HINT}\n")
         assert _snapshot(*roots) == before, args
     assert log.read_text() == ""
-
-
-_SWITCH_BACK = "lf-rs will not replace it. To switch back to Python run: LOCALFLOW_RUNTIME=python ./install.sh"
-_NATIVE_APP = f"~/Applications/LocalFlow.app is the native LocalFlow app; {_SWITCH_BACK}"
-_NATIVE_AGENT = f"the LocalFlow login agent belongs to the native LocalFlow app; {_SWITCH_BACK}"
 
 
 def _native_app(
@@ -4831,21 +4480,20 @@ def _native_agent(plist: Path, program: Path, logs: Path) -> None:
     ).encode())
 
 
-@pytest.mark.skipif(os.name == "nt", reason="needs shell-script interpreters and os.getuid")
+@pytest.mark.skipif(os.name == "nt", reason="needs POSIX paths and os.getuid")
 def test_cli_install_commands_leave_a_native_install_alone(rust_build, sandbox, tmp_path):
-    """With a Python install on PATH too, lf-rs never rewrites the native
-    LocalFlow.app or replaces (and reloads) the native login agent."""
+    """lf-rs never rewrites a native LocalFlow.app or replaces its native login agent."""
     _, env = _same_python(sandbox)
-    # A Python LocalFlow install lf-rs discovers without running it.
-    install = _stub_python(tmp_path / "install-bin", "exit 1")
-    (install / "localflow").write_text("#!/bin/sh\nexit 0\n")
-    (install / "localflow").chmod(0o755)
+    desktop_override = _fake_desktop_bin(tmp_path / "override")
     fake = _fake_launchctl(tmp_path / "fake-bin")
     log = tmp_path / "launchctl.log"
     log.write_text("")
-    env.pop("VIRTUAL_ENV", None)
-    env.update(PATH=os.pathsep.join((str(install), str(fake))), FAKE_LAUNCHCTL_LOG=str(log),
-               LOCALFLOW_PLATFORM="darwin")
+    env.update(
+        PATH=str(fake),
+        FAKE_LAUNCHCTL_LOG=str(log),
+        LOCALFLOW_PLATFORM="darwin",
+        LOCALFLOW_DESKTOP_BIN=str(desktop_override),
+    )
     home = sandbox["home"]
     roots = [home / "Applications", home / "Library", home / ".localflow"]
     app = home / "Applications" / "LocalFlow.app"
@@ -4858,10 +4506,6 @@ def test_cli_install_commands_leave_a_native_install_alone(rust_build, sandbox, 
         log.write_text("")
 
     def refused(*args):
-        # Python's rules give the same answer for this layout.
-        from localflow import appbundle, launchagent
-
-        assert appbundle.is_native_app(app) or launchagent.is_native_agent(plist), args
         before = _snapshot(*roots)
         rust = _run_cli([str(rust_build[0]), *args], env)
         if args[0] == "agent":
@@ -4882,8 +4526,7 @@ def test_cli_install_commands_leave_a_native_install_alone(rust_build, sandbox, 
     refused("agent", "install")
 
     # CFBundleExecutable = lf-hub alone, the LocalFlowRuntime marker alone, or
-    # an lf-hub file with no Info.plist makes the bundle native; the agent then
-    # refuses with no plist.
+    # an lf-hub file with no Info.plist makes the bundle native.
     for marks in ({"marker": False}, {"executable": False}, {}):
         reset()
         _native_app(app, **marks)
@@ -4897,8 +4540,7 @@ def test_cli_install_commands_leave_a_native_install_alone(rust_build, sandbox, 
     _native_agent(plist, hub, home / ".localflow")
     refused("agent", "install")
 
-    # The default GPUI app (lf-desktop) the same way: the full install, the
-    # executable alone, the file alone, and its `[EXE, --background]` agent alone.
+    # The default GPUI app (lf-desktop) the same way.
     desktop = app / "Contents" / "MacOS" / "lf-desktop"
     reset()
     _native_app(app, native_exe="lf-desktop")
@@ -4915,28 +4557,6 @@ def test_cli_install_commands_leave_a_native_install_alone(rust_build, sandbox, 
     reset()
     _native_agent(plist, desktop, home / ".localflow")
     refused("agent", "install")
-
-    # Control: Python launcher bundles and agent are (re)written as before.
-    reset()
-    # Later rounds run with an lf-hub, then an lf-desktop, left behind in the
-    # Python bundle (a native bundle the old lf-rs overwrote): Info.plist still
-    # says launcher.
-    from localflow import appbundle
-
-    for leftover in (None, hub, desktop):
-        if leftover is not None:
-            leftover.write_bytes(b"\x7fELF")
-            assert not appbundle.is_native_app(app)
-        rust = _run_cli([str(rust_build[0]), "setup", "install-app"], env)
-        assert (rust.returncode, rust.stderr) == (0, ""), rust.stdout
-        log.write_text("")
-        rust = _run_cli([str(rust_build[0]), "agent", "install"], env)
-        assert (rust.returncode, rust.stderr) == (0, ""), rust.stdout
-        assert log.read_text().splitlines()[0] == f"bootout gui/{os.getuid()}/com.cortexrnd.localflow"
-        assert hub.exists() == (leftover is not None)
-    assert f"<string>{install / 'localflow'}</string>" in plist.read_text()
-    assert (app / "Contents" / "MacOS" / "launcher").read_text() == (
-        f'#!/bin/bash\nexec {shlex.quote(str(install / "python3"))} -m localflow.main_app "$@"\n')
 
 
 def test_cli_agent_setup_usage_and_help(rust_build, sandbox):

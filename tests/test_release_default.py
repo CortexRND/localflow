@@ -458,3 +458,60 @@ def test_default_macos_prefix_provisions_no_developer_tools(tmp_path, ui):
     result = subprocess.run([BASH, "-c", script], env=env, capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stderr
     assert not (tmp_path / "called").exists(), (tmp_path / "called").read_text()
+
+
+@pytest.mark.skipif(BASH is None or shutil.which("git") is None, reason="requires Bash and git")
+@pytest.mark.parametrize(
+    "ws_ver,desktop_ver,expect_err",
+    [
+        ("0.9.0", "0.9.0", None),
+        ("0.8.0", "0.9.0", "rust/Cargo.toml"),
+        ("0.9.0", "0.8.0", "rust/lf-desktop/Cargo.toml"),
+    ],
+)
+def test_release_assets_verifies_rust_cargo_versions_without_pyproject(
+    tmp_path, ws_ver, desktop_ver, expect_err
+):
+    repo = tmp_path / "repo"
+    (repo / "scripts").mkdir(parents=True)
+    (repo / "rust" / "lf-desktop").mkdir(parents=True)
+    shutil.copyfile(ROOT / "scripts" / "release-assets.sh", repo / "scripts" / "release-assets.sh")
+    (repo / "scripts" / "release-assets.sh").chmod(0o755)
+    (repo / "rust" / "Cargo.toml").write_text(
+        f'[workspace]\nmembers = []\n\n[workspace.package]\nversion = "{ws_ver}"\n'
+        '[workspace.dependencies]\nanyhow = "1"\n',
+        encoding="utf-8",
+    )
+    (repo / "rust" / "lf-desktop" / "Cargo.toml").write_text(
+        f'[package]\nname = "lf-desktop"\nversion = "{desktop_ver}"\n'
+        '[dependencies]\ngpui = "=0.2.2"\n',
+        encoding="utf-8",
+    )
+    git_env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "test@example.com",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "test@example.com",
+    }
+    subprocess.run(["git", "init", "-q"], cwd=repo, env=git_env, check=True)
+    subprocess.run(["git", "add", "."], cwd=repo, env=git_env, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo, env=git_env, check=True)
+    subprocess.run(["git", "tag", "v0.9.0"], cwd=repo, env=git_env, check=True)
+
+    result = subprocess.run(
+        [BASH, str(repo / "scripts" / "release-assets.sh"), "v0.9.0"],
+        cwd=repo,
+        env=git_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if expect_err is None:
+        assert result.returncode == 0, result.stderr
+        assert (repo / "dist" / "release" / "localflow-0.9.0.tar.gz").is_file()
+        assert (repo / "dist" / "release" / "localflow-0.9.0.zip").is_file()
+        assert (repo / "dist" / "release" / "SHA256SUMS").is_file()
+    else:
+        assert result.returncode != 0
+        assert expect_err in result.stderr
