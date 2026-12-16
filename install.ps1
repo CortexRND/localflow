@@ -1,12 +1,26 @@
 [CmdletBinding()]
-param([switch]$WithOllama, [switch]$NoLaunch, [switch]$Help)
+param(
+    [switch]$WithOllama,
+    [switch]$NoOllama,
+    [string]$OllamaModel = '',
+    [switch]$NoLaunch,
+    [switch]$Uninstall,
+    [string]$Archive = '',
+    [string]$Sha256 = '',
+    [switch]$Help
+)
 
 $ErrorActionPreference = 'Stop'
 
-# The release a default install downloads and verifies. Bump this, and only
-# this, when cutting a release.
+# The release a default install downloads and verifies. Keep synchronized
+# with package metadata and the other release launchers.
 $LocalflowRelease = 'v0.2.7'
 $LocalflowVersion = $LocalflowRelease -replace '^v', ''
+$DefaultOllamaModel = 'qwen2.5:1.5b'
+$PackageRootName = 'LocalFlow Preview'
+$ManifestName = 'localflow-preview'
+$PreviewSumsName = 'SHA256SUMS-gpui-preview'
+
 # LOCALFLOW_RELEASE_BASE_URL is for testing only: it points the verified
 # download at another copy of the release assets (e.g. a local HTTP server).
 $releaseBaseUrl = $env:LOCALFLOW_RELEASE_BASE_URL
@@ -17,30 +31,41 @@ $releaseBaseUrl = $releaseBaseUrl.TrimEnd('/')
 
 function Show-Help {
     @"
-Usage: install.ps1 [-WithOllama] [-NoLaunch] [-Help]
+Usage: install.ps1 [-WithOllama] [-NoOllama] [-OllamaModel <tag>] [-NoLaunch] [-Uninstall] [-Archive <zip> [-Sha256 <file|digest>]] [-Help]
 
-Install LocalFlow on Windows. Piped installs use `$HOME\.localflow\app.
+Install LocalFlow (native Rust GPUI desktop app, CLI and MCP server) on
+Windows x64 into %LOCALAPPDATA%\Programs\LocalFlow.
 
 Options:
-  -WithOllama  Install and start Ollama
-  -NoLaunch    Do not open the setup wizard after installation
-  -Help        Show this help
+  -WithOllama        Install and start Ollama and pull the cleanup model
+  -NoOllama          Do not install or start Ollama
+  -OllamaModel <tag> Ollama cleanup model to pull (default: $DefaultOllamaModel)
+  -NoLaunch          Do not open LocalFlow after installation
+  -Uninstall         Remove LocalFlow, its Start Menu shortcut and PATH entry
+                     (user data in `$HOME\.localflow is kept)
+  -Archive <zip>     Install a local LocalFlow-Preview-<ver>-windows-x86_64.zip
+                     instead of downloading from the release
+  -Sha256 <value>    Checksum file or 64-hex-digit SHA-256 for -Archive
+                     (defaults to <Archive>.sha256)
+  -Help              Show this help
 
 Environment:
-  LOCALFLOW_WITH_OLLAMA=1  Same as -WithOllama
-  LOCALFLOW_NO_LAUNCH=1    Same as -NoLaunch
-  LOCALFLOW_HOME           Install checkout location
-  LOCALFLOW_REPO_URL       Git repository URL or local path
-  LOCALFLOW_REF            Git ref (or archive ref without git) to install
-                           instead of the pinned release $LocalflowRelease.
-                           A custom ref is NOT checksum-verified.
-  LOCALFLOW_RELEASE_BASE_URL
-                           Testing only: alternative location of the release
-                           assets (localflow-$LocalflowVersion.zip and SHA256SUMS)
+  LOCALFLOW_WITH_OLLAMA=1    Same as -WithOllama
+  LOCALFLOW_NO_OLLAMA=1      Same as -NoOllama
+  LOCALFLOW_OLLAMA_MODEL     Same as -OllamaModel
+  LOCALFLOW_NO_LAUNCH=1      Same as -NoLaunch
+  LOCALFLOW_HOME             Custom install directory (default %LOCALAPPDATA%\Programs\LocalFlow)
+  LOCALFLOW_APP_ARCHIVE      Same as -Archive
+  LOCALFLOW_REF              Unsupported for prebuilt Windows installs; pass -Archive for custom builds
+  LOCALFLOW_RELEASE_BASE_URL Testing only: alternative URL for release assets
+                             (LocalFlow-Preview-$LocalflowVersion-windows-x86_64.zip and $PreviewSumsName)
 
-By default the installer checks out tag $LocalflowRelease (git installs) or
-downloads localflow-$LocalflowVersion.zip from that GitHub release and verifies
-it against the release's SHA256SUMS before unpacking.
+By default the installer downloads LocalFlow-Preview-$LocalflowVersion-windows-x86_64.zip
+from the $LocalflowRelease GitHub release, verifies its SHA-256 against
+$PreviewSumsName (and verifies every extracted file against MANIFEST.json),
+installs lf-desktop.exe, lf.exe and localflow-mcp.exe into
+%LOCALAPPDATA%\Programs\LocalFlow, creates a Start Menu shortcut and adds the
+install folder to your user PATH.
 "@ | Write-Host
 }
 
@@ -50,450 +75,424 @@ if ($Help) {
 }
 
 if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
-    throw "LocalFlow's installer supports Windows only."
+    throw "LocalFlow's Windows installer supports Windows only."
 }
 
-$WithOllama = $WithOllama -or ($env:LOCALFLOW_WITH_OLLAMA -eq '1')
+$useOllama = $false
+if ($env:LOCALFLOW_WITH_OLLAMA -eq '1') { $useOllama = $true }
+if ($env:LOCALFLOW_NO_OLLAMA -eq '1') { $useOllama = $false }
+if ($WithOllama) { $useOllama = $true }
+if ($NoOllama) { $useOllama = $false }
+
+if ([string]::IsNullOrWhiteSpace($OllamaModel)) {
+    $OllamaModel = if (-not [string]::IsNullOrWhiteSpace($env:LOCALFLOW_OLLAMA_MODEL)) {
+        $env:LOCALFLOW_OLLAMA_MODEL
+    } else {
+        $DefaultOllamaModel
+    }
+}
+
 $NoLaunch = $NoLaunch -or ($env:LOCALFLOW_NO_LAUNCH -eq '1')
 
-function Invoke-Checked {
-    param(
-        [Parameter(Mandatory = $true)][string]$FilePath,
-        [Parameter(Mandatory = $false)][string[]]$ArgumentList = @()
-    )
+if ([string]::IsNullOrWhiteSpace($Archive) -and -not [string]::IsNullOrWhiteSpace($env:LOCALFLOW_APP_ARCHIVE)) {
+    $Archive = $env:LOCALFLOW_APP_ARCHIVE
+}
 
-    # Windows PowerShell 5.1 wraps every line a native command writes to a
-    # redirected stderr (git clone's "Cloning into ...") in an error record,
-    # which 'Stop' makes fatal. In this function those lines are printed as
-    # plain text and only the exit code decides. A command that cannot be
-    # started at all still stops the install.
-    $ErrorActionPreference = 'Continue'
+$installDir = $env:LOCALFLOW_HOME
+if ([string]::IsNullOrWhiteSpace($installDir)) {
+    $localAppData = $env:LOCALAPPDATA
+    if ([string]::IsNullOrWhiteSpace($localAppData)) {
+        $localAppData = Join-Path $HOME 'AppData\Local'
+    }
+    $installDir = Join-Path $localAppData 'Programs\LocalFlow'
+}
+
+$startMenuDir = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\LocalFlow'
+
+function Test-OwnedLocalFlowDir {
+    param([Parameter(Mandatory = $true)][string]$Path)
+
+    if (-not (Test-Path -LiteralPath $Path)) {
+        return $true
+    }
+    if (-not (Test-Path -LiteralPath $Path -PathType Container)) {
+        return $false
+    }
+    $items = @(Get-ChildItem -LiteralPath $Path -Force)
+    if ($items.Count -eq 0) {
+        return $true
+    }
+    $manifestPath = Join-Path $Path 'MANIFEST.json'
+    if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
+        return $false
+    }
     try {
-        & $FilePath @ArgumentList 2>&1 | ForEach-Object { "$_" }
+        $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        return ($manifest.name -eq $ManifestName) -and ($manifest.app -eq 'lf-desktop')
     } catch {
-        throw "$FilePath could not be run: $($_.Exception.Message)"
-    }
-    if ($LASTEXITCODE -ne 0) {
-        throw "$FilePath $($ArgumentList -join ' ') failed with exit code $LASTEXITCODE."
+        return $false
     }
 }
 
-function Set-GitRef {
-    param(
-        [Parameter(Mandatory = $true)][string]$GitPath,
-        [Parameter(Mandatory = $true)][string]$RepositoryPath,
-        [Parameter(Mandatory = $true)][string]$RequestedRef
-    )
+function Assert-OwnedInstallDir {
+    param([Parameter(Mandatory = $true)][string]$Path)
 
-    Invoke-Checked -FilePath $GitPath -ArgumentList @('-C', $RepositoryPath, 'fetch', 'origin')
-    $refObject = "$RequestedRef^{commit}"
-    # Redirected native probes run with 'Continue' in a child scope (see
-    # Invoke-Checked); $LASTEXITCODE is global, so the check below still sees it.
-    & { $ErrorActionPreference = 'Continue'; & $GitPath -C $RepositoryPath rev-parse --verify --quiet $refObject *> $null }
-    if ($LASTEXITCODE -ne 0) {
-        Invoke-Checked -FilePath $GitPath -ArgumentList @(
-            '-C', $RepositoryPath, 'fetch', 'origin', $RequestedRef
-        )
+    if (-not (Test-OwnedLocalFlowDir -Path $Path)) {
+        throw "Install destination exists but is not a LocalFlow install: $Path"
     }
-    Invoke-Checked -FilePath $GitPath -ArgumentList @(
-        '-C', $RepositoryPath, 'checkout', $RequestedRef
-    )
 }
 
-function Set-ReleaseTag {
+function Update-UserPath {
     param(
-        [Parameter(Mandatory = $true)][string]$GitPath,
-        [Parameter(Mandatory = $true)][string]$RepositoryPath
+        [Parameter(Mandatory = $true)][string]$Directory,
+        [Parameter(Mandatory = $true)][ValidateSet('Add', 'Remove')][string]$Action
     )
 
-    # Fetching the tag without '+' refuses to move a local tag that changed upstream.
-    $tagRef = "refs/tags/$LocalflowRelease"
-    Invoke-Checked -FilePath $GitPath -ArgumentList @(
-        '-C', $RepositoryPath, 'fetch', 'origin', "${tagRef}:${tagRef}"
-    )
-    Invoke-Checked -FilePath $GitPath -ArgumentList @(
-        '-C', $RepositoryPath, '-c', 'advice.detachedHead=false', 'checkout', $tagRef
-    )
+    if ($env:LOCALFLOW_SKIP_PATH -eq '1') {
+        return
+    }
+    $normalized = $Directory.TrimEnd('\')
+    $current = [Environment]::GetEnvironmentVariable('Path', 'User')
+    $parts = @()
+    if (-not [string]::IsNullOrWhiteSpace($current)) {
+        $parts = @($current -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    }
+    $exists = $false
+    $filtered = @()
+    foreach ($part in $parts) {
+        if ([string]::Equals($part.TrimEnd('\'), $normalized, [StringComparison]::OrdinalIgnoreCase)) {
+            $exists = $true
+            if ($Action -eq 'Add') {
+                $filtered += $part
+            }
+        } else {
+            $filtered += $part
+        }
+    }
+    if ($Action -eq 'Add' -and -not $exists) {
+        $filtered += $normalized
+        [Environment]::SetEnvironmentVariable('Path', ($filtered -join ';'), 'User')
+        Write-Host "Added '$normalized' to your user PATH (open a new terminal to use lf and localflow-mcp)."
+    } elseif ($Action -eq 'Remove' -and $exists) {
+        [Environment]::SetEnvironmentVariable('Path', ($filtered -join ';'), 'User')
+    }
 }
 
-# Throw unless $Path matches the SHA-256 listed for $Name in the
-# sha256sum-format checksum file $SumsPath.
-function Assert-Sha256 {
+if ($Uninstall) {
+    Assert-OwnedInstallDir -Path $installDir
+    $removed = $false
+    if (Test-Path -LiteralPath $startMenuDir) {
+        Remove-Item -LiteralPath $startMenuDir -Recurse -Force
+        $removed = $true
+    }
+    Update-UserPath -Directory $installDir -Action Remove
+    if (Test-Path -LiteralPath $installDir) {
+        Remove-Item -LiteralPath $installDir -Recurse -Force
+        $removed = $true
+    }
+    if ($removed) {
+        Write-Host "Removed LocalFlow from $installDir. User data in $HOME\.localflow was kept."
+    } else {
+        Write-Host 'LocalFlow is not installed.'
+    }
+    return
+}
+
+if (-not [string]::IsNullOrWhiteSpace($env:LOCALFLOW_REF) -and [string]::IsNullOrWhiteSpace($Archive)) {
+    throw "LOCALFLOW_REF is not supported for prebuilt Windows installs; build with scripts/build_gpui_package.sh and pass -Archive <zip> instead."
+}
+
+Assert-OwnedInstallDir -Path $installDir
+
+function Get-ListedSha256 {
     param(
-        [Parameter(Mandatory = $true)][string]$Path,
         [Parameter(Mandatory = $true)][string]$SumsPath,
         [Parameter(Mandatory = $true)][string]$Name
     )
 
-    $expected = $null
-    foreach ($line in Get-Content -LiteralPath $SumsPath) {
+    foreach ($line in Get-Content -LiteralPath $SumsPath -Encoding UTF8) {
         if ($line -match '^\s*([0-9A-Fa-f]{64})\s+\*?(.+?)\s*$' -and $Matches[2] -eq $Name) {
-            $expected = $Matches[1]
-            break
+            return $Matches[1].ToLowerInvariant()
         }
     }
-    if (-not $expected) {
-        throw "SHA256SUMS has no valid entry for $Name."
+    return $null
+}
+
+function Assert-FileSha256 {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][string]$Expected,
+        [Parameter(Mandatory = $true)][string]$Name
+    )
+
+    if ($Expected -notmatch '^[0-9A-Fa-f]{64}$') {
+        throw "No valid SHA-256 digest for $Name."
     }
-    $actual = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
-    if (-not [string]::Equals($actual, $expected, [StringComparison]::OrdinalIgnoreCase)) {
-        throw "SHA-256 mismatch for ${Name}: expected $($expected.ToLowerInvariant()), got $($actual.ToLowerInvariant())."
+    $actual = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actual -ne $Expected.ToLowerInvariant()) {
+        throw "SHA-256 mismatch for ${Name}: expected $($Expected.ToLowerInvariant()), got $actual."
     }
     Write-Host "Verified SHA-256 of $Name."
 }
 
-function Replace-RepositoryFiles {
+function Expand-SafePackageZip {
     param(
-        [Parameter(Mandatory = $true)][string]$Source,
-        [Parameter(Mandatory = $true)][string]$Destination
+        [Parameter(Mandatory = $true)][string]$ZipPath,
+        [Parameter(Mandatory = $true)][string]$DestinationRoot,
+        [Parameter(Mandatory = $true)][string]$ExpectedTopDir
     )
 
-    if (Test-Path -LiteralPath $Destination) {
-        $destinationItems = @(Get-ChildItem -LiteralPath $Destination -Force)
-        if ($destinationItems.Count -gt 0) {
-            $projectFile = Join-Path $Destination 'pyproject.toml'
-            $isLocalFlowInstall = $false
-            if (Test-Path -LiteralPath $projectFile -PathType Leaf) {
-                $isLocalFlowInstall = [bool](Select-String -LiteralPath $projectFile `
-                    -Pattern '^\s*name\s*=\s*"localflow"\s*(?:#.*)?$' -Quiet)
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip = [IO.Compression.ZipFile]::OpenRead($ZipPath)
+    try {
+        if ($zip.Entries.Count -eq 0) {
+            throw "Package archive is empty: $ZipPath"
+        }
+        $destFull = [IO.Path]::GetFullPath($DestinationRoot)
+        if (-not $destFull.EndsWith([IO.Path]::DirectorySeparatorChar)) {
+            $destFull += [IO.Path]::DirectorySeparatorChar
+        }
+        foreach ($entry in $zip.Entries) {
+            $rel = $entry.FullName -replace '\\', '/'
+            if ($rel.StartsWith('/') -or $rel -match '(^|/)\.\.(/|$)' -or $rel -match ':') {
+                throw "Unsafe zip member path: $($entry.FullName)"
             }
-            if (-not $isLocalFlowInstall) {
-                throw "Install destination exists but is not a LocalFlow install: $Destination"
+            $trimmed = $rel.TrimEnd('/')
+            if ($trimmed -ne $ExpectedTopDir -and -not $trimmed.StartsWith("$ExpectedTopDir/")) {
+                throw "Unexpected zip member outside '$ExpectedTopDir': $($entry.FullName)"
             }
-        }
-    } else {
-        New-Item -ItemType Directory -Path $Destination -Force | Out-Null
-    }
-    # As install.sh does: a .git FILE is a linked worktree or submodule whose
-    # repository lives elsewhere, so it is refused before anything changes.
-    if (Test-Path -LiteralPath (Join-Path $Destination '.git') -PathType Leaf) {
-        throw "Refusing to replace ${Destination}: its .git is a file, so it is a linked git worktree or submodule."
-    }
-    # A git checkout (a git install rerun without git) is never deleted: it is
-    # moved whole to a sibling backup, keeping commits, stashes and untracked
-    # files; only its .venv comes back for the new install.
-    $backup = $null
-    if (Test-Path -LiteralPath (Join-Path $Destination '.git')) {
-        $destinationItem = Get-Item -LiteralPath $Destination -Force
-        $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-        $backupStem = Join-Path $destinationItem.Parent.FullName "$($destinationItem.Name).git-backup-$stamp-$PID"
-        $backup = $backupStem
-        $backupNumber = 1
-        while (Test-Path -LiteralPath $backup) {
-            $backupNumber++
-            $backup = "$backupStem-$backupNumber"
-        }
-        Write-Host "Backing up the existing git checkout at $Destination to $backup."
-        try {
-            Move-Item -LiteralPath $Destination -Destination $backup -ErrorAction Stop
-        } catch {
-            throw "Could not move $Destination aside to $backup; $Destination was left unchanged. $($_.Exception.Message)"
-        }
-        New-Item -ItemType Directory -Path $Destination -Force | Out-Null
-        $backupVenv = Join-Path $backup '.venv'
-        if (Test-Path -LiteralPath $backupVenv) {
-            Move-Item -LiteralPath $backupVenv -Destination (Join-Path $Destination '.venv')
-        }
-    } else {
-        Get-ChildItem -LiteralPath $Destination -Force |
-            Where-Object { $_.Name -ne '.venv' } |
-            Remove-Item -Recurse -Force
-    }
-    Get-ChildItem -LiteralPath $Source -Force | ForEach-Object {
-        Copy-Item -LiteralPath $_.FullName -Destination $Destination -Recurse -Force
-    }
-    if ($backup) {
-        Write-Host "Previous git checkout preserved at: $backup"
-    }
-}
-
-$scriptRepo = $null
-if (-not [string]::IsNullOrWhiteSpace($PSScriptRoot)) {
-    $candidateRepo = $PSScriptRoot
-    if ((Test-Path -LiteralPath (Join-Path $candidateRepo 'pyproject.toml')) -and
-        (Test-Path -LiteralPath (Join-Path $candidateRepo '.git'))) {
-        $scriptRepo = $candidateRepo
-    }
-}
-
-$repo = $null
-$gitCommand = Get-Command git -ErrorAction SilentlyContinue
-$repoUrl = $env:LOCALFLOW_REPO_URL
-if ([string]::IsNullOrWhiteSpace($repoUrl)) {
-    $repoUrl = 'https://github.com/CortexRND/localflow.git'
-}
-$ref = $env:LOCALFLOW_REF
-if (-not [string]::IsNullOrWhiteSpace($ref)) {
-    Write-Warning "LOCALFLOW_REF=$ref is a custom ref; its source is not checksum-verified."
-}
-
-if ($scriptRepo) {
-    $repo = $scriptRepo
-    if (-not [string]::IsNullOrWhiteSpace($ref)) {
-        if (-not $gitCommand) {
-            throw 'git is required to check out LOCALFLOW_REF from a checkout.'
-        }
-        Set-GitRef -GitPath $gitCommand.Source -RepositoryPath $repo -RequestedRef $ref
-    }
-} else {
-    $repo = $env:LOCALFLOW_HOME
-    if ([string]::IsNullOrWhiteSpace($repo)) {
-        $repo = Join-Path $HOME '.localflow\app'
-    }
-
-    if ($gitCommand) {
-        if (Test-Path -LiteralPath (Join-Path $repo '.git')) {
-            if ([string]::IsNullOrWhiteSpace($ref)) {
-                Set-ReleaseTag -GitPath $gitCommand.Source -RepositoryPath $repo
+            $outPath = [IO.Path]::GetFullPath((Join-Path $DestinationRoot ($rel -replace '/', '\')))
+            if (-not $outPath.StartsWith($destFull, [StringComparison]::OrdinalIgnoreCase)) {
+                throw "Zip member escapes destination directory: $($entry.FullName)"
+            }
+            if ($rel.EndsWith('/')) {
+                New-Item -ItemType Directory -Path $outPath -Force | Out-Null
             } else {
-                Set-GitRef -GitPath $gitCommand.Source -RepositoryPath $repo -RequestedRef $ref
-            }
-        } else {
-            $parent = Split-Path -Parent $repo
-            if (-not (Test-Path -LiteralPath $parent)) {
-                New-Item -ItemType Directory -Path $parent -Force | Out-Null
-            }
-            $temporaryRoot = Join-Path ([IO.Path]::GetTempPath()) ("localflow-" + [guid]::NewGuid().ToString('N'))
-            New-Item -ItemType Directory -Path $temporaryRoot | Out-Null
-            try {
-                $clonePath = Join-Path $temporaryRoot 'checkout'
-                Invoke-Checked -FilePath $gitCommand.Source -ArgumentList @('clone', $repoUrl, $clonePath)
-                if ([string]::IsNullOrWhiteSpace($ref)) {
-                    Set-ReleaseTag -GitPath $gitCommand.Source -RepositoryPath $clonePath
-                } else {
-                    Set-GitRef -GitPath $gitCommand.Source -RepositoryPath $clonePath -RequestedRef $ref
+                $parent = Split-Path -Parent $outPath
+                if (-not (Test-Path -LiteralPath $parent)) {
+                    New-Item -ItemType Directory -Path $parent -Force | Out-Null
                 }
-                Replace-RepositoryFiles -Source $clonePath -Destination $repo
-            } finally {
-                Remove-Item -LiteralPath $temporaryRoot -Recurse -Force -ErrorAction SilentlyContinue
-            }
-        }
-
-    } else {
-        $assetName = $null
-        if ([string]::IsNullOrWhiteSpace($ref)) {
-            $assetName = "localflow-$LocalflowVersion.zip"
-            $archiveUrl = "$releaseBaseUrl/$assetName"
-        } else {
-            $encodedRef = [Uri]::EscapeDataString($ref)
-            $archiveUrl = "https://github.com/CortexRND/localflow/archive/$encodedRef.zip"
-        }
-        $temporaryRoot = Join-Path ([IO.Path]::GetTempPath()) ("localflow-" + [guid]::NewGuid().ToString('N'))
-        New-Item -ItemType Directory -Path $temporaryRoot | Out-Null
-        try {
-            $archivePath = Join-Path $temporaryRoot 'localflow.zip'
-            $extractPath = Join-Path $temporaryRoot 'extract'
-            Invoke-WebRequest -Uri $archiveUrl -OutFile $archivePath -UseBasicParsing
-            if ($assetName) {
-                $sumsPath = Join-Path $temporaryRoot 'SHA256SUMS'
-                Invoke-WebRequest -Uri "$releaseBaseUrl/SHA256SUMS" -OutFile $sumsPath -UseBasicParsing
+                $inStream = $entry.Open()
                 try {
-                    Assert-Sha256 -Path $archivePath -SumsPath $sumsPath -Name $assetName
-                } catch {
-                    Remove-Item -LiteralPath $archivePath -Force -ErrorAction SilentlyContinue
-                    throw "Refusing to install: $archiveUrl failed checksum verification; the download was removed. $($_.Exception.Message)"
+                    $outStream = [IO.File]::Open($outPath, [IO.FileMode]::Create, [IO.FileAccess]::Write)
+                    try {
+                        $inStream.CopyTo($outStream)
+                    } finally {
+                        $outStream.Dispose()
+                    }
+                } finally {
+                    $inStream.Dispose()
                 }
             }
-            Expand-Archive -LiteralPath $archivePath -DestinationPath $extractPath
-            $sourceRepo = Get-ChildItem -LiteralPath $extractPath -Directory |
-                Select-Object -First 1
-            if (-not $sourceRepo) {
-                throw "The LocalFlow archive was empty: $archiveUrl"
-            }
-            Replace-RepositoryFiles -Source $sourceRepo.FullName -Destination $repo
-        } finally {
-            Remove-Item -LiteralPath $temporaryRoot -Recurse -Force -ErrorAction SilentlyContinue
         }
+    } finally {
+        $zip.Dispose()
     }
 }
 
-if (-not (Test-Path -LiteralPath (Join-Path $repo 'pyproject.toml'))) {
-    throw "LocalFlow source was not found in $repo."
-}
-
-$pythonCommand = $null
-$pythonPrefix = @()
-$pythonCandidates = @(
-    @{ Command = 'py'; Prefix = @('-3.13') },
-    @{ Command = 'py'; Prefix = @('-3.12') },
-    @{ Command = 'py'; Prefix = @('-3.11') },
-    @{ Command = 'python'; Prefix = @() }
-)
-foreach ($candidate in $pythonCandidates) {
-    if (-not (Get-Command $candidate.Command -ErrorAction SilentlyContinue)) {
-        continue
-    }
-    $probeArguments = @($candidate.Prefix) + @(
-        '-c',
-        'import sys, tkinter; sys.exit(0 if sys.version_info >= (3, 11) else 1)'
+function Assert-PackageManifest {
+    param(
+        [Parameter(Mandatory = $true)][string]$Tree,
+        [Parameter(Mandatory = $true)][string]$ExpectedVersion
     )
-    # 'Continue': a missing version ("py -3.13") reports on stderr; try the next.
-    & { $ErrorActionPreference = 'Continue'; & $candidate.Command @probeArguments 2>$null | Out-Null }
-    if ($LASTEXITCODE -eq 0) {
-        $pythonCommand = $candidate.Command
-        $pythonPrefix = @($candidate.Prefix)
-        break
-    }
-}
 
-$uvPath = $null
-$useUv = $false
-if (-not $pythonCommand) {
-    $uvCommand = Get-Command uv -ErrorAction SilentlyContinue
-    if (-not $uvCommand) {
-        Invoke-RestMethod https://astral.sh/uv/install.ps1 | Invoke-Expression
-        $uvCommand = Get-Command uv -ErrorAction SilentlyContinue
+    $manifestPath = Join-Path $Tree 'MANIFEST.json'
+    if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
+        throw "Package has no MANIFEST.json in $Tree."
     }
-    if ($uvCommand) {
-        $uvPath = $uvCommand.Source
-    } else {
-        $uvCandidates = @(
-            (Join-Path $HOME '.local\bin\uv.exe'),
-            (Join-Path $HOME '.cargo\bin\uv.exe')
-        )
-        foreach ($candidatePath in $uvCandidates) {
-            if (Test-Path -LiteralPath $candidatePath) {
-                $uvPath = $candidatePath
-                break
-            }
+    $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($manifest.name -ne $ManifestName -or $manifest.app -ne 'lf-desktop' -or
+        $manifest.os -ne 'windows' -or $manifest.arch -ne 'x86_64' -or
+        $manifest.version -ne $ExpectedVersion) {
+        throw "MANIFEST.json does not describe LocalFlow $ExpectedVersion for windows-x86_64."
+    }
+    $listed = @{}
+    foreach ($prop in $manifest.files.PSObject.Properties) {
+        $listed[$prop.Name] = [string]$prop.Value
+    }
+    if ($listed.Count -eq 0) {
+        throw 'MANIFEST.json lists no files.'
+    }
+    $actual = @{}
+    $treePrefix = ([IO.Path]::GetFullPath($Tree)).TrimEnd('\') + '\'
+    foreach ($file in Get-ChildItem -LiteralPath $Tree -Recurse -File) {
+        if ($file.Name -eq 'MANIFEST.json' -and $file.DirectoryName -eq ([IO.Path]::GetFullPath($Tree)).TrimEnd('\')) {
+            continue
+        }
+        $rel = $file.FullName.Substring($treePrefix.Length) -replace '\\', '/'
+        $actual[$rel] = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
+    if ($listed.Count -ne $actual.Count) {
+        throw "Package files do not match MANIFEST.json (expected $($listed.Count), found $($actual.Count))."
+    }
+    foreach ($key in $listed.Keys) {
+        if (-not $actual.ContainsKey($key) -or $actual[$key] -ne $listed[$key].ToLowerInvariant()) {
+            throw "Package file mismatch against MANIFEST.json: $key"
         }
     }
-    if (-not $uvPath) {
-        throw 'uv installation failed or uv is not on PATH.'
-    }
-    Invoke-Checked -FilePath $uvPath -ArgumentList @('python', 'install', '3.12')
-    $useUv = $true
-}
-
-if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
-    $winget = Get-Command winget -ErrorAction SilentlyContinue
-    if ($winget) {
-        try {
-            & $winget.Source install -e --id Gyan.FFmpeg --accept-source-agreements --accept-package-agreements
-            if ($LASTEXITCODE -ne 0) {
-                Write-Warning "winget could not install ffmpeg (exit code $LASTEXITCODE); continuing."
-            }
-        } catch {
-            Write-Warning "winget could not install ffmpeg: $_"
-        }
+    $desktopExe = Join-Path $Tree 'lf-desktop.exe'
+    if (-not (Test-Path -LiteralPath $desktopExe -PathType Leaf)) {
+        throw 'Package is missing lf-desktop.exe.'
     }
 }
 
-Push-Location $repo
+$temporaryRoot = Join-Path ([IO.Path]::GetTempPath()) ('localflow-install-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $temporaryRoot | Out-Null
 try {
-    if ($useUv) {
-        Invoke-Checked -FilePath $uvPath -ArgumentList @('venv', '--python', '3.12', '.venv')
+    $zipPath = Join-Path $temporaryRoot 'package.zip'
+    $assetName = ''
+    $packageVersion = ''
+    $expectedDigest = $null
+
+    if (-not [string]::IsNullOrWhiteSpace($Archive)) {
+        if (-not (Test-Path -LiteralPath $Archive -PathType Leaf)) {
+            throw "Archive not found: $Archive"
+        }
+        $assetName = Split-Path -Leaf $Archive
+        if ($assetName -notmatch '^LocalFlow-Preview-([0-9]+\.[0-9]+\.[0-9]+)-windows-x86_64\.zip$') {
+            throw "Archive is not named LocalFlow-Preview-<ver>-windows-x86_64.zip: $assetName"
+        }
+        $packageVersion = $Matches[1]
+        $shaSource = if (-not [string]::IsNullOrWhiteSpace($Sha256)) { $Sha256 } else { "$Archive.sha256" }
+        if ($shaSource -match '^[0-9A-Fa-f]{64}$') {
+            $expectedDigest = $shaSource.ToLowerInvariant()
+        } elseif (Test-Path -LiteralPath $shaSource -PathType Leaf) {
+            $expectedDigest = Get-ListedSha256 -SumsPath $shaSource -Name $assetName
+        } else {
+            throw "Refusing to install ${Archive}: checksum file not found at $shaSource."
+        }
+        Copy-Item -LiteralPath $Archive -Destination $zipPath
+        Assert-FileSha256 -Path $zipPath -Expected $expectedDigest -Name $assetName
     } else {
-        $venvArguments = @($pythonPrefix) + @('-m', 'venv', '.venv')
-        Invoke-Checked -FilePath $pythonCommand -ArgumentList $venvArguments
+        $packageVersion = $LocalflowVersion
+        $assetName = "LocalFlow-Preview-$LocalflowVersion-windows-x86_64.zip"
+        $archiveUrl = "$releaseBaseUrl/$assetName"
+        $sumsPath = Join-Path $temporaryRoot $PreviewSumsName
+        Write-Host "Downloading LocalFlow $LocalflowRelease for windows-x86_64..."
+        try {
+            Invoke-WebRequest -Uri "$releaseBaseUrl/$PreviewSumsName" -OutFile $sumsPath -UseBasicParsing
+        } catch {
+            Invoke-WebRequest -Uri "$releaseBaseUrl/SHA256SUMS" -OutFile $sumsPath -UseBasicParsing
+        }
+        Invoke-WebRequest -Uri $archiveUrl -OutFile $zipPath -UseBasicParsing
+        $expectedDigest = Get-ListedSha256 -SumsPath $sumsPath -Name $assetName
+        if (-not $expectedDigest) {
+            throw "Checksum file has no valid entry for $assetName."
+        }
+        try {
+            Assert-FileSha256 -Path $zipPath -Expected $expectedDigest -Name $assetName
+        } catch {
+            Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue
+            throw "Refusing to install: $archiveUrl failed checksum verification; the download was removed. $($_.Exception.Message)"
+        }
     }
 
-    $venvPython = Join-Path $repo '.venv\Scripts\python.exe'
-    # 'Continue': a missing tkinter must reach the message below, not abort.
-    & { $ErrorActionPreference = 'Continue'; & $venvPython -c 'import tkinter' 2>$null }
-    if ($LASTEXITCODE -ne 0) {
-        throw 'Python 3.11+ with tkinter is required.'
+    $extractPath = Join-Path $temporaryRoot 'extract'
+    New-Item -ItemType Directory -Path $extractPath | Out-Null
+    Expand-SafePackageZip -ZipPath $zipPath -DestinationRoot $extractPath -ExpectedTopDir $PackageRootName
+    $stagedTree = Join-Path $extractPath $PackageRootName
+    if (-not (Test-Path -LiteralPath $stagedTree -PathType Container)) {
+        throw "Archive did not unpack into '$PackageRootName'."
     }
-    if ($useUv) {
-        Invoke-Checked -FilePath $uvPath -ArgumentList @('pip', 'install', '--python', $venvPython, '--upgrade', 'pip')
-        Invoke-Checked -FilePath $uvPath -ArgumentList @('pip', 'install', '--python', $venvPython, '-e', '.')
-    } else {
-        Invoke-Checked -FilePath $venvPython -ArgumentList @('-m', 'pip', 'install', '--upgrade', 'pip')
-        Invoke-Checked -FilePath $venvPython -ArgumentList @('-m', 'pip', 'install', '-e', '.')
+    Assert-PackageManifest -Tree $stagedTree -ExpectedVersion $packageVersion
+
+    # Transactional swap into $installDir.
+    $parentDir = Split-Path -Parent $installDir
+    if (-not [string]::IsNullOrWhiteSpace($parentDir) -and -not (Test-Path -LiteralPath $parentDir)) {
+        New-Item -ItemType Directory -Path $parentDir -Force | Out-Null
+    }
+    $backupDir = $null
+    if (Test-Path -LiteralPath $installDir) {
+        $backupDir = Join-Path $temporaryRoot 'previous'
+        Move-Item -LiteralPath $installDir -Destination $backupDir
+    }
+    try {
+        Copy-Item -LiteralPath $stagedTree -Destination $installDir -Recurse -Force
+    } catch {
+        if (Test-Path -LiteralPath $installDir) {
+            Remove-Item -LiteralPath $installDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        if ($backupDir -and (Test-Path -LiteralPath $backupDir)) {
+            Move-Item -LiteralPath $backupDir -Destination $installDir -ErrorAction SilentlyContinue
+        }
+        throw "Could not install LocalFlow into ${installDir}; the previous state was restored. $($_.Exception.Message)"
     }
 } finally {
-    Pop-Location
+    Remove-Item -LiteralPath $temporaryRoot -Recurse -Force -ErrorAction SilentlyContinue
 }
 
-if ($WithOllama) {
-    $ollama = Get-Command ollama -ErrorAction SilentlyContinue
-    $ollamaPath = $null
-    if ($ollama) {
-        $ollamaPath = $ollama.Source
-    }
-    if (-not $ollama) {
-        $winget = Get-Command winget -ErrorAction SilentlyContinue
-        if (-not $winget) {
-            throw 'Ollama is missing and winget is not available to install it.'
-        }
-        Invoke-Checked -FilePath $winget.Source -ArgumentList @(
-            'install', '-e', '--id', 'Ollama.Ollama',
-            '--accept-source-agreements', '--accept-package-agreements'
-        )
-        $ollama = Get-Command ollama -ErrorAction SilentlyContinue
-        if ($ollama) {
-            $ollamaPath = $ollama.Source
-        } else {
-            $ollamaCandidates = @(
-                (Join-Path $env:LOCALAPPDATA 'Programs\Ollama\ollama.exe'),
-                (Join-Path $env:ProgramFiles 'Ollama\ollama.exe')
-            )
-            foreach ($candidatePath in $ollamaCandidates) {
-                if (Test-Path -LiteralPath $candidatePath) {
-                    $ollamaPath = $candidatePath
-                    break
-                }
-            }
-        }
-        if (-not $ollamaPath) {
-            throw 'Ollama was installed but its executable could not be found.'
-        }
-    }
-
-    $ollamaReady = $false
-    try {
-        $null = Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/tags' -TimeoutSec 2
-        $ollamaReady = $true
-    } catch {
-        $ollamaReady = $false
-    }
-    $ollamaProcesses = Get-Process -Name 'ollama' -ErrorAction SilentlyContinue
-    if (-not $ollamaReady -and -not $ollamaProcesses) {
-        Start-Process -FilePath $ollamaPath -ArgumentList 'serve' -WindowStyle Hidden
-    }
-    $ollamaStopwatch = [Diagnostics.Stopwatch]::StartNew()
-    while ($ollamaStopwatch.Elapsed.TotalSeconds -lt 30) {
-        try {
-            $null = Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/tags' -TimeoutSec 1
-            $ollamaReady = $true
-            break
-        } catch {
-            $ollamaReady = $false
-        }
-        if ($ollamaStopwatch.Elapsed.TotalSeconds -lt 30) {
-            Start-Sleep -Milliseconds 500
-        }
-    }
-    if (-not $ollamaReady) {
-        throw 'Ollama did not become ready within 30 seconds.'
-    }
-}
-
-$programs = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\LocalFlow'
-New-Item -ItemType Directory -Path $programs -Force | Out-Null
+# Start Menu shortcut
+New-Item -ItemType Directory -Path $startMenuDir -Force | Out-Null
 $shell = New-Object -ComObject WScript.Shell
-$localFlowPath = Join-Path $repo '.venv\Scripts\localflow.exe'
-$localFlowShortcut = $shell.CreateShortcut((Join-Path $programs 'LocalFlow.lnk'))
-$localFlowShortcut.TargetPath = $localFlowPath
-$localFlowShortcut.WorkingDirectory = $repo
+$desktopExePath = Join-Path $installDir 'lf-desktop.exe'
+$localFlowShortcut = $shell.CreateShortcut((Join-Path $startMenuDir 'LocalFlow.lnk'))
+$localFlowShortcut.TargetPath = $desktopExePath
+$localFlowShortcut.WorkingDirectory = $installDir
 $localFlowShortcut.Save()
 
-$setupPath = Join-Path $repo '.venv\Scripts\pythonw.exe'
-$setupShortcut = $shell.CreateShortcut((Join-Path $programs 'LocalFlow Setup.lnk'))
-$setupShortcut.TargetPath = $setupPath
-$setupShortcut.Arguments = '-m localflow.setup_window'
-$setupShortcut.WorkingDirectory = $repo
-$setupShortcut.Save()
+Update-UserPath -Directory $installDir -Action Add
+Write-Host "Installed LocalFlow $packageVersion at $installDir."
 
-$scriptsPath = Join-Path $repo '.venv\Scripts'
-Write-Host "To run lf in a new PowerShell window, add '$scriptsPath' to your PATH."
+if ($useOllama) {
+    try {
+        $ollama = Get-Command ollama -ErrorAction SilentlyContinue
+        $ollamaPath = if ($ollama) { $ollama.Source } else { $null }
+        if (-not $ollamaPath) {
+            $winget = Get-Command winget -ErrorAction SilentlyContinue
+            if ($winget) {
+                & $winget.Source install -e --id Ollama.Ollama --accept-source-agreements --accept-package-agreements
+                $ollama = Get-Command ollama -ErrorAction SilentlyContinue
+                if ($ollama) {
+                    $ollamaPath = $ollama.Source
+                } else {
+                    foreach ($candidatePath in @(
+                        (Join-Path $env:LOCALAPPDATA 'Programs\Ollama\ollama.exe'),
+                        (Join-Path $env:ProgramFiles 'Ollama\ollama.exe')
+                    )) {
+                        if (Test-Path -LiteralPath $candidatePath) {
+                            $ollamaPath = $candidatePath
+                            break
+                        }
+                    }
+                }
+            } else {
+                Write-Warning 'Ollama is missing and winget is not available; skipping Ollama.'
+            }
+        }
+        if ($ollamaPath) {
+            $ollamaReady = $false
+            try {
+                $null = Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/tags' -TimeoutSec 2
+                $ollamaReady = $true
+            } catch {
+                $ollamaReady = $false
+            }
+            if (-not $ollamaReady -and -not (Get-Process -Name 'ollama' -ErrorAction SilentlyContinue)) {
+                Start-Process -FilePath $ollamaPath -ArgumentList 'serve' -WindowStyle Hidden
+            }
+            $sw = [Diagnostics.Stopwatch]::StartNew()
+            while (-not $ollamaReady -and $sw.Elapsed.TotalSeconds -lt 30) {
+                try {
+                    $null = Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/tags' -TimeoutSec 1
+                    $ollamaReady = $true
+                } catch {
+                    Start-Sleep -Milliseconds 500
+                }
+            }
+            if ($ollamaReady) {
+                & $ollamaPath pull $OllamaModel
+            } else {
+                Write-Warning 'Ollama did not become ready within 30 seconds; skipping model pull.'
+            }
+        }
+    } catch {
+        Write-Warning "Could not provision Ollama: $($_.Exception.Message). LocalFlow is installed anyway."
+    }
+}
 
 if ($NoLaunch) {
-    Write-Host 'Skipping setup launch.'
+    Write-Host 'Skipping launch.'
 } else {
-    $lfPath = Join-Path $repo '.venv\Scripts\lf.exe'
-    & $lfPath setup
-    if ($LASTEXITCODE -ne 0) {
-        throw "lf setup failed with exit code $LASTEXITCODE."
-    }
+    Write-Host 'Opening LocalFlow...'
+    Start-Process -FilePath $desktopExePath -WorkingDirectory $installDir
 }

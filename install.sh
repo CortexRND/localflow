@@ -5,20 +5,23 @@ set -euo pipefail
 # with package metadata and the other release launchers.
 LOCALFLOW_RELEASE="v0.2.7"
 LOCALFLOW_VERSION="${LOCALFLOW_RELEASE#v}"
-# Default installs trust only the release's source archive, checked against the
-# release's SHA256SUMS. There is deliberately no pinned git commit: a release is
-# tagged on the merge commit that contains this file, so that commit's hash
-# cannot be written into this file in advance, and a fetched tag is never
-# trusted to name the expected source.
+# Default installs trust only checksum-verified release archives (checked
+# against SHA256SUMS / SHA256SUMS-gpui-preview). There is deliberately no
+# pinned git commit: a release is tagged on the merge commit that contains
+# this file, so that commit's hash cannot be written into this file in advance.
 # LOCALFLOW_RELEASE_BASE_URL is for testing only: it points the verified
 # download at another copy of the release assets (e.g. a file:// directory).
 RELEASE_BASE_URL="${LOCALFLOW_RELEASE_BASE_URL:-https://github.com/CortexRND/localflow/releases/download/$LOCALFLOW_RELEASE}"
+
+# The small local cleanup model provisioned by default.
+DEFAULT_OLLAMA_MODEL="qwen2.5:1.5b"
 
 usage() {
     cat <<EOF
 Usage: install.sh [--no-ollama] [--ollama-model <tag>] [--no-launch] [--no-system-deps] [--uninstall] [--rollback] [--help]
 
-Install LocalFlow on macOS or Linux. Piped installs use ~/.localflow/app.
+Install LocalFlow (native Rust GPUI desktop app, CLI and MCP server) on macOS
+or Linux. Piped installs store release metadata in ~/.localflow/app.
 
 Options:
   --no-ollama       Do not install or start Ollama, or pull a cleanup model
@@ -26,70 +29,50 @@ Options:
                     compatibility)
   --ollama-model <tag>
                     Ollama cleanup model to pull (default: $DEFAULT_OLLAMA_MODEL)
-  --no-launch      Do not open the setup wizard after installation
+  --no-launch       Do not open LocalFlow after installation
   --no-system-deps  Skip Linux package-manager installs
-  --uninstall      On macOS, remove either runtime's app bundles, the app
-                    backup (~/.localflow/app-backup) and the LaunchAgent
-  --rollback        On macOS, swap ~/Applications/LocalFlow.app with the copy
-                    the previous install kept in ~/.localflow/app-backup (run
-                    it again to undo); works offline
+  --uninstall       Remove installed LocalFlow app bundles/binaries, backups
+                    and LaunchAgent (macOS); user data in ~/.localflow is kept
+  --rollback        Swap the installed LocalFlow app with the backup kept by
+                    the previous install (run again to undo); works offline
   -h, --help        Show this help
 
 Environment:
-  LOCALFLOW_RUNTIME       rust (macOS default), python (Linux default; macOS fallback)
-  LOCALFLOW_UI             macOS with the Rust runtime only:
-                           gpui (default and only supported native UI) downloads
-                             the prebuilt LocalFlow app for this Mac from the
-                             $LOCALFLOW_RELEASE release and verifies its
-                             SHA-256; macOS 13 or later (or the app's higher
-                             minimum), no developer tools needed
+  LOCALFLOW_RUNTIME        rust (the only supported runtime; Python is retired)
+  LOCALFLOW_UI             gpui (default and only supported native UI)
   LOCALFLOW_APP_ARCHIVE    Absolute path of a LocalFlow-<ver>-macos-<arch>.tar.gz
-                           app archive (with its .sha256 beside it) to install
-                           instead of the release download; not release-verified
+                           (macOS) or LocalFlow-Preview-<ver>-linux-x86_64.tar.gz
+                           (Linux) archive (with its .sha256 beside it) to
+                           install instead of downloading; not release-verified
   LOCALFLOW_NO_OLLAMA=1    Same as --no-ollama
   LOCALFLOW_WITH_OLLAMA=1  Same as --with-ollama
   LOCALFLOW_OLLAMA_MODEL   Same as --ollama-model
   LOCALFLOW_NO_LAUNCH=1    Same as --no-launch
-  LOCALFLOW_HOME           Install location
+  LOCALFLOW_HOME           Managed source/metadata location (default ~/.localflow/app)
   LOCALFLOW_REPO_URL       Git repository URL or local path (LOCALFLOW_REF git
                            installs only)
-  LOCALFLOW_REF            Git ref to install instead of the pinned release
-                           $LOCALFLOW_RELEASE: a branch (main, origin/main,
-                           refs/heads/main), tag or full commit SHA. With
-                           usable git it is always fetched from origin and
-                           checked out detached at the fetched commit (an
-                           archive install is replaced only after
-                           clone/fetch/checkout succeed); else a codeload
-                           tarball. A custom ref is NOT checksum-verified.
+  LOCALFLOW_REF            Git ref to build and install instead of the pinned
+                           release $LOCALFLOW_RELEASE. A custom ref is NOT
+                           checksum-verified.
   LOCALFLOW_RELEASE_BASE_URL
                            Testing only: alternative location of the release
-                           assets (localflow-$LOCALFLOW_VERSION.tar.gz, the macOS
-                           app archives and SHA256SUMS)
+                           assets (archives, SHA256SUMS, SHA256SUMS-gpui-preview)
 
-By default, with or without git, the installer downloads
-localflow-$LOCALFLOW_VERSION.tar.gz from the $LOCALFLOW_RELEASE GitHub release and
-verifies it against the release's SHA256SUMS before unpacking. An existing
-LocalFlow install at the destination, including an older git checkout, is
-replaced only after verification succeeds; its .venv is kept. A replaced
-checkout with a .git directory is never deleted: it is moved, with all local
-changes, commits and stashes, to a sibling <name>.git-backup-<time>-<pid>
-directory whose path is printed. A linked git worktree or submodule (.git is
-a file) is never replaced: the installer stops and leaves it unchanged.
-Git commits are
-not pinned: the release tag points at the merge commit that contains this
-script, whose hash cannot be known when the script is written.
-Running install.sh from inside a git checkout installs that checkout as is.
+On macOS, the installer downloads LocalFlow-$LOCALFLOW_VERSION-macos-<arch>.tar.gz
+from the $LOCALFLOW_RELEASE release, verifies its SHA-256 against SHA256SUMS,
+and installs ~/Applications/LocalFlow.app (macOS 13 or later, no developer
+tools needed). The previous app and login agent are kept in
+~/.localflow/app-backup for --rollback.
 
-On macOS, the native Rust app needs no Python or virtual environment. The
-default app is LocalFlow-$LOCALFLOW_VERSION-macos-<arch>.tar.gz from the same release,
-checked against the same SHA256SUMS before anything is replaced (integrity
-against the release, not publisher identity: the app is ad-hoc signed). An
-install from a git checkout or LOCALFLOW_REF never downloads the release's
-app: it builds the app from that source, which needs full Xcode. The previous
-app and login agent are kept in ~/.localflow/app-backup; macOS may ask again
-for Microphone, Accessibility and Input Monitoring because the app changed.
-For the Python app, run LOCALFLOW_RUNTIME=python bash install.sh; it
-can provision Python using uv.
+On Linux (x86_64), the installer downloads
+LocalFlow-Preview-$LOCALFLOW_VERSION-linux-x86_64.tar.gz, verifies its SHA-256
+against SHA256SUMS-gpui-preview and its MANIFEST.json, installs into
+~/.local/share/localflow-preview, and links lf-desktop, lf, localflow-mcp and
+localflow-preview into ~/.local/bin.
+
+An install from a local git checkout or LOCALFLOW_REF builds the package from
+that source via scripts/build_gpui_package.sh (requires Rust and CMake; full
+Xcode on macOS) unless LOCALFLOW_APP_ARCHIVE is set.
 
 By default the installer also installs and starts Ollama and pulls the
 $DEFAULT_OLLAMA_MODEL cleanup model. Any failure there (offline, no Homebrew,
@@ -98,21 +81,25 @@ cleanup can be set up later in the app.
 EOF
 }
 
-# The small local cleanup model provisioned by default (models.FAST_CLEANUP_MODEL).
-DEFAULT_OLLAMA_MODEL="qwen2.5:1.5b"
 WITH_OLLAMA=1
 OLLAMA_MODEL="${LOCALFLOW_OLLAMA_MODEL:-$DEFAULT_OLLAMA_MODEL}"
 NO_LAUNCH=0
 NO_SYSTEM_DEPS=0
 UNINSTALL=0
 ROLLBACK=0
-RUNTIME="${LOCALFLOW_RUNTIME-python}"
+RUNTIME="${LOCALFLOW_RUNTIME-rust}"
 case "$RUNTIME" in
-    python|rust) ;;
-    *) echo "Invalid LOCALFLOW_RUNTIME: $RUNTIME (expected python or rust)." >&2; exit 2 ;;
+    rust) ;;
+    python)
+        echo "Invalid LOCALFLOW_RUNTIME: python (the Python runtime has been retired; LocalFlow is pure Rust)." >&2
+        exit 2
+        ;;
+    *)
+        echo "Invalid LOCALFLOW_RUNTIME: $RUNTIME (expected rust)." >&2
+        exit 2
+        ;;
 esac
 OS="$(uname -s)"
-if [[ "${LOCALFLOW_RUNTIME+x}" != x && "$OS" == Darwin ]]; then RUNTIME=rust; fi
 if [[ "${LOCALFLOW_NO_OLLAMA:-0}" == "1" ]]; then
     WITH_OLLAMA=0
 fi
@@ -155,10 +142,9 @@ while [[ $# -gt 0 ]]; do
     shift
 done
 
-# Native macOS app installed by the Rust runtime: the GPUI app (lf-desktop).
+# Native desktop UI installed by the Rust runtime: the GPUI app (lf-desktop).
 UI="${LOCALFLOW_UI-gpui}"
-# Not for --uninstall / --rollback, which never use it.
-if [[ "$OS" == Darwin && "$RUNTIME" == rust && "$UNINSTALL" != 1 && "$ROLLBACK" != 1 ]]; then
+if [[ "$UNINSTALL" != 1 && "$ROLLBACK" != 1 ]]; then
     case "$UI" in
         gpui) ;;
         *) echo "Invalid LOCALFLOW_UI: $UI (expected gpui; the legacy AppKit app has been retired)." >&2; exit 2 ;;
@@ -173,10 +159,7 @@ if [[ -n "${LOCALFLOW_REF:-}" ]]; then
     echo "Warning: LOCALFLOW_REF=$LOCALFLOW_REF is a custom ref; its source is not checksum-verified." >&2
 fi
 
-PYTHON=""
-USE_UV=0
 GIT_REF_INSTALLED=0
-HAVE_BREW=0
 
 # --- The macOS app (~/Applications/LocalFlow.app) ------------------------------
 # One transactional routine installs the native GPUI app (lf-desktop): stage
@@ -192,6 +175,17 @@ APP_BACKUP="$HOME/.localflow/app-backup"
 PREVIEW_APP="$APP_DIR/LocalFlow Preview.app"
 PREVIEW_ID=com.cortexrnd.localflow.desktop-preview
 PERMISSIONS_NOTE="macOS may ask again for Microphone, Accessibility and Input Monitoring because the app's signature changed. If the hotkey or paste still fails, remove the old LocalFlow entry in System Settings > Privacy & Security and add it again."
+
+# --- The Linux app (~/.local/share/localflow-preview) --------------------------
+LINUX_ROOT="localflow-preview"
+LINUX_PARENT="$HOME/.local/share"
+LINUX_DEST="$LINUX_PARENT/$LINUX_ROOT"
+LINUX_BIN_DIR="$HOME/.local/bin"
+LINUX_APPS_DIR="$HOME/.local/share/applications"
+LINUX_DESKTOP="$LINUX_APPS_DIR/localflow.desktop"
+LINUX_DESKTOP_MARKER="X-LocalFlow-Installer=true"
+LINUX_BACKUP="$HOME/.localflow/linux-backup"
+PREVIEW_SUMS_NAME="SHA256SUMS-gpui-preview"
 
 app_die() {
     echo "$*" >&2
@@ -219,7 +213,7 @@ require_default_app_macos() {
     local system
     system="$(sw_vers -productVersion 2>/dev/null || true)"
     if [[ "$system" =~ ^[0-9]+(\.[0-9]+)*$ ]] && version_lt "$system" "$DEFAULT_APP_MIN_MACOS"; then
-        app_die "LocalFlow's default app needs macOS $DEFAULT_APP_MIN_MACOS or later; this Mac runs $system. Use LOCALFLOW_RUNTIME=python. Nothing was changed."
+        app_die "LocalFlow needs macOS $DEFAULT_APP_MIN_MACOS or later; this Mac runs $system. Nothing was changed."
     fi
 }
 
@@ -469,14 +463,13 @@ rollback_stuck() {
     exit 1
 }
 
-# --rollback: swap the live app with the backup; the live app becomes the new
-# backup, so a second --rollback undoes the first. Works offline.
-rollback_app() {
+# --rollback on macOS: swap the live app with the backup; the live app becomes
+# the new backup, so a second --rollback undoes the first. Works offline.
+rollback_mac_app() {
     local saved="$APP_BACKUP/LocalFlow.app" work helper exe had_app=0
-    [[ "$OS" == Darwin ]] || app_die "--rollback currently supports macOS only."
     if [[ ! -d "$saved" || -L "$saved" ]]; then
         echo "No previous LocalFlow app to roll back to ($saved does not exist); nothing was changed." >&2
-        echo "To reinstall instead: bash install.sh (default app) or LOCALFLOW_RUNTIME=python bash install.sh." >&2
+        echo "To reinstall instead: bash install.sh." >&2
         exit 1
     fi
     if [[ "$(plist_value "$saved/Contents/Info.plist" CFBundleIdentifier)" != "$APP_ID" ]]; then
@@ -491,9 +484,6 @@ rollback_app() {
     if [[ -f "$APP_BACKUP/$AGENT_LABEL.plist" ]]; then
         cp -p "$APP_BACKUP/$AGENT_LABEL.plist" "$work/saved-agent.plist"
     fi
-    # Nothing leaves the backup until the live app is stopped and moved
-    # aside: a failure before that changes nothing (the stopped app's login
-    # agent is reloaded).
     if [[ -e "$APP" ]] && ! bash "$helper" stop-app "$APP"; then
         rm -rf "$work"
         reload_agent
@@ -517,28 +507,20 @@ rollback_app() {
     case "$exe" in
         lf-hub|lf-desktop)
             if ! restart_app_agent "$helper" "$exe"; then
-                # Put the app being restored back into the backup first:
-                # restore_previous_app moves whatever is at $APP into $work
-                # and deletes it.
                 if ! mv "$APP" "$saved"; then
                     rollback_stuck "$work" "$saved"
                 fi
                 restore_previous_app "$work"
             fi
-            # Saved without a login agent (start at login was off): keep the
-            # restored app running, but do not start it at login.
             if [[ ! -f "$work/saved-agent.plist" ]]; then
                 bash "$helper" disable-autostart >/dev/null
             fi
             ;;
         *)
-            # A Python app: restore the login agent saved with it, if any.
             restore_agent_file "$work/saved-agent.plist" || true
             ;;
     esac
     rm -f "$work/saved-agent.plist"
-    # The backup's Preview stays with the backup (publish_app_backup below
-    # replaces the whole directory); it leaves it only now, after the swap.
     if [[ -e "$APP_BACKUP/LocalFlow Preview.app" ]] \
         && ! mv "$APP_BACKUP/LocalFlow Preview.app" "$work/preview.app"; then
         echo "Rolled back $APP, but $APP_BACKUP could not be updated; the app it replaced is in $work." >&2
@@ -554,44 +536,204 @@ rollback_app() {
     echo "$PERMISSIONS_NOTE"
 }
 
-if [[ "$UNINSTALL" == 1 ]]; then
-    [[ "$OS" == Darwin ]] || { echo "--uninstall currently supports macOS only." >&2; exit 1; }
-    rm -f "$HOME/Library/LaunchAgents/com.cortexrnd.localflow.plist"
-    # End the app's processes before its bundle is deleted. The agent file is
-    # already gone; stop-app boots out a job still loaded for this app, so
-    # launchd does not respawn what it stops.
-    uninstall_helper="$(newest_helper)" || uninstall_helper=""
-    if [[ -d "$APP" && -n "$uninstall_helper" ]]; then
-        bash "$uninstall_helper" stop-app "$APP" \
-            || echo "Warning: could not stop the running LocalFlow app; quit it if it is still open." >&2
+# --- Linux ownership helpers ---------------------------------------------------
+# 0: absent, 1: installed by LocalFlow; 2: foreign (refused).
+linux_owned_dest() {
+    local path="${1:-$LINUX_DEST}"
+    [[ -e "$path" || -L "$path" ]] || return 0
+    [[ -d "$path" && ! -L "$path" ]] || return 2
+    [[ -f "$path/MANIFEST.json" && ! -L "$path/MANIFEST.json" ]] \
+        && grep -qx "  \"name\": \"$LINUX_ROOT\"," "$path/MANIFEST.json" && return 1
+    return 2
+}
+
+linux_owned_link() {
+    local link="$1" target="$2"
+    [[ -e "$link" || -L "$link" ]] || return 0
+    [[ -L "$link" && "$(readlink "$link")" == "$target" ]] && return 1
+    return 2
+}
+
+linux_owned_desktop() {
+    local entry="$1"
+    [[ -e "$entry" || -L "$entry" ]] || return 0
+    [[ -f "$entry" && ! -L "$entry" ]] \
+        && grep -Eq "^($LINUX_DESKTOP_MARKER|X-LocalFlow-Preview=true)$" "$entry" && return 1
+    return 2
+}
+
+linux_state() { local s=0; "$@" || s=$?; echo "$s"; }
+
+refuse_foreign_linux() {
+    [[ "$(linux_state linux_owned_dest "$LINUX_DEST")" != 2 ]] \
+        || app_die "Refusing to replace $LINUX_DEST: it is not a LocalFlow install. Nothing was changed; move it away and rerun."
+    local pair name target link
+    for pair in "localflow-preview:lf-desktop" "lf-desktop:lf-desktop" "lf:lf" "localflow-mcp:localflow-mcp"; do
+        name="${pair%%:*}"
+        target="$LINUX_DEST/bin/${pair#*:}"
+        link="$LINUX_BIN_DIR/$name"
+        [[ "$(linux_state linux_owned_link "$link" "$target")" != 2 ]] \
+            || app_die "Refusing to replace $link: it is not a LocalFlow symlink. Nothing was changed; move it away and rerun."
+    done
+    [[ "$(linux_state linux_owned_desktop "$LINUX_DESKTOP")" != 2 ]] \
+        || app_die "Refusing to replace $LINUX_DESKTOP: it was not written by this installer. Nothing was changed; move it away and rerun."
+}
+
+linux_desktop_exec_arg() {
+    local value="$1"
+    value="${value//\\/\\\\}"
+    value="${value//\"/\\\"}"
+    value="${value//\`/\\\`}"
+    value="${value//\$/\\\$}"
+    value="\"$value\""
+    value="${value//\\/\\\\}"
+    printf '%s' "${value//%/%%}"
+}
+
+link_linux_bins_and_desktop() {
+    mkdir -p "$LINUX_BIN_DIR" "$LINUX_APPS_DIR"
+    ln -sfn "$LINUX_DEST/bin/lf-desktop" "$LINUX_BIN_DIR/localflow-preview"
+    ln -sfn "$LINUX_DEST/bin/lf-desktop" "$LINUX_BIN_DIR/lf-desktop"
+    if [[ -x "$LINUX_DEST/bin/lf" ]]; then
+        ln -sfn "$LINUX_DEST/bin/lf" "$LINUX_BIN_DIR/lf"
     fi
-    rm -rf "$HOME/Applications/LocalFlow.app" "$HOME/Applications/LocalFlow Setup.app"
-    # The former separate GPUI download, when it is ours (never a foreign app).
-    if [[ -d "$PREVIEW_APP" && ! -L "$PREVIEW_APP" \
-        && "$(plist_value "$PREVIEW_APP/Contents/Info.plist" CFBundleIdentifier)" == "$PREVIEW_ID" ]]; then
-        if [[ -n "${uninstall_helper:-}" ]]; then
-            bash "$uninstall_helper" stop-app "$PREVIEW_APP" >/dev/null 2>&1 || true
+    if [[ -x "$LINUX_DEST/bin/localflow-mcp" ]]; then
+        ln -sfn "$LINUX_DEST/bin/localflow-mcp" "$LINUX_BIN_DIR/localflow-mcp"
+    fi
+    {
+        printf '[Desktop Entry]\nType=Application\nName=LocalFlow\n'
+        printf 'Comment=LocalFlow native desktop app\n'
+        printf 'Exec=%s\n' "$(linux_desktop_exec_arg "$LINUX_DEST/bin/lf-desktop")"
+        if [[ -f "$LINUX_DEST/share/icons/localflow-preview.png" ]]; then
+            printf 'Icon=%s\n' "$(printf '%s' "$LINUX_DEST/share/icons/localflow-preview.png" | sed 's/\\/\\\\/g')"
         fi
-        rm -rf "$PREVIEW_APP"
+        printf 'Terminal=false\nCategories=Utility;Accessibility;\n%s\n' "$LINUX_DESKTOP_MARKER"
+    } >"$LINUX_DESKTOP.tmp-$$"
+    mv -f "$LINUX_DESKTOP.tmp-$$" "$LINUX_DESKTOP"
+    if command -v update-desktop-database >/dev/null 2>&1; then
+        update-desktop-database "$LINUX_APPS_DIR" || true
     fi
-    rm -rf "$APP_BACKUP"
-    echo "Removed LocalFlow app bundles, the app backup and autostart; settings, models and agent backups retained."
-    if [[ "${LOCALFLOW_SKIP_LAUNCHCTL:-0}" != 1 ]]; then
-        launchctl bootout "gui/$(id -u)/com.cortexrnd.localflow" >/dev/null 2>&1 || true
+}
+
+rollback_linux_app() {
+    local saved="$LINUX_BACKUP/$LINUX_ROOT" work had_app=0
+    if [[ "$(linux_state linux_owned_dest "$saved")" != 1 ]]; then
+        echo "No previous LocalFlow app to roll back to ($saved does not exist); nothing was changed." >&2
+        echo "To reinstall instead: bash install.sh." >&2
+        exit 1
     fi
-    exit 0
+    refuse_foreign_linux
+    mkdir -p "$LINUX_PARENT"
+    work="$(mktemp -d "$LINUX_PARENT/.localflow-linux-rollback.XXXXXX")"
+    if [[ -e "$LINUX_DEST" ]]; then
+        mv "$LINUX_DEST" "$work/previous" || { rm -rf "$work"; app_die "Could not move $LINUX_DEST aside; nothing was changed."; }
+        had_app=1
+    fi
+    if ! mv "$saved" "$LINUX_DEST"; then
+        if [[ "$had_app" == 1 ]]; then mv "$work/previous" "$LINUX_DEST" 2>/dev/null || true; fi
+        rm -rf "$work"
+        app_die "Could not restore $saved; the previous install was kept."
+    fi
+    link_linux_bins_and_desktop
+    if [[ "$had_app" == 1 ]]; then
+        mkdir -p "$LINUX_BACKUP"
+        rm -rf "$saved"
+        mv "$work/previous" "$saved"
+    else
+        rm -rf "$LINUX_BACKUP"
+    fi
+    rm -rf "$work"
+    echo "Rolled back $LINUX_DEST to the previous install; run --rollback again to undo."
+}
+
+uninstall_linux_app() {
+    refuse_foreign_linux
+    local pair name target link removed=0
+    for pair in "localflow-preview:lf-desktop" "lf-desktop:lf-desktop" "lf:lf" "localflow-mcp:localflow-mcp"; do
+        name="${pair%%:*}"
+        target="$LINUX_DEST/bin/${pair#*:}"
+        link="$LINUX_BIN_DIR/$name"
+        if [[ "$(linux_state linux_owned_link "$link" "$target")" == 1 ]]; then
+            rm -f "$link"
+            removed=1
+        fi
+    done
+    if [[ "$(linux_state linux_owned_desktop "$LINUX_DESKTOP")" == 1 ]]; then
+        rm -f "$LINUX_DESKTOP"
+        removed=1
+        if command -v update-desktop-database >/dev/null 2>&1; then
+            update-desktop-database "$LINUX_APPS_DIR" || true
+        fi
+    fi
+    if [[ "$(linux_state linux_owned_dest "$LINUX_DEST")" == 1 ]]; then
+        rm -rf "$LINUX_DEST"
+        removed=1
+    fi
+    if [[ -d "$LINUX_BACKUP" ]]; then
+        rm -rf "$LINUX_BACKUP"
+        removed=1
+    fi
+    if [[ "$removed" -eq 1 ]]; then
+        echo "Removed LocalFlow desktop app, CLI links and backup; user data in ~/.localflow retained."
+    else
+        echo "LocalFlow is not installed."
+    fi
+}
+
+if [[ "$UNINSTALL" == 1 ]]; then
+    if [[ "$OS" == Darwin ]]; then
+        rm -f "$HOME/Library/LaunchAgents/com.cortexrnd.localflow.plist"
+        uninstall_helper="$(newest_helper)" || uninstall_helper=""
+        if [[ -d "$APP" && -n "$uninstall_helper" ]]; then
+            bash "$uninstall_helper" stop-app "$APP" \
+                || echo "Warning: could not stop the running LocalFlow app; quit it if it is still open." >&2
+        fi
+        rm -rf "$HOME/Applications/LocalFlow.app" "$HOME/Applications/LocalFlow Setup.app"
+        if [[ -d "$PREVIEW_APP" && ! -L "$PREVIEW_APP" \
+            && "$(plist_value "$PREVIEW_APP/Contents/Info.plist" CFBundleIdentifier)" == "$PREVIEW_ID" ]]; then
+            if [[ -n "${uninstall_helper:-}" ]]; then
+                bash "$uninstall_helper" stop-app "$PREVIEW_APP" >/dev/null 2>&1 || true
+            fi
+            rm -rf "$PREVIEW_APP"
+        fi
+        rm -rf "$APP_BACKUP"
+        echo "Removed LocalFlow app bundles, the app backup and autostart; settings, models and agent backups retained."
+        if [[ "${LOCALFLOW_SKIP_LAUNCHCTL:-0}" != 1 ]]; then
+            launchctl bootout "gui/$(id -u)/com.cortexrnd.localflow" >/dev/null 2>&1 || true
+        fi
+        exit 0
+    elif [[ "$OS" == Linux ]]; then
+        uninstall_linux_app
+        exit 0
+    else
+        echo "--uninstall supports macOS and Linux only." >&2
+        exit 1
+    fi
 fi
+
 if [[ "$ROLLBACK" == 1 ]]; then
-    rollback_app
-    exit 0
+    if [[ "$OS" == Darwin ]]; then
+        rollback_mac_app
+        exit 0
+    elif [[ "$OS" == Linux ]]; then
+        rollback_linux_app
+        exit 0
+    else
+        echo "--rollback supports macOS and Linux only." >&2
+        exit 1
+    fi
 fi
-if [[ "$OS" == Darwin && "$RUNTIME" == rust ]]; then
+
+if [[ "$OS" == Darwin ]]; then
     # Refuse a foreign ~/Applications/LocalFlow.app before downloading anything.
     refuse_foreign_app
     require_default_app_macos
-fi
-if [[ "$RUNTIME" == rust && "$OS" != Darwin ]]; then
-    echo "LOCALFLOW_RUNTIME=rust currently supports macOS only." >&2
+elif [[ "$OS" == Linux ]]; then
+    [[ "$(uname -m)" == x86_64 ]] \
+        || app_die "Prebuilt Linux packages exist for x86_64 only; this machine reports $(uname -m)."
+    refuse_foreign_linux
+else
+    echo "LocalFlow's installer supports macOS and Linux." >&2
     exit 1
 fi
 
@@ -603,77 +745,47 @@ install_linux_system_deps() {
     fi
 
     if command -v apt-get >/dev/null 2>&1; then
-        packages=(git python3 python3-venv python3-tk libportaudio2 ffmpeg
-            xdotool libnotify-bin pulseaudio-utils "${wayland_packages[@]}")
+        packages=(libasound2 libxcb1 libxkbcommon0 libxkbcommon-x11-0 libfontconfig1
+            ffmpeg xdotool libnotify-bin pulseaudio-utils desktop-file-utils "${wayland_packages[@]}")
         echo "Running: sudo apt-get update"
         sudo apt-get update
         printf 'Running: sudo apt-get install -y %s\n' "${packages[*]}"
         sudo apt-get install -y "${packages[@]}"
     elif command -v dnf >/dev/null 2>&1; then
-        packages=(git python3 python3-tkinter portaudio ffmpeg-free xdotool
-            libnotify pulseaudio-utils "${wayland_packages[@]}")
+        packages=(alsa-lib libxcb libxkbcommon libxkbcommon-x11 fontconfig
+            ffmpeg-free xdotool libnotify pulseaudio-utils desktop-file-utils "${wayland_packages[@]}")
         printf 'Running: sudo dnf install -y %s\n' "${packages[*]}"
         sudo dnf install -y "${packages[@]}"
     elif command -v pacman >/dev/null 2>&1; then
-        packages=(git python tk portaudio ffmpeg xdotool libnotify libpulse
-            "${wayland_packages[@]}")
+        packages=(alsa-lib libxcb libxkbcommon libxkbcommon-x11 fontconfig
+            ffmpeg xdotool libnotify libpulse desktop-file-utils "${wayland_packages[@]}")
         printf 'Running: sudo pacman --needed --noconfirm -S %s\n' "${packages[*]}"
         sudo pacman --needed --noconfirm -S "${packages[@]}"
     elif command -v zypper >/dev/null 2>&1; then
-        packages=(git python3 python3-tk portaudio ffmpeg xdotool
-            libnotify-tools pulseaudio-utils "${wayland_packages[@]}")
+        packages=(libasound2 libxcb1 libxkbcommon0 libxkbcommon-x11-0 fontconfig
+            ffmpeg xdotool libnotify-tools pulseaudio-utils desktop-file-utils "${wayland_packages[@]}")
         printf 'Running: sudo zypper install -y %s\n' "${packages[*]}"
         sudo zypper install -y "${packages[@]}"
     else
-        echo "Unknown package manager. Install git, Python 3.11+ with tkinter and venv support,"
-        echo "PortAudio, ffmpeg, xdotool, libnotify, and PulseAudio utilities."
+        echo "Unknown package manager. Install ALSA, libxcb, libxkbcommon, libxkbcommon-x11,"
+        echo "fontconfig, Vulkan drivers, ffmpeg, xdotool, libnotify, and PulseAudio utilities."
         if [[ -n "${WAYLAND_DISPLAY:-}" ]]; then
             echo "Wayland detected; also install wtype."
         fi
     fi
 }
 
-find_linux_python() {
-    local candidate
-    for candidate in python3.13 python3.12 python3.11 python3; do
-        if command -v "$candidate" >/dev/null 2>&1 \
-            && "$candidate" -c \
-                'import sys, tkinter; raise SystemExit(sys.version_info < (3, 11))' \
-                >/dev/null 2>&1; then
-            PYTHON="$candidate"
-            return 0
-        fi
-    done
-    return 1
-}
-
-# True when the Xcode Command Line Tools are installed. /usr/bin/git and
-# /usr/bin/python3 are shims that pop up an install dialog without them.
+# True when the Xcode Command Line Tools are installed. /usr/bin/git is a shim
+# that pops up an install dialog without them.
 mac_has_clt() {
     xcode-select -p >/dev/null 2>&1
 }
 
-# Succeeds when the executable at $1 is safe to invoke on macOS.
 mac_exec_allowed() {
     if [[ "$1" == /usr/bin/* ]] && ! mac_has_clt; then
         return 1
     fi
     return 0
-}
-
-find_mac_python() {
-    local candidate resolved
-    for candidate in python3.14 python3.13 python3.12 python3.11 python3; do
-        resolved="$(command -v "$candidate" 2>/dev/null)" || continue
-        mac_exec_allowed "$resolved" || continue
-        if "$resolved" -c \
-            'import sys; raise SystemExit(sys.version_info < (3, 11))' \
-            >/dev/null 2>&1; then
-            PYTHON="$resolved"
-            return 0
-        fi
-    done
-    return 1
 }
 
 find_git() {
@@ -683,21 +795,6 @@ find_git() {
         return 1
     fi
     return 0
-}
-
-ensure_uv() {
-    export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
-    if ! command -v uv >/dev/null 2>&1; then
-        echo "Installing uv for this user."
-        curl -fsSL https://astral.sh/uv/install.sh | sh
-        export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
-    fi
-    if ! command -v uv >/dev/null 2>&1; then
-        echo "uv installation failed or uv is not on PATH." >&2
-        exit 1
-    fi
-    uv python install 3.12
-    USE_UV=1
 }
 
 # Print the lowercase SHA-256 of file $1 (sha256sum, or shasum on macOS).
@@ -738,24 +835,34 @@ verify_sha256() {
     echo "Verified SHA-256 of $name."
 }
 
-# Succeed when directory $1 is a git checkout of LocalFlow: it has .git and a
-# pyproject.toml declaring name = "localflow". Only such a checkout may be
-# replaced by the verified release archive.
-is_localflow_checkout() {
-    local line pattern="^[[:space:]]*name[[:space:]]*=[[:space:]]*[\"']localflow[\"'][[:space:]]*(#.*)?\$"
-    [[ -e "$1/.git" && -f "$1/pyproject.toml" ]] || return 1
+# Succeed when file $1 contains a line matching regex $2 (read without pipe so
+# set -euo pipefail never sees SIGPIPE).
+file_has_line() {
+    local file="$1" pattern="$2" line
+    [[ -f "$file" ]] || return 1
     while IFS= read -r line || [[ -n "$line" ]]; do
         line="${line%$'\r'}"
         if [[ "$line" =~ $pattern ]]; then
             return 0
         fi
-    done <"$1/pyproject.toml"
+    done <"$file"
     return 1
 }
 
+# Succeed when directory $1 holds a LocalFlow Rust workspace + GPUI desktop app.
+is_localflow_source_tree() {
+    file_has_line "$1/rust/Cargo.toml" '^[[:space:]]*\[workspace\.package\][[:space:]]*(#.*)?$' \
+        && file_has_line "$1/rust/lf-desktop/Cargo.toml" '^[[:space:]]*name[[:space:]]*=[[:space:]]*"lf-desktop"[[:space:]]*(#.*)?$'
+}
+
+# Succeed when directory $1 is a git checkout of LocalFlow. Only such a
+# checkout may be replaced by the verified release archive.
+is_localflow_checkout() {
+    [[ -e "$1/.git" ]] && is_localflow_source_tree "$1"
+}
+
 # Print an unused path next to directory $1 for preserving a replaced git
-# checkout: <name>.git-backup-<timestamp>-<pid>[-<n>]. Needs neither git nor
-# any tool beyond date (optional).
+# checkout: <name>.git-backup-<timestamp>-<pid>[-<n>].
 git_backup_path() {
     local trimmed="$1" parent base stamp candidate n=1
     while [[ "$trimmed" == */ && "$trimmed" != / ]]; do trimmed="${trimmed%/}"; done
@@ -771,9 +878,7 @@ git_backup_path() {
 }
 
 # Exit with an explanation, removing staging directory $1 if given, when $REPO
-# has a .git FILE: it is a linked worktree or submodule whose git metadata and
-# bookkeeping live elsewhere, so moving it aside would break both. Nothing in
-# $REPO (files, index, .venv) or its repository is changed.
+# has a .git FILE (linked worktree or submodule).
 refuse_linked_git_replacement() {
     [[ -f "$REPO/.git" ]] || return 0
     if [[ -n "${1:-}" ]]; then rm -rf "$1"; fi
@@ -784,57 +889,26 @@ refuse_linked_git_replacement() {
 }
 
 # Replace $REPO with the fully prepared source in $1/src (staging directory $1,
-# a sibling of $REPO), keeping the existing .venv, then remove $1.
-# A replaced checkout with a .git directory is never deleted: it is renamed,
-# intact, to a sibling backup whose path is printed. A linked worktree or
-# submodule (.git file) is refused before anything is moved. A failed
-# replacement restores the previous directory and its .venv.
+# a sibling of $REPO), then remove $1. A replaced checkout with a .git directory
+# is moved intact to a sibling backup whose path is printed.
 publish_staged_source() {
-    local tmp="$1" previous backup="" venv_moved=0
+    local tmp="$1" previous backup=""
     refuse_linked_git_replacement "$tmp"
     if [[ -e "$REPO" ]]; then
         previous="$tmp/previous"
         if [[ -e "$REPO/.git" || -L "$REPO/.git" ]]; then
-            # Uncommitted, staged and untracked files, unpushed commits,
-            # stashes and git metadata all live here: keep the whole tree.
             backup="$(git_backup_path "$REPO")"
             previous="$backup"
-            if [[ -d "$REPO/.venv" ]]; then
-                echo "Backing up the existing git checkout at $REPO to $backup (its .venv is reused by the new install)."
-            else
-                echo "Backing up the existing git checkout at $REPO to $backup."
-            fi
-        fi
-        if [[ -d "$REPO/.venv" ]]; then
-            if ! mv "$REPO/.venv" "$tmp/src/.venv"; then
-                rm -rf "$tmp"
-                echo "Could not move $REPO/.venv; $REPO was left unchanged." >&2
-                exit 1
-            fi
-            venv_moved=1
+            echo "Backing up the existing git checkout at $REPO to $backup."
         fi
         if ! mv "$REPO" "$previous"; then
-            if [[ "$venv_moved" == 1 && ! -e "$REPO/.venv" ]]; then
-                mv "$tmp/src/.venv" "$REPO/.venv" || {
-                    echo "Could not restore $REPO/.venv; it remains at $tmp/src/.venv" >&2
-                    exit 1
-                }
-            fi
             rm -rf "$tmp"
             echo "Could not move $REPO aside${backup:+ to $backup}; $REPO was left unchanged." >&2
             exit 1
         fi
         if ! mv "$tmp/src" "$REPO"; then
             if ! mv "$previous" "$REPO"; then
-                # Keep $tmp: it may hold the previous install or its .venv.
                 echo "Could not replace $REPO or restore it; the previous install is at $previous" >&2
-                if [[ "$venv_moved" == 1 ]]; then
-                    echo "Its .venv is at $tmp/src/.venv" >&2
-                fi
-                exit 1
-            fi
-            if [[ "$venv_moved" == 1 ]] && ! mv "$tmp/src/.venv" "$REPO/.venv"; then
-                echo "Restored $REPO but not its .venv; it remains at $tmp/src/.venv" >&2
                 exit 1
             fi
             rm -rf "$tmp"
@@ -850,14 +924,9 @@ publish_staged_source() {
     rm -rf "$tmp"
 }
 
-# Download the source tarball into $REPO, replacing older source but keeping .venv.
-# Without LOCALFLOW_REF this is the pinned release asset, verified against the
-# release's SHA256SUMS; a custom LOCALFLOW_REF uses GitHub's unverified codeload.
-# A replaced checkout with a .git directory is never deleted: it is renamed,
-# intact, to a sibling backup whose path is printed; a linked worktree or
-# submodule (.git file) is refused. Everything is downloaded and verified
-# before $REPO is touched, and
-# a failed replacement restores the previous directory and its .venv.
+# Download the source tarball into $REPO. Without LOCALFLOW_REF this is the
+# pinned release asset verified against SHA256SUMS; a custom LOCALFLOW_REF uses
+# GitHub's unverified codeload.
 install_tarball() {
     local parent tmp url asset=""
     parent="$(dirname "$REPO")"
@@ -890,7 +959,7 @@ install_tarball() {
         fi
     fi
     if ! tar -xzf "$tmp/source.tar.gz" -C "$tmp/src" --strip-components=1 \
-        || [[ ! -f "$tmp/src/pyproject.toml" ]]; then
+        || ! is_localflow_source_tree "$tmp/src"; then
         rm -rf "$tmp"
         echo "Could not download LocalFlow from $url" >&2
         exit 1
@@ -899,11 +968,7 @@ install_tarball() {
     publish_staged_source "$tmp"
 }
 
-# Replace an archive install at $REPO with a git checkout of LOCALFLOW_REF
-# (unverified), cloned from LOCALFLOW_REPO_URL. The clone, fetch and checkout
-# all happen in a staging directory next to $REPO; $REPO and its .venv are
-# only touched after they succeed, and a git failure exits without falling
-# back to an archive.
+# Replace an archive install at $REPO with a git checkout of LOCALFLOW_REF.
 install_git_ref() {
     local parent tmp url="${LOCALFLOW_REPO_URL:-https://github.com/CortexRND/localflow.git}"
     parent="$(dirname "$REPO")"
@@ -922,7 +987,7 @@ install_git_ref() {
         echo "Could not fetch $LOCALFLOW_REF from $url; $REPO was left unchanged." >&2
         exit 1
     fi
-    if [[ "$status" != 0 || ! -f "$tmp/src/pyproject.toml" ]]; then
+    if [[ "$status" != 0 ]] || ! is_localflow_source_tree "$tmp/src"; then
         rm -rf "$tmp"
         echo "Could not check out $LOCALFLOW_REF from $url; $REPO was left unchanged." >&2
         exit 1
@@ -931,12 +996,6 @@ install_git_ref() {
     GIT_REF_INSTALLED=1
 }
 
-# In git checkout $1, always fetch LOCALFLOW_REF from origin and check out the
-# freshly fetched commit detached (FETCH_HEAD), never a stale local branch or
-# remote-tracking ref. origin/<name> and refs/remotes/origin/<name> name
-# origin's own branch <name>, so that is what is fetched; branch names,
-# refs/heads/<name>, tags and full commit SHAs are fetched as given.
-# Returns 1 if the fetch fails and 2 if the checkout fails.
 fetch_and_checkout_ref() {
     local ref="$LOCALFLOW_REF"
     case "$ref" in
@@ -1010,8 +1069,6 @@ provision_ollama() {
     fi
 }
 
-APP_HINTS="Use LOCALFLOW_RUNTIME=python bash install.sh."
-
 # The release's app archive architecture for this Mac. A Rosetta shell
 # (uname -m prints x86_64 on Apple silicon) still gets the arm64 app.
 mac_app_arch() {
@@ -1024,33 +1081,37 @@ mac_app_arch() {
                 echo x86_64
             fi
             ;;
-        *) echo "LocalFlow's default app is built for arm64 and x86_64 Macs only; this Mac reports $(uname -m). $APP_HINTS" >&2; return 1 ;;
+        *) echo "LocalFlow's app is built for arm64 and x86_64 Macs only; this Mac reports $(uname -m)." >&2; return 1 ;;
     esac
 }
 
 # Build the app archive from the source in $REPO (a checkout or LOCALFLOW_REF
-# install, never the pinned release) into $1/build. GPUI compiles Metal shaders,
-# which needs full Xcode; nothing is provisioned on this path.
+# install, never the pinned release) into $1/build.
 build_app_archive() {
     local out="$1/build" missing=""
     export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
     command -v cargo >/dev/null 2>&1 || missing="$missing cargo"
     command -v cmake >/dev/null 2>&1 || missing="$missing cmake"
-    xcrun -sdk macosx -f metal >/dev/null 2>&1 || missing="$missing Xcode's Metal compiler (xcrun -sdk macosx -f metal)"
+    if [[ "$OS" == Darwin ]]; then
+        xcrun -sdk macosx -f metal >/dev/null 2>&1 || missing="$missing Xcode's Metal compiler (xcrun -sdk macosx -f metal)"
+    fi
     if [[ -n "$missing" ]]; then
-        echo "Building LocalFlow's app from the source in $REPO needs full Xcode (not only the Command Line Tools), Rust and CMake; missing:$missing." >&2
-        echo "Install Xcode and rerun, or set LOCALFLOW_APP_ARCHIVE to an absolute LocalFlow-<ver>-macos-<arch>.tar.gz with its .sha256 beside it, or use LOCALFLOW_RUNTIME=python." >&2
+        if [[ "$OS" == Darwin ]]; then
+            echo "Building LocalFlow's app from the source in $REPO needs full Xcode (not only the Command Line Tools), Rust and CMake; missing:$missing." >&2
+            echo "Install Xcode and rerun, or set LOCALFLOW_APP_ARCHIVE to an absolute LocalFlow-<ver>-macos-<arch>.tar.gz with its .sha256 beside it." >&2
+        else
+            echo "Building LocalFlow's app from the source in $REPO needs Rust and CMake; missing:$missing." >&2
+            echo "Install them and rerun, or set LOCALFLOW_APP_ARCHIVE to an absolute LocalFlow-Preview-<ver>-linux-x86_64.tar.gz with its .sha256 beside it." >&2
+        fi
         return 1
     fi
     echo "Building LocalFlow's app from $REPO (this takes a while)..."
     bash "$REPO/scripts/build_gpui_package.sh" "$out" || return 1
 }
 
-# Fetch and checksum the app archive into staging directory $1; print the
-# verified archive path and its name. Sources, in order: LOCALFLOW_APP_ARCHIVE
-# (local build, sidecar-verified), a build of a checkout/LOCALFLOW_REF source,
-# else the pinned release asset verified against the release's SHA256SUMS.
-fetch_app_archive() {
+# Fetch and checksum the macOS app archive into staging directory $1; print
+# the verified archive path and its name.
+fetch_mac_app_archive() {
     local work="$1" arch name url archive sums found
     if [[ -n "${LOCALFLOW_APP_ARCHIVE:-}" ]]; then
         archive="$LOCALFLOW_APP_ARCHIVE"
@@ -1059,7 +1120,6 @@ fetch_app_archive() {
             || { echo "LOCALFLOW_APP_ARCHIVE must be the absolute path of an app archive: $archive" >&2; return 1; }
         [[ "$name" =~ ^LocalFlow-[0-9]+\.[0-9]+\.[0-9]+-macos-(arm64|x86_64)\.tar\.gz$ ]] \
             || { echo "LOCALFLOW_APP_ARCHIVE is not named LocalFlow-<ver>-macos-<arch>.tar.gz: $name" >&2; return 1; }
-        # An x86_64 app would pass its --version check under Rosetta.
         arch="$(mac_app_arch)" || return 1
         found="${name%.tar.gz}"
         found="${found##*-macos-}"
@@ -1106,12 +1166,63 @@ fetch_app_archive() {
     printf '%s\n%s\n' "$work/$name" "$name"
 }
 
-# Unpack app archive $2 (file name $3) into staging directory $1 as
-# $1/LocalFlow.app after checking every member: under LocalFlow.app, no
-# absolute/parent/dot path, control character or backslash, and only regular
-# files and directories (no link, device or FIFO).
-unpack_app_archive() {
-    local work="$1" archive="$2" name="$3" names verbose member line odd
+# Fetch and checksum the Linux GPUI archive into staging directory $1; print
+# the verified archive path and its name.
+fetch_linux_app_archive() {
+    local work="$1" name url archive sums found
+    if [[ -n "${LOCALFLOW_APP_ARCHIVE:-}" ]]; then
+        archive="$LOCALFLOW_APP_ARCHIVE"
+        name="${archive##*/}"
+        [[ "$archive" == /* && -f "$archive" ]] \
+            || { echo "LOCALFLOW_APP_ARCHIVE must be the absolute path of an app archive: $archive" >&2; return 1; }
+        [[ "$name" =~ ^LocalFlow-Preview-[0-9]+\.[0-9]+\.[0-9]+-linux-x86_64\.tar\.gz$ ]] \
+            || { echo "LOCALFLOW_APP_ARCHIVE is not named LocalFlow-Preview-<ver>-linux-x86_64.tar.gz: $name" >&2; return 1; }
+        [[ -f "$archive.sha256" ]] \
+            || { echo "Refusing to install $archive: its checksum file $archive.sha256 is missing." >&2; return 1; }
+        echo "Installing LocalFlow from $archive (a local build: checked against its .sha256, not release-verified)." >&2
+        cp "$archive" "$work/$name" || return 1
+        verify_sha256 "$work/$name" "$archive.sha256" "$name" >&2 \
+            || { echo "Refusing to install: $archive failed checksum verification." >&2; return 1; }
+    elif [[ "$FROM_CHECKOUT" -eq 1 || -n "${LOCALFLOW_REF:-}" ]]; then
+        build_app_archive "$work" >&2 || return 1
+        found=""
+        for archive in "$work/build"/LocalFlow-Preview-*-linux-x86_64.tar.gz; do
+            [[ -f "$archive" ]] || continue
+            [[ -z "$found" ]] || { echo "The app build produced more than one archive." >&2; return 1; }
+            found="$archive"
+        done
+        [[ -n "$found" ]] || { echo "The app build produced no LocalFlow-Preview-<ver>-linux-x86_64.tar.gz." >&2; return 1; }
+        name="${found##*/}"
+        mv "$found" "$work/$name" || return 1
+        verify_sha256 "$work/$name" "$found.sha256" "$name" >&2 \
+            || { echo "Refusing to install: the built $name does not match its checksum." >&2; return 1; }
+    else
+        name="LocalFlow-Preview-$LOCALFLOW_VERSION-linux-x86_64.tar.gz"
+        sums="$work/$PREVIEW_SUMS_NAME"
+        echo "Downloading LocalFlow $LOCALFLOW_RELEASE for linux-x86_64..." >&2
+        if ! curl -fsSL "$RELEASE_BASE_URL/$PREVIEW_SUMS_NAME" -o "$sums"; then
+            if ! curl -fsSL "$RELEASE_BASE_URL/SHA256SUMS" -o "$sums"; then
+                echo "Could not download $RELEASE_BASE_URL/$PREVIEW_SUMS_NAME; the existing install was left unchanged." >&2
+                return 1
+            fi
+        fi
+        url="$RELEASE_BASE_URL/$name"
+        if ! curl -fsSL "$url" -o "$work/$name"; then
+            echo "Could not download $url; the existing install was left unchanged." >&2
+            return 1
+        fi
+        if ! verify_sha256 "$work/$name" "$sums" "$name" >&2; then
+            echo "Refusing to install: $url failed checksum verification; the existing install was left unchanged." >&2
+            return 1
+        fi
+    fi
+    printf '%s\n%s\n' "$work/$name" "$name"
+}
+
+# Unpack a tar.gz archive $2 (name $3) with expected single top-level directory
+# $4 into staging directory $1 as $1/$4, rejecting unsafe paths/links/specials.
+unpack_safe_archive() {
+    local work="$1" archive="$2" name="$3" root="$4" names verbose member line odd
     names="$(tar -tzf "$archive")" || { echo "$name is not a readable gzip tar archive." >&2; return 1; }
     verbose="$(tar -tvzf "$archive")" || { echo "$name is not a readable gzip tar archive." >&2; return 1; }
     [[ -n "$names" ]] || { echo "$name is empty." >&2; return 1; }
@@ -1119,7 +1230,7 @@ unpack_app_archive() {
         || { echo "$name has member names spanning lines." >&2; return 1; }
     while IFS= read -r member; do
         member="${member%/}"
-        [[ "$member" == LocalFlow.app || "$member" == LocalFlow.app/* ]] \
+        [[ "$member" == "$root" || "$member" == "$root"/* ]] \
             || { echo "$name has an unexpected member: $member" >&2; return 1; }
         [[ "/$member/" != */../* && "/$member/" != */./* && "$member" != *//* ]] \
             || { echo "$name has an unsafe member path: $member" >&2; return 1; }
@@ -1136,14 +1247,13 @@ unpack_app_archive() {
     tar -xzf "$archive" -C "$work/unpack" --no-same-owner || { echo "Could not unpack $name." >&2; return 1; }
     odd="$(find "$work/unpack" \( ! -type f ! -type d \) -print -o \( -type f -links +1 \) -print)"
     [[ -z "$odd" ]] || { echo "$name unpacked links or special files: $odd" >&2; return 1; }
-    [[ "$(ls -A "$work/unpack")" == LocalFlow.app ]] || { echo "$name does not unpack to exactly LocalFlow.app." >&2; return 1; }
-    mv "$work/unpack/LocalFlow.app" "$work/LocalFlow.app" && rmdir "$work/unpack"
+    [[ "$(ls -A "$work/unpack")" == "$root" ]] || { echo "$name does not unpack to exactly $root." >&2; return 1; }
+    mv "$work/unpack/$root" "$work/$root" && rmdir "$work/unpack"
 }
 
-# Check the unpacked default app $1/LocalFlow.app (archive name $2) before it
-# replaces anything: identity, version, runtime marker, login-agent helper,
-# minimum macOS, signature, and that lf-desktop starts and reports its version.
-check_app_bundle() {
+# Check the unpacked macOS app $1/LocalFlow.app (archive name $2) before it
+# replaces anything.
+check_mac_app_bundle() {
     local work="$1" name="$2" new="$1/LocalFlow.app" plist version minimum system reported
     plist="$new/Contents/Info.plist"
     version="${name#LocalFlow-}"
@@ -1168,15 +1278,13 @@ check_app_bundle() {
         return 1
     fi
     if version_lt "$system" "$minimum"; then
-        echo "LocalFlow's default app needs macOS $minimum or later; this Mac runs $system. Use LOCALFLOW_RUNTIME=python." >&2
+        echo "LocalFlow needs macOS $minimum or later; this Mac runs $system." >&2
         return 1
     fi
     codesign --verify --deep --strict "$new" || { echo "$name's code signature does not verify." >&2; return 1; }
-    # Proves the executable and its bundled libraries load here; prints only
-    # the version and touches no LocalFlow data (HOME is the staging directory).
     if ! reported="$(env -i PATH=/usr/bin:/bin HOME="$work" LANG=C "$new/Contents/MacOS/lf-desktop" --version 2>"$work/version.err")"; then
         cat "$work/version.err" >&2
-        echo "lf-desktop from $name does not start on this Mac (see above). $APP_HINTS" >&2
+        echo "lf-desktop from $name does not start on this Mac (see above)." >&2
         return 1
     fi
     [[ "$reported" == "lf-desktop $version" ]] \
@@ -1184,20 +1292,49 @@ check_app_bundle() {
     rm -f "$work/version.err"
 }
 
-# Install the Rust runtime's app (the prebuilt GPUI app). Every check runs on a
-# staged copy; the live app and agent change only in swap_in_app.
-install_native_app() {
+# Check the unpacked Linux package $1/localflow-preview (archive name $2).
+check_linux_package() {
+    local work="$1" name="$2" new="$1/$LINUX_ROOT" manifest version listed present exe reported
+    manifest="$new/MANIFEST.json"
+    version="${name#LocalFlow-Preview-}"
+    version="${version%%-linux-*}"
+    [[ -f "$manifest" ]] || { echo "$name has no MANIFEST.json." >&2; return 1; }
+    field() { sed -n "s/^  \"$1\": \"\\([^\"]*\\)\",\$/\\1/p" "$manifest"; }
+    [[ "$(field name)" == "$LINUX_ROOT" && "$(field version)" == "$version" \
+        && "$(field os)" == linux && "$(field arch)" == x86_64 ]] \
+        || { echo "$name's MANIFEST.json does not describe LocalFlow $version for linux-x86_64." >&2; return 1; }
+    listed="$(sed -n 's/^    "\([^"]*\)": "\([0-9a-f]\{64\}\)",\{0,1\}$/\1 \2/p' "$manifest" | LC_ALL=C sort)"
+    present="$(cd "$new" && find . -type f ! -path ./MANIFEST.json | sed 's|^\./||' | LC_ALL=C sort | while IFS= read -r rel; do
+        printf '%s %s\n' "$rel" "$(sha256_of "$rel")"
+    done)"
+    [[ -n "$listed" && "$listed" == "$present" ]] || { echo "$name's files do not match its MANIFEST.json." >&2; return 1; }
+    exe="$new/bin/lf-desktop"
+    [[ -f "$exe" && -x "$exe" ]] || { echo "$name has no executable lf-desktop." >&2; return 1; }
+    if ! reported="$(env -i PATH=/usr/bin:/bin HOME="$work" LANG=C "$exe" --version 2>"$work/version.err")"; then
+        cat "$work/version.err" >&2
+        echo "lf-desktop from $name does not start on this machine (see above; check the system libraries in README.txt)." >&2
+        return 1
+    fi
+    [[ "$reported" == "lf-desktop $version" ]] \
+        || { echo "lf-desktop reports '$reported', expected 'lf-desktop $version'." >&2; return 1; }
+    rm -f "$work/version.err"
+}
+
+# Install the native macOS GPUI app. Every check runs on a staged copy; the
+# live app and agent change only in swap_in_app.
+install_mac_app() {
     local work fetched archive name
     refuse_foreign_app
     mkdir -p "$APP_DIR"
     work="$(mktemp -d "$APP_DIR/.localflow-app-install.XXXXXX")"
-    if ! fetched="$(fetch_app_archive "$work")"; then
+    if ! fetched="$(fetch_mac_app_archive "$work")"; then
         rm -rf "$work"
         exit 1
     fi
     archive="$(printf '%s\n' "$fetched" | sed -n 1p)"
     name="$(printf '%s\n' "$fetched" | sed -n 2p)"
-    if ! unpack_app_archive "$work" "$archive" "$name" || ! check_app_bundle "$work" "$name"; then
+    if ! unpack_safe_archive "$work" "$archive" "$name" LocalFlow.app \
+        || ! check_mac_app_bundle "$work" "$name"; then
         rm -rf "$work"
         app_die "Refusing to install $name; the existing install was left unchanged."
     fi
@@ -1205,44 +1342,58 @@ install_native_app() {
     swap_in_app "$work" lf-desktop
 }
 
+# Install the native Linux GPUI package transactionally with backup for --rollback.
+install_linux_app() {
+    local work fetched archive name had_app=0
+    refuse_foreign_linux
+    mkdir -p "$LINUX_PARENT"
+    work="$(mktemp -d "$LINUX_PARENT/.localflow-linux-install.XXXXXX")"
+    if ! fetched="$(fetch_linux_app_archive "$work")"; then
+        rm -rf "$work"
+        exit 1
+    fi
+    archive="$(printf '%s\n' "$fetched" | sed -n 1p)"
+    name="$(printf '%s\n' "$fetched" | sed -n 2p)"
+    if ! unpack_safe_archive "$work" "$archive" "$name" "$LINUX_ROOT" \
+        || ! check_linux_package "$work" "$name"; then
+        rm -rf "$work"
+        app_die "Refusing to install $name; the existing install was left unchanged."
+    fi
+    rm -f "$archive"
+    if [[ -e "$LINUX_DEST" ]]; then
+        mv "$LINUX_DEST" "$work/previous" || { rm -rf "$work"; app_die "Could not move $LINUX_DEST aside; nothing was changed."; }
+        had_app=1
+    fi
+    if ! mv "$work/$LINUX_ROOT" "$LINUX_DEST"; then
+        if [[ "$had_app" == 1 ]]; then mv "$work/previous" "$LINUX_DEST" 2>/dev/null || true; fi
+        rm -rf "$work"
+        app_die "Could not install $LINUX_DEST; the previous install was restored."
+    fi
+    link_linux_bins_and_desktop
+    if [[ "$had_app" == 1 ]]; then
+        mkdir -p "$LINUX_BACKUP"
+        rm -rf "$LINUX_BACKUP/$LINUX_ROOT"
+        mv "$work/previous" "$LINUX_BACKUP/$LINUX_ROOT"
+        echo "The previous app is in $LINUX_BACKUP; undo with: $(rollback_command)"
+    fi
+    rm -rf "$work"
+    echo "Installed LocalFlow at $LINUX_DEST"
+    case ":${PATH}:" in
+        *":$LINUX_BIN_DIR:"*) ;;
+        *) echo "Warning: add $LINUX_BIN_DIR to PATH to use lf, lf-desktop and localflow-mcp." >&2 ;;
+    esac
+}
+
 if [[ "$OS" == Darwin ]]; then
     for brew_dir in /opt/homebrew/bin /usr/local/bin; do
         if [[ -x "$brew_dir/brew" ]]; then export PATH="$PATH:$brew_dir"; fi
     done
-fi
-if [[ "$OS" == "Darwin" && "$RUNTIME" == rust ]]; then
-    : # The default app is prebuilt and checksum-verified: no developer tools.
-elif [[ "$OS" == "Darwin" ]]; then
-    if command -v brew >/dev/null 2>&1; then
-        HAVE_BREW=1
-    fi
-    if [[ "$HAVE_BREW" -eq 0 ]] || ! find_mac_python; then
-        echo "Using a uv-managed Python 3.12 (no Homebrew, or no Python 3.11+ found)."
-        ensure_uv
-    fi
-    if ! command -v ffmpeg >/dev/null 2>&1; then
-        if [[ "$HAVE_BREW" -eq 1 ]]; then
-            echo "Installing ffmpeg..."
-            brew install ffmpeg
-        else
-            echo "Note: ffmpeg was not installed (Homebrew not found)."
-            echo "It is only needed to decode audio uploaded through the web page;"
-            echo "dictation works without it. Install later with: brew install ffmpeg"
-        fi
-    fi
-elif [[ "$OS" == "Linux" ]]; then
+elif [[ "$OS" == Linux ]]; then
     if [[ "$NO_SYSTEM_DEPS" -eq 1 ]]; then
         echo "Skipping Linux system dependency installation."
     else
         install_linux_system_deps
     fi
-    if ! find_linux_python; then
-        echo "No Python 3.11+ with tkinter found; installing uv for this user."
-        ensure_uv
-    fi
-else
-    echo "LocalFlow's installer supports macOS and Linux." >&2
-    exit 1
 fi
 
 SCRIPT_SOURCE="${BASH_SOURCE[0]:-}"
@@ -1251,14 +1402,12 @@ FROM_CHECKOUT=0
 if [[ -n "$SCRIPT_SOURCE" && -f "$SCRIPT_SOURCE" ]]; then
     SCRIPT_DIR="$(cd -- "$(dirname -- "$SCRIPT_SOURCE")" && pwd)"
 fi
-if [[ -n "$SCRIPT_DIR" && -f "$SCRIPT_DIR/pyproject.toml" \
-    && -e "$SCRIPT_DIR/.git" ]]; then
+if [[ -n "$SCRIPT_DIR" && -e "$SCRIPT_DIR/.git" ]] && is_localflow_source_tree "$SCRIPT_DIR"; then
     REPO="$SCRIPT_DIR"
     FROM_CHECKOUT=1
 else
     REPO="${LOCALFLOW_HOME:-$HOME/.localflow/app}"
     if [[ -n "${LOCALFLOW_REF:-}" ]]; then
-        # Custom ref (unverified): use git when available, else codeload.
         if [[ -e "$REPO/.git" ]]; then
             : # Existing git install; checked out at LOCALFLOW_REF below.
         elif [[ -f "$REPO/.localflow-tarball" ]]; then
@@ -1281,13 +1430,8 @@ else
     elif [[ -f "$REPO/.localflow-tarball" ]]; then
         install_tarball
     elif is_localflow_checkout "$REPO"; then
-        # Default installs never trust git: an older managed git checkout is
-        # replaced by the verified release archive (keeping .venv), and only
-        # after the download passes its SHA256SUMS check. The checkout itself
-        # is moved to a sibling backup, never deleted. A linked worktree or
-        # submodule is refused before anything is downloaded.
         refuse_linked_git_replacement
-        echo "Existing git checkout at $REPO will be replaced by the $LOCALFLOW_RELEASE release archive once it passes SHA256SUMS verification (.venv is kept; the checkout is backed up next to it)."
+        echo "Existing git checkout at $REPO will be replaced by the $LOCALFLOW_RELEASE release archive once it passes SHA256SUMS verification (the checkout is backed up next to it)."
         install_tarball
     elif [[ -e "$REPO" ]]; then
         echo "Install destination exists but is not a LocalFlow install: $REPO" >&2
@@ -1302,7 +1446,6 @@ if [[ "$GIT_REF_INSTALLED" -eq 1 ]]; then
 elif [[ ! -e "$REPO/.git" ]]; then
     : # Archive install: already at the requested (and, by default, verified) release.
 elif [[ -z "${LOCALFLOW_REF:-}" && "$FROM_CHECKOUT" -ne 1 ]]; then
-    # Unreachable by design: default managed installs are archive installs.
     echo "Unexpected git checkout at $REPO; refusing to install unverified source." >&2
     exit 1
 elif ! find_git; then
@@ -1320,113 +1463,23 @@ elif [[ -n "${LOCALFLOW_REF:-}" ]]; then
 fi
 
 cd "$REPO"
-if [[ "$RUNTIME" == python ]]; then
-EXTRAS=""
-if [[ "$OS" == "Darwin" ]]; then
-    if [[ "$(uname -m)" == "arm64" ]]; then
-        EXTRAS="[mlx,parakeet,menubar,macos-permissions]"
-    else
-        EXTRAS="[macos-permissions]"
-    fi
-fi
-if [[ "$USE_UV" -eq 1 ]]; then
-    uv venv --allow-existing --python 3.12 .venv
-    if [[ "$OS" == "Linux" ]] \
-        && ! .venv/bin/python -c 'import tkinter' >/dev/null 2>&1; then
-        echo "The uv-managed Python does not include tkinter." >&2
-        exit 1
-    fi
-    uv pip install --python .venv/bin/python --upgrade pip
-    uv pip install --python .venv/bin/python -e ".${EXTRAS}"
-else
-    "$PYTHON" -m venv .venv
-    if [[ "$OS" == "Linux" ]] \
-        && ! .venv/bin/python -c 'import tkinter' >/dev/null 2>&1; then
-        echo "Python 3.11+ with tkinter is required." >&2
-        exit 1
-    fi
-    .venv/bin/python -m pip install --upgrade pip
-    .venv/bin/pip install -e ".${EXTRAS}"
-fi
-fi
 
 if [[ "$WITH_OLLAMA" -eq 1 ]]; then
     provision_ollama || true
 fi
 
-if [[ "$RUNTIME" == rust ]]; then
-    install_native_app
-elif [[ "$OS" == "Linux" ]]; then
-    mkdir -p "$HOME/.local/bin" "$HOME/.local/share/applications"
-    ln -sfn "$REPO/.venv/bin/lf" "$HOME/.local/bin/lf"
-    case ":${PATH}:" in
-        *":$HOME/.local/bin:"*) ;;
-        *) echo "Warning: add $HOME/.local/bin to PATH to use the lf command." >&2 ;;
-    esac
-
-    desktop_exec() {
-        local executable="$1"
-        executable="${executable//\\/\\\\}"
-        executable="${executable//\"/\\\"}"
-        printf '"%s"' "$executable"
-    }
-    {
-        printf '[Desktop Entry]\nType=Application\nName=LocalFlow\n'
-        printf 'Exec=%s\nTerminal=false\nCategories=Utility;Accessibility;\n' \
-            "$(desktop_exec "$REPO/.venv/bin/localflow")"
-    } >"$HOME/.local/share/applications/localflow.desktop"
-    {
-        printf '[Desktop Entry]\nType=Application\nName=LocalFlow Setup\n'
-        printf 'Exec=%s setup\nTerminal=false\nCategories=Utility;Accessibility;\n' \
-            "$(desktop_exec "$REPO/.venv/bin/lf")"
-    } >"$HOME/.local/share/applications/localflow-setup.desktop"
-    if command -v update-desktop-database >/dev/null 2>&1; then
-        update-desktop-database "$HOME/.local/share/applications"
-    fi
-elif [[ "$OS" == "Darwin" ]]; then
-    app="$HOME/Applications/LocalFlow.app"
-    native_app=0
-    # A release before v0.2.6 (LOCALFLOW_REF) ships a helper without stop-app
-    # whose restore-python ignores an lf-desktop agent, which would be left
-    # pointing at the deleted app: then use the newest helper available.
-    launch_helper=scripts/macos_launchagent.sh
-    if [[ -f "$launch_helper" ]] && ! grep -q 'stop-app)' "$launch_helper"; then
-        launch_helper="$(newest_helper)" || launch_helper=scripts/macos_launchagent.sh
-    fi
-    # Switching back to Python replaces a native app. The probe uses only the
-    # standard library and mirrors localflow.appbundle.is_native_app, because
-    # LOCALFLOW_REF can install an older Python release without that helper; a
-    # failed probe prints nothing, so nothing is deleted.
-    native_probe='import sys, os, plistlib; p=sys.argv[1]; path=os.path.join(p, "Contents", "Info.plist"); info=plistlib.load(open(path, "rb")) if os.path.exists(path) else {}; exec_file=info.get("CFBundleExecutable") if isinstance(info, dict) else None; native=isinstance(info, dict) and info.get("LocalFlowRuntime") == "rust" or exec_file in ("lf-hub", "lf-desktop") or (not isinstance(exec_file, str) and any(os.path.lexists(os.path.join(p, "Contents", "MacOS", n)) for n in ("lf-hub", "lf-desktop"))); print("native" if native else "python")'
-    if [[ "$(.venv/bin/python -c "$native_probe" "$app" 2>/dev/null || true)" == native ]]; then
-        # The native app (and its speech helper) must exit before its bundle is
-        # deleted, and before the Python login agent starts: a native app still
-        # holding the dictation lock would make Python exit at once, and
-        # launchd does not restart a clean exit.
-        if [[ -f "$launch_helper" ]] && ! bash "$launch_helper" stop-app "$app"; then
-            echo "Warning: could not stop the running LocalFlow app; quit it if it is still open." >&2
-        fi
-        native_app=1
-    fi
-    if [[ -f "$launch_helper" ]]; then
-        bash "$launch_helper" restore-python "$REPO/.venv/bin/localflow"
-    fi
-    if [[ "$native_app" == 1 ]]; then
-        rm -rf "$app"
-    fi
-    .venv/bin/lf setup install-app
+if [[ "$OS" == Darwin ]]; then
+    install_mac_app
+else
+    install_linux_app
 fi
 
 if [[ "$NO_LAUNCH" -eq 1 ]]; then
-    echo "Skipping setup launch."
+    echo "Skipping launch."
     exit 0
 fi
 
-if [[ "$OS" == "Darwin" ]]; then
-    # First run routes to the setup window; later runs open the Hub. The
-    # install already succeeded (build and setup failures exited above), so a
-    # failed open -- e.g. LaunchServices error -600 while the login agent's copy
-    # is still starting -- is retried briefly, then only reported.
+if [[ "$OS" == Darwin ]]; then
     echo "Opening LocalFlow..."
     open_error=""
     for ((attempt = 1; attempt <= 5; attempt++)); do
@@ -1436,9 +1489,13 @@ if [[ "$OS" == "Darwin" ]]; then
         if ((attempt < 5)); then sleep 2; fi
     done
     echo "Warning: LocalFlow is installed but could not be opened automatically${open_error:+ ($open_error)}." >&2
-    echo "Open it from Applications → LocalFlow (in your home folder)." >&2
+    echo "Open it from Applications -> LocalFlow (in your home folder)." >&2
     exit 0
 fi
 
-echo "Opening LocalFlow Setup..."
-exec .venv/bin/lf setup
+if [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]]; then
+    echo "Opening LocalFlow..."
+    nohup "$LINUX_DEST/bin/lf-desktop" >/dev/null 2>&1 &
+else
+    echo "No display found; run lf-desktop (or localflow-preview) from your desktop session."
+fi

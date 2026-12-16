@@ -56,6 +56,8 @@ LINUX_SYSTEM_LIBS=(
 # shellcheck disable=SC2016 # literal loader tokens, not shell expansions
 LINUX_BIN_RUNPATH='$ORIGIN:$ORIGIN/../lib'
 # shellcheck disable=SC2016
+LINUX_LF_RUNPATH='$ORIGIN:$ORIGIN/..:$ORIGIN/../lib'
+# shellcheck disable=SC2016
 LINUX_LIB_RUNPATH='$ORIGIN'
 
 die() {
@@ -104,7 +106,10 @@ is_system_lib() {
 }
 
 elf_files() {
-    printf '%s\n' "$1/bin/lf-desktop"
+    local bin
+    for bin in lf-desktop lf localflow-mcp; do
+        [[ -f "$1/bin/$bin" ]] && printf '%s\n' "$1/bin/$bin"
+    done
     find "$1/lib" -type f -name 'lib*.so*' | LC_ALL=C sort
 }
 
@@ -151,9 +156,12 @@ linux_abi() {
     printf 'system_libraries=%s\n' "$(printf '%s\n' "${system[@]}" | LC_ALL=C sort -u | tr '\n' ' ' | sed 's/ $//')"
 }
 
-# Mach-O files of bundle $1: the executable, then the bundled dylibs.
+# Mach-O files of bundle $1: the executables, then the bundled dylibs.
 macho_files() {
-    printf '%s\n' "$1/Contents/MacOS/lf-desktop"
+    local bin
+    for bin in lf-desktop lf localflow-mcp; do
+        [[ -f "$1/Contents/MacOS/$bin" ]] && printf '%s\n' "$1/Contents/MacOS/$bin"
+    done
     find "$1/Contents/Frameworks" -type f -name '*.dylib' | LC_ALL=C sort
 }
 
@@ -330,6 +338,27 @@ smoke() {
     [[ -z "$(ls -A "$smoke_home")" ]] || die "CLI smoke checks wrote into HOME: $(ls -A "$smoke_home")"
 }
 
+# Smoke-check companion binaries (lf and localflow-mcp) with an empty env and
+# throwaway HOME; neither touches network, audio, or user data.
+smoke_companions() {
+    local lf_bin="$1" mcp_bin="$2" smoke_home smoke_tmp code
+    smoke_home="$(mktemp -d "$work/smoke-comp-home.XXXXXX")"
+    smoke_tmp="$(mktemp -d "$work/smoke-comp-tmp.XXXXXX")"
+    if [[ "$lf_bin" == *.exe ]]; then
+        run_comp() {
+            env -i PATH="$(windows_system_dir)" SYSTEMROOT="${SYSTEMROOT:-${WINDIR:-}}" HOME="$smoke_home" \
+                USERPROFILE="$smoke_home" TEMP="$smoke_tmp" TMP="$smoke_tmp" LANG=C "$@"
+        }
+    else
+        run_comp() { env -i PATH=/usr/bin:/bin HOME="$smoke_home" LANG=C "$@"; }
+    fi
+    run_comp "$lf_bin" --help >/dev/null || die "${lf_bin##*/} --help failed"
+    code=0
+    run_comp "$mcp_bin" </dev/null >/dev/null 2>&1 || code=$?
+    [[ "$code" -eq 0 ]] || die "${mcp_bin##*/} did not exit cleanly on stdin EOF (exit $code)"
+    [[ -z "$(ls -A "$smoke_home")" ]] || die "companion CLI smoke checks wrote into HOME: $(ls -A "$smoke_home")"
+}
+
 # The MANIFEST.json value of top-level string key $2 in file $1.
 manifest_value() {
     sed -n "s/^  \"$2\": \"\\([^\"]*\\)\",\\{0,1\\}\$/\\1/p" "$1"
@@ -354,17 +383,25 @@ verify_linux() {
     [[ "$(manifest_value "$manifest" version)" == "$version" ]] || die "MANIFEST.json version does not match the archive name"
     [[ "$(manifest_value "$manifest" os)" == linux && "$(manifest_value "$manifest" arch)" == x86_64 ]] \
         || die "MANIFEST.json platform is not linux-x86_64"
-    for rel in bin/lf-desktop lib/libsherpa-onnx-c-api.so lib/libonnxruntime.so \
+    for rel in bin/lf-desktop bin/lf bin/localflow-mcp lib/libsherpa-onnx-c-api.so lib/libonnxruntime.so \
         share/applications/localflow-preview.desktop share/icons/localflow-preview.png README.txt; do
         [[ -f "$tree/$rel" ]] || die "package is missing $rel"
     done
-    [[ -x "$tree/bin/lf-desktop" ]] || die "bin/lf-desktop is not executable"
+    for rel in bin/lf-desktop bin/lf bin/localflow-mcp; do
+        [[ -x "$tree/$rel" ]] || die "$rel is not executable"
+    done
     check_manifest_files "$tree"
     while IFS= read -r file; do bundled+=("${file##*/}"); done < <(find "$tree/lib" -type f -name 'lib*.so*')
     while IFS= read -r file; do
         runpath="$(elf_runpath "$file")"
         if [[ "$file" == "$tree/bin/lf-desktop" ]]; then
             [[ "$runpath" == "$LINUX_BIN_RUNPATH" ]] || die "bin/lf-desktop search path is '$runpath', expected '$LINUX_BIN_RUNPATH'"
+        elif [[ "$file" == "$tree/bin/lf" ]]; then
+            [[ "$runpath" == "$LINUX_LF_RUNPATH" || "$runpath" == "$LINUX_BIN_RUNPATH" ]] \
+                || die "bin/lf search path is '$runpath', expected '$LINUX_LF_RUNPATH' or '$LINUX_BIN_RUNPATH'"
+        elif [[ "$file" == "$tree/bin/localflow-mcp" ]]; then
+            [[ -z "$runpath" || "$runpath" == "$LINUX_BIN_RUNPATH" || "$runpath" == "$LINUX_LIB_RUNPATH" ]] \
+                || die "bin/localflow-mcp search path is '$runpath', expected empty or relative \$ORIGIN"
         else
             [[ "$runpath" == "$LINUX_LIB_RUNPATH" ]] || die "${file#"$tree"/} search path is '$runpath', expected '$LINUX_LIB_RUNPATH'"
         fi
@@ -410,6 +447,7 @@ verify_linux() {
     grep -qx 'Exec=localflow-preview' "$entry" || die "the packaged desktop entry must run localflow-preview with no arguments"
     if grep -q -- '--engine' "$entry"; then die "the desktop entry must not pass --engine"; fi
     smoke "$tree/bin/lf-desktop" "$version"
+    smoke_companions "$tree/bin/lf" "$tree/bin/localflow-mcp"
     echo "Verified Linux package: $abi" | tr '\n' ' '
     echo
 }
@@ -456,18 +494,22 @@ verify_macos() {
     [[ "$(plutil -extract LSMinimumSystemVersion raw -o - "$plist")" == "$(macos_minos "$app")" ]] \
         || die "LSMinimumSystemVersion does not match the bundled Mach-O and strongly linked framework minimum"
     echo "Strongly linked system frameworks: $(macho_strong_frameworks "$app/Contents/MacOS/lf-desktop" | LC_ALL=C sort -u | tr '\n' ' ')"
-    # Only the executable, the bundled dylibs, the icon, the login-agent
+    # Only the executables, the bundled dylibs, the icon, the login-agent
     # helper, the plist and the seal (the speech helper is lf-desktop itself).
     local unexpected
     unexpected="$( (cd "$app" && find . -type f) | sed 's|^\./||' \
-        | { grep -Ev '^Contents/(Info\.plist|MacOS/lf-desktop|Frameworks/[^/]+\.dylib|Resources/LocalFlow\.icns|Resources/macos_launchagent\.sh|_CodeSignature/CodeResources)$' || true; })"
+        | { grep -Ev '^Contents/(Info\.plist|MacOS/(lf-desktop|lf|localflow-mcp)|Frameworks/[^/]+\.dylib|Resources/LocalFlow\.icns|Resources/macos_launchagent\.sh|_CodeSignature/CodeResources)$' || true; })"
     [[ -z "$unexpected" ]] || die "unexpected files in the bundle: $unexpected"
+    for name in lf-desktop lf localflow-mcp; do
+        [[ -f "$app/Contents/MacOS/$name" && -x "$app/Contents/MacOS/$name" ]] \
+            || die "Contents/MacOS/$name is missing or not executable"
+    done
     [[ -f "$app/Contents/Frameworks/libsherpa-onnx-c-api.dylib" && -f "$app/Contents/Frameworks/libonnxruntime.dylib" ]] \
         || die "Sherpa/ORT dylibs are missing"
     while IFS= read -r file; do
         rpaths="$(macho_rpaths "$file")"
-        if [[ "$file" == */MacOS/lf-desktop ]]; then
-            [[ "$rpaths" == '@executable_path/../Frameworks' ]] || die "lf-desktop search paths are '$rpaths'"
+        if [[ "$file" == */MacOS/* ]]; then
+            [[ "$rpaths" == '@executable_path/../Frameworks' ]] || die "${file##*/} search paths are '$rpaths'"
         else
             [[ "$rpaths" == '@loader_path' ]] || die "${file##*/} search paths are '$rpaths'"
             [[ "$(otool -D "$file" | tail -n +2)" == "@rpath/${file##*/}" ]] || die "${file##*/} has a non-relocatable install name"
@@ -491,6 +533,7 @@ verify_macos() {
     signed="$(codesign -dv "$app" 2>&1)" || die "could not read the bundle signature"
     printf '%s\n' "$signed" | grep -qx "Identifier=$APP_ID" || die "bundle is not signed with identifier $APP_ID"
     smoke "$app/Contents/MacOS/lf-desktop" "$version"
+    smoke_companions "$app/Contents/MacOS/lf" "$app/Contents/MacOS/localflow-mcp"
     echo "Verified macOS bundle (ad-hoc signed; minimum macOS $(macos_minos "$app"))"
 }
 
@@ -525,7 +568,8 @@ windows_abi() {
     local -a bundled=() system=()
     sys="$(windows_system_dir)" || die "SYSTEMROOT is not set; run this on Windows"
     for file in "$tree"/*.dll; do bundled+=("$(printf '%s' "${file##*/}" | tr '[:upper:]' '[:lower:]')"); done
-    for file in "$tree"/lf-desktop.exe "$tree"/*.dll; do
+    for file in "$tree"/lf-desktop.exe "$tree"/lf.exe "$tree"/localflow-mcp.exe "$tree"/*.dll; do
+        [[ -f "$file" ]] || continue
         # Explicit: errexit is off when the caller captures this function's output.
         imports="$(pe_imports "$file")" || exit 1
         while IFS= read -r need; do
@@ -552,11 +596,11 @@ verify_windows() {
     [[ "$(manifest_value "$manifest" version)" == "$version" ]] || die "MANIFEST.json version does not match the archive name"
     [[ "$(manifest_value "$manifest" os)" == windows && "$(manifest_value "$manifest" arch)" == x86_64 ]] \
         || die "MANIFEST.json platform is not windows-x86_64"
-    for rel in lf-desktop.exe sherpa-onnx-c-api.dll onnxruntime.dll README.txt; do
+    for rel in lf-desktop.exe lf.exe localflow-mcp.exe sherpa-onnx-c-api.dll onnxruntime.dll README.txt; do
         [[ -f "$tree/$rel" ]] || die "package is missing $rel"
     done
-    # One flat folder: the executable, its DLLs, the README and the manifest.
-    odd="$(cd "$tree" && find . -mindepth 1 \( -path './*/*' -o -type d -o \( ! -name lf-desktop.exe ! -name '*.dll' \
+    # One flat folder: the executables, their DLLs, the README and the manifest.
+    odd="$(cd "$tree" && find . -mindepth 1 \( -path './*/*' -o -type d -o \( ! -name lf-desktop.exe ! -name lf.exe ! -name localflow-mcp.exe ! -name '*.dll' \
         ! -name README.txt ! -name MANIFEST.json \) \) -print)"
     [[ -z "$odd" ]] || die "unexpected files in the Windows package: $odd"
     check_manifest_files "$tree"
@@ -565,6 +609,7 @@ verify_windows() {
     [[ "$(manifest_value "$manifest" system_libraries)" == "$(sed -n 's/^system_libraries=//p' <<<"$abi")" ]] \
         || die "MANIFEST.json system_libraries do not match the package's imports"
     smoke "$tree/lf-desktop.exe" "$version"
+    smoke_companions "$tree/lf.exe" "$tree/localflow-mcp.exe"
 }
 
 case "${1:-}" in
