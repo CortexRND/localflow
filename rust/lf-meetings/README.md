@@ -79,13 +79,11 @@ Capture tests use synthetic sources and mock transcribers/probes only, never
 audio hardware, real transcription or network services. macOS-only adapter
 tests exercise rate selection and async wait/timeout without device capture.
 
-## Parity checks
+## Reference fixtures
 
-`tests/python_reference.py` freezes reference outputs by executing the current
-Python non-capture implementation without loading audio dependencies:
+Frozen reference fixtures in `tests/python-reference.json` pin exact outputs:
 
 ```sh
-.venv-tk/bin/python rust/lf-meetings/tests/python_reference.py > rust/lf-meetings/tests/python-reference.json
 cd rust
 cargo test -p lf-meetings
 ```

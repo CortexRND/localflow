@@ -46,8 +46,6 @@ reads, token creation, provider changes, or CLI integration.
 Tests use injected Ollama responses and a loopback mock HTTP server, never a
 real model. They cover injection, malformed calls, request/response/tool bounds,
 local endpoint/model selection, validation, previews, rollback and undo records.
-Frozen fixtures in `tests/python-reference.json` were computed by running the
-branch's Python modules in isolation with `tests/python_reference.py`; no
-checked-out Python files were modified. They assert the complete default prompt
+Frozen fixtures in `tests/python-reference.json` assert the complete default prompt
 against lf-core's defaults, schemas, preview/warning strings,
 validation failures, rejected calls, URL checks and Unicode display behavior.

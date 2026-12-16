@@ -3,14 +3,10 @@
 //! The server is found at an absolute path and started without a shell, with
 //! fixed arguments that never come from config or a model:
 //!
-//! 1. `LOCALFLOW_MCP_BIN`: an absolute path to `localflow-mcp`, `lf` (run as
-//!    `lf mcp`) or a Python interpreter (run as `python -m
-//!    localflow.mcp_server`); `off` turns tools off. When it is set, nothing
-//!    else is tried.
-//! 2. Otherwise `localflow-mcp`, then `lf` (only beside a `localflow` entry
-//!    point, so an unrelated `lf` is never started), then `python3`/`python`;
-//!    each is looked for beside this executable and then in the absolute
-//!    `PATH` directories.
+//! 1. `LOCALFLOW_MCP_BIN`: an absolute path to `localflow-mcp`; `off` turns
+//!    tools off. When it is set, nothing else is tried.
+//! 2. Otherwise `localflow-mcp` is looked for beside this executable and then
+//!    in the absolute `PATH` directories.
 //!
 //! The protocol is newline-delimited JSON-RPC 2.0 over stdio: `initialize`,
 //! `notifications/initialized`, `tools/list`, `tools/call`. Every wait is
@@ -39,9 +35,9 @@ use serde_json::{json, Value};
 pub const OVERRIDE_ENV: &str = "LOCALFLOW_MCP_BIN";
 /// The protocol version requested; the server may answer with an older one.
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
-/// Versions this client understands (the Python server's `PROTOCOL_VERSIONS`).
+/// Versions this client understands.
 pub const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
-/// The only tools Ask ever calls (all read-only in `localflow/mcp_server.py`).
+/// The only tools Ask ever calls (all read-only in `localflow-mcp`).
 pub const ALLOWED_TOOLS: [&str; 4] = [
     "search_dictations",
     "get_dictation",
@@ -60,63 +56,20 @@ pub const POLL: Duration = Duration::from_millis(100);
 const MAX_SKIPPED: usize = 64;
 /// Lines buffered between the reader thread and the session.
 const INBOUND_LINES: usize = 4;
-/// At most this many discovered candidates are tried.
-const MAX_CANDIDATES: usize = 4;
 
-/// How a server is started; the arguments are fixed per kind.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum McpKind {
-    LocalflowMcp,
-    LfMcp,
-    PythonModule,
-}
-
-impl McpKind {
-    pub fn args(self) -> &'static [&'static str] {
-        match self {
-            McpKind::LocalflowMcp => &[],
-            McpKind::LfMcp => &["mcp"],
-            McpKind::PythonModule => &["-m", "localflow.mcp_server"],
-        }
-    }
-
-    /// Kind from an executable's file name (`python3.12.exe` -> Python).
-    pub fn from_file_name(path: &Path) -> McpKind {
-        let name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        let stem = name.strip_suffix(".exe").unwrap_or(&name);
-        if stem.starts_with("python") {
-            McpKind::PythonModule
-        } else if stem == "lf" {
-            McpKind::LfMcp
-        } else {
-            McpKind::LocalflowMcp
-        }
-    }
-}
-
-/// One absolute server command.
+/// Absolute `localflow-mcp` executable command.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct McpCommand {
     pub program: PathBuf,
-    pub kind: McpKind,
 }
 
 impl McpCommand {
-    /// Short display form (`localflow-mcp`, `lf mcp`, `python3 -m …`).
+    /// Short display form (`localflow-mcp`).
     pub fn label(&self) -> String {
-        let name = self
-            .program
+        self.program
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        std::iter::once(name)
-            .chain(self.kind.args().iter().map(|a| a.to_string()))
-            .collect::<Vec<_>>()
-            .join(" ")
+            .unwrap_or_default()
     }
 }
 
@@ -319,7 +272,7 @@ fn exe_names(base: &str) -> Vec<String> {
     }
 }
 
-/// The candidate list, or why there is none to try.
+/// Resolve `localflow-mcp`, or explain why there is none to run.
 ///
 /// `override_value` is `LOCALFLOW_MCP_BIN`, `path` is `PATH`, `exe_dir` the
 /// directory of this executable. Pure apart from file-system checks.
@@ -327,26 +280,7 @@ pub fn resolve(
     override_value: Option<OsString>,
     path: Option<OsString>,
     exe_dir: Option<PathBuf>,
-) -> Result<Vec<McpCommand>, McpError> {
-    resolve_with(override_value, path, exe_dir, &is_python_shim)
-}
-
-/// macOS's `/usr/bin/python3` (and `python`) is a developer-tools installer
-/// shim, not an interpreter. Never true on other systems.
-pub fn is_python_shim(candidate: &Path) -> bool {
-    cfg!(target_os = "macos") && candidate.starts_with("/usr/bin")
-}
-
-/// [`resolve`] with the Python-shim test injected. `skip_python` filters
-/// only automatically discovered `python3`/`python` candidates, while
-/// searching, so a shim earlier on `PATH` never hides a real interpreter
-/// later on it. The override and the other names are unaffected.
-pub fn resolve_with(
-    override_value: Option<OsString>,
-    path: Option<OsString>,
-    exe_dir: Option<PathBuf>,
-    skip_python: &dyn Fn(&Path) -> bool,
-) -> Result<Vec<McpCommand>, McpError> {
+) -> Result<McpCommand, McpError> {
     if let Some(value) = override_value.filter(|v| !v.is_empty()) {
         if value.to_string_lossy().trim().eq_ignore_ascii_case("off") {
             return Err(McpError::Disabled);
@@ -369,87 +303,26 @@ pub fn resolve_with(
             log::warn!("Ask tools: {OVERRIDE_ENV} ignored (not an absolute executable path)");
             return Err(McpError::InvalidOverride);
         }
-        // The invocation path is kept as given: a venv's `bin/python` is a
-        // symlink whose target runs outside the venv, and the file name (not
-        // the target's) decides the mode.
-        return Ok(vec![McpCommand {
-            kind: McpKind::from_file_name(&program),
-            program,
-        }]);
+        return Ok(McpCommand { program });
     }
     let mut dirs: Vec<PathBuf> = exe_dir.into_iter().collect();
     if let Some(path) = path {
         // Relative PATH entries ("" / ".") would resolve against the cwd.
         dirs.extend(std::env::split_paths(&path).filter(|d| d.is_absolute()));
     }
-    let mut out: Vec<McpCommand> = Vec::new();
-    // Absolute invocation paths, never canonicalised (see above). Duplicates
-    // are exact (path, mode) repeats only, so two venvs whose interpreters
-    // link to the same binary both stay.
-    let mut push = |program: PathBuf, kind: McpKind| {
-        if out.len() < MAX_CANDIDATES && !out.iter().any(|c| c.program == program && c.kind == kind)
-        {
-            out.push(McpCommand { program, kind });
-        }
-    };
-    let find = |base: &str| -> Option<PathBuf> {
-        dirs.iter().find_map(|dir| {
-            exe_names(base)
+    dirs.iter()
+        .find_map(|dir| {
+            exe_names("localflow-mcp")
                 .into_iter()
                 .map(|n| dir.join(n))
                 .find(|p| is_executable(p))
         })
-    };
-    if let Some(p) = find("localflow-mcp") {
-        push(p, McpKind::LocalflowMcp);
-    }
-    // `lf` is a common name (a file manager, for one): only a LocalFlow
-    // Python install's `lf`, which sits beside its `localflow` entry point,
-    // either where it was found or beside its symlink target (install.sh's
-    // `~/.local/bin/lf` -> `.venv/bin/lf`). Only the check follows the link;
-    // the found path is what runs.
-    let beside_localflow = |dir: &Path| {
-        exe_names("localflow")
-            .iter()
-            .any(|n| is_executable(&dir.join(n)))
-    };
-    let lf = dirs.iter().find_map(|dir| {
-        exe_names("lf")
-            .into_iter()
-            .map(|n| dir.join(n))
-            .find(|p| is_executable(p))
-            .filter(|p| {
-                beside_localflow(dir)
-                    || std::fs::canonicalize(p)
-                        .ok()
-                        .and_then(|t| t.parent().map(beside_localflow))
-                        .unwrap_or(false)
-            })
-    });
-    if let Some(p) = lf {
-        push(p, McpKind::LfMcp);
-    }
-    for base in ["python3", "python"] {
-        // The first executable in search order that isn't a shim.
-        let python = dirs.iter().find_map(|dir| {
-            exe_names(base)
-                .into_iter()
-                .map(|n| dir.join(n))
-                .find(|p| is_executable(p) && !skip_python(p))
-        });
-        if let Some(p) = python {
-            push(p, McpKind::PythonModule);
-        }
-    }
-    if out.is_empty() {
-        Err(McpError::Missing)
-    } else {
-        Ok(out)
-    }
+        .map(|program| McpCommand { program })
+        .ok_or(McpError::Missing)
 }
 
 /// [`resolve`] with this process's environment.
-pub fn discover() -> Result<Vec<McpCommand>, McpError> {
+pub fn discover() -> Result<McpCommand, McpError> {
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|p| p.canonicalize().ok())
@@ -592,15 +465,13 @@ pub fn child_config_override(
     }
 }
 
-/// The desktop's cwd for the server (`localflow/mcp_server.py` and
-/// `localflow-mcp` alike): queue entries may hold relative prompt paths,
-/// which the server reads against this instead of its own cwd. An
-/// unreadable cwd is sent as empty, which leaves relative paths unread.
+/// The desktop's cwd for `localflow-mcp`: queue entries may hold relative
+/// prompt paths, which the server reads against this instead of its own cwd.
+/// An unreadable cwd is sent as empty, which leaves relative paths unread.
 pub const PROMPTS_CWD_ENV: &str = "LOCALFLOW_MCP_PROMPTS_CWD";
 
-/// The server's `Command`: fixed arguments, no shell, its own directory as
-/// cwd (never the inherited one: `python -m` imports from it), the
-/// desktop's config file and cwd, piped stdin/stdout, stderr discarded.
+/// The server's `Command`: no shell, its own directory as cwd, the desktop's
+/// config file and cwd, piped stdin/stdout, stderr discarded.
 fn server_command(
     command: &McpCommand,
     config_env: Option<OsString>,
@@ -613,8 +484,7 @@ fn server_command(
             .ok_or_else(|| std::io::ErrorKind::NotFound.into())
     })?;
     let mut cmd = Command::new(&command.program);
-    cmd.args(command.kind.args())
-        .stdin(Stdio::piped())
+    cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     if let Some(dir) = command.program.parent() {
@@ -624,9 +494,6 @@ fn server_command(
         cmd.env(CONFIG_ENV, config);
     }
     cmd.env(PROMPTS_CWD_ENV, cwd.unwrap_or_default());
-    if command.kind == McpKind::PythonModule {
-        cmd.env("PYTHONSAFEPATH", "1");
-    }
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -973,35 +840,31 @@ pub fn tool_output(result: &Value) -> ToolOutput {
     }
 }
 
-/// Try each candidate in order; the first that completes the handshake wins.
+/// Start `localflow-mcp` and complete its handshake.
 pub fn connect(
-    candidates: &Result<Vec<McpCommand>, McpError>,
+    candidate: &Result<McpCommand, McpError>,
     cancel: &AtomicBool,
 ) -> Result<StdioSession, McpError> {
-    connect_until(candidates, cancel, None)
+    connect_until(candidate, cancel, None)
 }
 
-/// [`connect`] within the Ask run's `deadline`: no candidate is started
-/// once it passed, and each handshake stops at it ([`McpError::Deadline`]).
+/// [`connect`] within the Ask run's `deadline`: nothing is started once it
+/// passed, and each handshake stops at it ([`McpError::Deadline`]).
 pub fn connect_until(
-    candidates: &Result<Vec<McpCommand>, McpError>,
+    candidate: &Result<McpCommand, McpError>,
     cancel: &AtomicBool,
     deadline: Option<Instant>,
 ) -> Result<StdioSession, McpError> {
-    let commands = candidates.as_ref().map_err(Clone::clone)?;
-    let mut last = McpError::Missing;
-    for command in commands {
-        match StdioSession::spawn_until(command, cancel, deadline) {
-            Ok(session) => return Ok(session),
-            Err(McpError::Cancelled) => return Err(McpError::Cancelled),
-            Err(McpError::Deadline) => return Err(McpError::Deadline),
-            Err(e) => {
-                log::info!("Ask tools: {} unavailable: {e}", command.label());
-                last = e;
-            }
+    let command = candidate.as_ref().map_err(Clone::clone)?;
+    match StdioSession::spawn_until(command, cancel, deadline) {
+        Ok(session) => Ok(session),
+        Err(McpError::Cancelled) => Err(McpError::Cancelled),
+        Err(McpError::Deadline) => Err(McpError::Deadline),
+        Err(e) => {
+            log::info!("Ask tools: {} unavailable: {e}", command.label());
+            Err(e)
         }
     }
-    Err(last)
 }
 
 #[cfg(test)]
@@ -1443,10 +1306,9 @@ mod tests {
         let started = Instant::now();
         assert_eq!(
             connect_until(
-                &Ok(vec![McpCommand {
+                &Ok(McpCommand {
                     program: PathBuf::from("/bin/cat"),
-                    kind: McpKind::LocalflowMcp,
-                }]),
+                }),
                 &AtomicBool::new(false),
                 Some(Instant::now()),
             )
@@ -1558,28 +1420,18 @@ mod tests {
             resolve(None, Some(path.clone()), None),
             Err(McpError::Missing)
         );
-        // An `lf` without a LocalFlow `localflow` beside it is never used.
-        make(&other, "lf");
+        // Unrelated `lf` / `localflow` binaries are ignored; only `localflow-mcp` matches.
+        make(&bin, "localflow");
+        make(&bin, "lf");
         assert_eq!(
             resolve(None, Some(path.clone()), None),
             Err(McpError::Missing)
         );
         let mcp = make(&other, "localflow-mcp");
-        make(&bin, "localflow");
-        let lf = make(&bin, "lf");
-        let found = resolve(None, Some(path.clone()), None).unwrap();
         assert_eq!(
-            found[0],
+            resolve(None, Some(path.clone()), None).unwrap(),
             McpCommand {
                 program: mcp.clone(),
-                kind: McpKind::LocalflowMcp
-            }
-        );
-        assert_eq!(
-            found[1],
-            McpCommand {
-                program: lf,
-                kind: McpKind::LfMcp
             }
         );
         // Beside the executable wins over PATH.
@@ -1587,7 +1439,9 @@ mod tests {
         std::fs::create_dir_all(&exe_dir).unwrap();
         let own = make(&exe_dir, "localflow-mcp");
         assert_eq!(
-            resolve(None, Some(path.clone()), Some(exe_dir)).unwrap()[0].program,
+            resolve(None, Some(path.clone()), Some(exe_dir))
+                .unwrap()
+                .program,
             own
         );
         // Overrides: absolute and executable only; `off`; nothing else tried
@@ -1638,19 +1492,10 @@ mod tests {
             resolve(Some("OFF".into()), Some(path.clone()), None),
             Err(McpError::Disabled)
         );
-        let py = make(&other, "python3.12");
         assert_eq!(
-            resolve(Some(py.clone().into()), Some(path), None).unwrap(),
-            vec![McpCommand {
-                program: py,
-                kind: McpKind::PythonModule
-            }]
+            resolve(Some(mcp.clone().into()), Some(path), None).unwrap(),
+            McpCommand { program: mcp }
         );
-        assert_eq!(
-            McpKind::from_file_name(Path::new("/x/LF.EXE")),
-            McpKind::LfMcp
-        );
-        assert_eq!(McpKind::PythonModule.args(), ["-m", "localflow.mcp_server"]);
         assert!(McpError::Missing.is_missing() && !McpError::Closed.is_missing());
         assert_eq!(McpStatus::from_error(&McpError::Disabled), McpStatus::Off);
         assert!(matches!(
@@ -1665,71 +1510,6 @@ mod tests {
             McpStatus::from_error(&McpError::Closed),
             McpStatus::Failed(_)
         ));
-        let _ = mcp;
-    }
-
-    /// A shim earlier on `PATH` is skipped while searching, so a real
-    /// interpreter later on `PATH` is still found (runs on every OS: the
-    /// shim directory is a temporary one, injected through `resolve_with`).
-    #[test]
-    fn python_shims_never_hide_a_later_interpreter() {
-        let dir = tempfile::tempdir().unwrap();
-        let make = |d: &Path, name: &str| {
-            std::fs::create_dir_all(d).unwrap();
-            let p = d.join(exe_names(name).remove(0));
-            std::fs::write(&p, "#!/bin/sh\n").unwrap();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-            }
-            p
-        };
-        let shim_dir = dir.path().join("shim").join("bin");
-        let real_dir = dir.path().join("real").join("bin");
-        let shim3 = make(&shim_dir, "python3");
-        let shim = make(&shim_dir, "python");
-        let real3 = make(&real_dir, "python3");
-        let mcp = make(&shim_dir, "localflow-mcp");
-        let skip = |p: &Path| p.starts_with(&shim_dir);
-        let path = std::env::join_paths([shim_dir.clone(), real_dir.clone()]).unwrap();
-        assert_eq!(
-            resolve_with(None, Some(path.clone()), None, &skip).unwrap(),
-            vec![
-                // Non-Python names in the shim directory are unaffected.
-                McpCommand {
-                    program: mcp,
-                    kind: McpKind::LocalflowMcp
-                },
-                McpCommand {
-                    program: real3.clone(),
-                    kind: McpKind::PythonModule
-                },
-            ],
-            "the shim `python` with no real one later is dropped"
-        );
-        // Without the predicate, search order is plain PATH order.
-        let found = resolve_with(None, Some(path.clone()), None, &|_| false).unwrap();
-        assert_eq!(found[1].program, shim3);
-        assert_eq!(found[2].program, shim);
-        // Only shims: no Python candidate.
-        let only = std::env::join_paths([shim_dir.clone()]).unwrap();
-        let found = resolve_with(None, Some(only), None, &skip).unwrap();
-        assert!(found.iter().all(|c| c.kind != McpKind::PythonModule));
-        // An explicit override is used as given, shim or not.
-        assert_eq!(
-            resolve_with(Some(shim3.clone().into()), Some(path), None, &skip).unwrap(),
-            vec![McpCommand {
-                program: shim3,
-                kind: McpKind::PythonModule
-            }]
-        );
-        // The production predicate only ever matches on macOS.
-        assert_eq!(
-            is_python_shim(Path::new("/usr/bin/python3")),
-            cfg!(target_os = "macos")
-        );
-        assert!(!is_python_shim(&real3));
     }
 
     #[test]
@@ -1788,10 +1568,7 @@ mod tests {
         )
         .unwrap();
         std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let command = McpCommand {
-            program: server,
-            kind: McpKind::LocalflowMcp,
-        };
+        let command = McpCommand { program: server };
         let cwd = desktop_cwd.clone();
         let mut cmd = server_command(&command, None, move || Ok(cwd)).unwrap();
         let env = |cmd: &Command| {
@@ -1846,7 +1623,6 @@ mod tests {
         assert!(!server_dir.join("conf/config.toml").exists());
         let command = McpCommand {
             program: server.clone(),
-            kind: McpKind::LocalflowMcp,
         };
         let cwd = desktop_cwd.clone();
         let mut cmd =
@@ -1871,109 +1647,33 @@ mod tests {
         );
     }
 
-    /// install.sh's layout: `~/.local/bin/lf` links to `.venv/bin/lf`, whose
-    /// `localflow` sits beside the target only. The link is used as found;
-    /// an unrelated linked `lf` without `localflow` stays excluded.
+    /// Symlinked entry points keep their invocation path as given, for
+    /// overrides and discovery alike.
     #[cfg(unix)]
     #[test]
-    fn installer_lf_symlink_is_found_by_its_target_sibling() {
+    fn symlinked_entry_points_keep_their_invocation_path() {
         use std::os::unix::fs::{symlink, PermissionsExt};
         let dir = tempfile::tempdir().unwrap();
-        let local_bin = dir.path().join(".local").join("bin");
-        let venv = dir.path().join("repo").join(".venv").join("bin");
-        let other = dir.path().join("opt").join("lf-file-manager");
-        for d in [&local_bin, &venv, &other] {
-            std::fs::create_dir_all(d).unwrap();
-        }
-        for p in [venv.join("lf"), venv.join("localflow"), other.join("lf")] {
-            std::fs::write(&p, "#!/bin/sh\n").unwrap();
-            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        let link = local_bin.join("lf");
-        // An unrelated `lf` reached by symlink is still not LocalFlow's.
-        symlink(other.join("lf"), &link).unwrap();
-        let path = std::env::join_paths([&local_bin]).unwrap();
-        let none = |_: &Path| false;
-        assert_eq!(
-            resolve_with(None, Some(path.clone()), None, &none),
-            Err(McpError::Missing)
-        );
-        std::fs::remove_file(&link).unwrap();
-        symlink(venv.join("lf"), &link).unwrap();
-        assert_eq!(
-            resolve_with(None, Some(path), None, &none).unwrap(),
-            vec![McpCommand {
-                program: link,
-                kind: McpKind::LfMcp
-            }]
-        );
-    }
-
-    /// A venv's `bin/python` is a symlink to a system interpreter; launching
-    /// the target would leave the venv (and lose its `localflow`). The
-    /// invocation path and its own file name are kept, for overrides and
-    /// discovery alike, and venvs linking one binary are never merged.
-    #[cfg(unix)]
-    #[test]
-    fn symlinked_entry_points_keep_their_invocation_path_and_mode() {
-        use std::os::unix::fs::{symlink, PermissionsExt};
-        let dir = tempfile::tempdir().unwrap();
-        let system = dir.path().join("usr").join("bin");
-        std::fs::create_dir_all(&system).unwrap();
-        let target = system.join("python3.12");
+        let target_dir = dir.path().join("bin");
+        std::fs::create_dir_all(&target_dir).unwrap();
+        let target = target_dir.join("localflow-mcp-bin");
         std::fs::write(&target, "#!/bin/sh\n").unwrap();
         std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let venv_a = dir.path().join(".venv-a").join("bin");
-        let venv_b = dir.path().join(".venv-b").join("bin");
-        for venv in [&venv_a, &venv_b] {
-            std::fs::create_dir_all(venv).unwrap();
-            symlink(&target, venv.join("python")).unwrap();
-        }
-        // An entry point whose target's name would mean another mode.
-        symlink(&target, venv_a.join("localflow-mcp")).unwrap();
+        let link_dir = dir.path().join("links");
+        std::fs::create_dir_all(&link_dir).unwrap();
+        let entry = link_dir.join("localflow-mcp");
+        symlink(&target, &entry).unwrap();
 
-        let python = venv_a.join("python");
-        assert_eq!(
-            resolve(Some(python.clone().into()), None, None).unwrap(),
-            vec![McpCommand {
-                program: python.clone(),
-                kind: McpKind::PythonModule
-            }]
-        );
-        let entry = venv_a.join("localflow-mcp");
         assert_eq!(
             resolve(Some(entry.clone().into()), None, None).unwrap(),
-            vec![McpCommand {
+            McpCommand {
                 program: entry.clone(),
-                kind: McpKind::LocalflowMcp
-            }]
+            }
         );
-        let path = std::env::join_paths([venv_a.clone(), venv_b.clone()]).unwrap();
-        let found = resolve(None, Some(path), None).unwrap();
+        let path = std::env::join_paths([link_dir]).unwrap();
         assert_eq!(
-            found,
-            vec![
-                McpCommand {
-                    program: entry,
-                    kind: McpKind::LocalflowMcp
-                },
-                McpCommand {
-                    program: python,
-                    kind: McpKind::PythonModule
-                },
-            ]
-        );
-        assert!(found.iter().all(|c| c.program.starts_with(&venv_a)));
-        // The second venv's interpreter is its own candidate when first.
-        let path = std::env::join_paths([venv_b.clone(), venv_a]).unwrap();
-        assert_eq!(
-            resolve(None, Some(path), None)
-                .unwrap()
-                .into_iter()
-                .find(|command| command.kind == McpKind::PythonModule)
-                .unwrap()
-                .program,
-            venv_b.join("python")
+            resolve(None, Some(path), None).unwrap(),
+            McpCommand { program: entry }
         );
     }
 
@@ -2016,7 +1716,6 @@ mod tests {
     fn command(program: &str) -> McpCommand {
         McpCommand {
             program: PathBuf::from(program),
-            kind: McpKind::LocalflowMcp,
         }
     }
 
@@ -2054,7 +1753,7 @@ mod tests {
             );
             assert!(started.elapsed() < Duration::from_secs(1));
             assert_eq!(
-                connect(&Ok(vec![command("/bin/cat")]), &stopped).err(),
+                connect(&Ok(command("/bin/cat")), &stopped).err(),
                 Some(McpError::Cancelled)
             );
         }
@@ -2062,50 +1761,5 @@ mod tests {
             connect(&Err(McpError::Missing), &cancel).err(),
             Some(McpError::Missing)
         );
-    }
-
-    /// Optional: the real Python server, when `LOCALFLOW_MCP_TEST_PYTHON` is
-    /// an absolute interpreter path with `localflow` importable. Runs with a
-    /// temporary HOME so no real history is read.
-    #[test]
-    fn optional_real_python_server() {
-        let Some(python) = std::env::var_os("LOCALFLOW_MCP_TEST_PYTHON") else {
-            return;
-        };
-        let python = PathBuf::from(python);
-        assert!(
-            python.is_absolute(),
-            "LOCALFLOW_MCP_TEST_PYTHON must be absolute"
-        );
-        let home = tempfile::tempdir().unwrap();
-        let mut cmd = Command::new(&python);
-        cmd.args(McpKind::PythonModule.args())
-            .env("HOME", home.path())
-            .env("USERPROFILE", home.path())
-            .env("XDG_CONFIG_HOME", home.path().join(".config"))
-            .env_remove("LOCALFLOW_CONFIG")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        // Run from the repo root so a source checkout imports too.
-        cmd.current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
-        let mut child = cmd.spawn().unwrap();
-        let (stdin, stdout) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
-        let cancel = AtomicBool::new(false);
-        let mut session = StdioSession::handshake(stdout, stdin, Some(child), &cancel).unwrap();
-        assert_eq!(session.tools(), ALLOWED_TOOLS.map(String::from).to_vec());
-        let out = session
-            .call(
-                "search_dictations",
-                &json!({"query": "kubernetes", "since": "7d", "limit": 3}),
-                &cancel,
-            )
-            .unwrap();
-        assert!(!out.is_error, "{}", out.text);
-        assert_eq!(out.structured.unwrap()["count"], 0);
-        let missing = session
-            .call("get_prompt", &json!({"id": "nope"}), &cancel)
-            .unwrap();
-        assert!(missing.is_error);
     }
 }

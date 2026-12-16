@@ -226,8 +226,8 @@ fn main() -> ExitCode {
         agent_session: args.agent_session.clone(),
         agents_settings,
     });
-    // Non-zero when no window opened, so `lf --gpui` falls back instead of
-    // mistaking it for a hand-off (see USAGE's EXIT STATUS).
+    // Non-zero when no window opened, so `lf hub` reports the failure instead
+    // of mistaking it for a hand-off (see USAGE's EXIT STATUS).
     ExitCode::from(status.exit_code())
 }
 

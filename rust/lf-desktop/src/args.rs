@@ -73,9 +73,8 @@ app owns dictation: it starts dictation by itself once LocalFlow is set up,
 closing its window keeps it running in the menu bar (Quit ends it), and setup
 and Settings manage start at login. Any other build (Linux, Windows, the
 LocalFlow Preview package, `cargo run`) runs beside the existing LocalFlow
-runtime and starts nothing on its own. `lf hub` and `lf phrases` open it once
-it is installed and LocalFlow is set up; `lf setup` opens it with `--gpui` or
-LOCALFLOW_UI=gpui, or by default with the macOS app.";
+runtime and starts nothing on its own. `lf hub` opens this app directly once
+installed.";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Args {
