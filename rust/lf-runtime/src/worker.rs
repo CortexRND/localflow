@@ -15,7 +15,7 @@ use lf_providers::LlmProvider;
 
 use crate::controller::{Job, JobKind};
 use crate::engine::SpeechEngine;
-use crate::pipeline::{process_job_guarded, Models, PerfContext, Vocabulary};
+use crate::pipeline::{process_job_guarded, HotCommandHook, Models, PerfContext, Vocabulary};
 use crate::status::write_last_text;
 
 pub type LlmFactory = Arc<dyn Fn(&Config) -> Option<Box<dyn LlmProvider>> + Send + Sync>;
@@ -51,6 +51,8 @@ pub struct Worker {
     /// Where job timings go (each job also honours `perf_metrics`); `None`
     /// records nothing.
     pub perf: Option<PerfLedger>,
+    /// Optional voice hot-command hook run on live `dictate` jobs after STT.
+    pub hot_commands: Option<Arc<dyn HotCommandHook>>,
 }
 
 impl Worker {
@@ -158,6 +160,8 @@ impl Worker {
                 self.perf
                     .as_ref()
                     .map(|ledger| PerfContext { ledger, queued_at }),
+                self.hot_commands.as_deref(),
+                &|| stop.load(Ordering::Acquire),
                 || {
                     let guard = RESULT_COMMIT
                         .lock()
@@ -268,6 +272,7 @@ mod tests {
                 deliver: Arc::new(|_, _, error| assert!(!error)),
                 last_text_path: None,
                 perf: None,
+                hot_commands: None,
             };
             let job = Job {
                 kind: JobKind::Dictate,
@@ -333,6 +338,7 @@ mod tests {
             deliver: Arc::new(|_, _, _| {}),
             last_text_path: None,
             perf: Some(ledger.clone()),
+            hot_commands: None,
         };
         let job = Job {
             kind: JobKind::Dictate,
@@ -404,6 +410,7 @@ mod tests {
                 }),
                 last_text_path: Some(last.clone()),
                 perf: None,
+                hot_commands: None,
             }
         };
         let job = Job {
@@ -439,5 +446,66 @@ mod tests {
         assert_eq!(std::fs::read_to_string(last).unwrap().trim(), "new result");
         assert_eq!(*delivered.lock().unwrap(), vec![Some("new result".into())]);
         assert_eq!(std::fs::read_dir(clips).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn stopped_dictation_does_not_invoke_hot_command_hook() {
+        use crate::pipeline::HotCommandHook;
+        use std::sync::atomic::AtomicUsize;
+
+        struct CountingHook(Arc<AtomicUsize>);
+        impl HotCommandHook for CountingHook {
+            fn intercept(&self, _raw_text: &str, _config: &Config, _vocab: &Vocabulary) -> bool {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                true
+            }
+        }
+
+        let hook_calls = Arc::new(AtomicUsize::new(0));
+        let delivered = Arc::new(Mutex::new(Vec::new()));
+        let mut config = Config::default();
+        config.set_field("cleanup_enabled", serde_json::json!(false));
+        let config = Arc::new(config);
+        let (entered, blocked) = mpsc::channel();
+        let (release, released) = mpsc::channel();
+        let worker = Worker {
+            config: Arc::new(move || config.clone()),
+            vocabulary: Arc::new(|_| Vocabulary::default()),
+            history: None,
+            speech: Arc::new(Speech {
+                text: "launch claude fix the bug",
+                gate: Some((entered, Mutex::new(released))),
+            }),
+            build_llm: Arc::new(|_| None),
+            build_stt: Arc::new(|_| unreachable!()),
+            deliver: Arc::new({
+                let delivered = delivered.clone();
+                move |_, text, _| delivered.lock().unwrap().push(text)
+            }),
+            last_text_path: None,
+            perf: None,
+            hot_commands: Some(Arc::new(CountingHook(hook_calls.clone()))),
+        };
+        let job = Job {
+            kind: JobKind::Dictate,
+            audio: Some(vec![0.2; 16000]),
+            app_info: None,
+            selection: String::new(),
+            preset: None,
+            clipboard_before: None,
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let handle = std::thread::spawn(move || worker.process(job, None, None, &stopped));
+        blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+        stop.store(true, Ordering::Release);
+        release.send(()).unwrap();
+        handle.join().unwrap();
+        assert_eq!(
+            hook_calls.load(Ordering::SeqCst),
+            0,
+            "hot-command hook must not run after dictation was stopped during transcription"
+        );
+        assert!(delivered.lock().unwrap().is_empty());
     }
 }

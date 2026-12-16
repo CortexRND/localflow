@@ -292,6 +292,7 @@ pub fn run_options(
         speech: Arc::new(SpeechAdapter::from_config(config)?),
         build_stt: stt_factory(),
         play_sound,
+        hot_commands: None,
     })
 }
 
@@ -519,6 +520,7 @@ mod tests {
             deliver: Arc::new(|_, _, _| {}),
             last_text_path: None,
             perf: None,
+            hot_commands: None,
         };
         let (work, queue) = std::sync::mpsc::channel();
         work.send(WorkItem::PrepareSpeech).unwrap();

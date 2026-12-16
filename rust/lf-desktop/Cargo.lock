@@ -4142,6 +4142,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "lf-agents"
+version = "0.2.7"
+dependencies = [
+ "anyhow",
+ "axum",
+ "base64 0.22.1",
+ "caseless",
+ "chrono",
+ "getrandom 0.3.4",
+ "lf-core",
+ "lf-runtime",
+ "lf-server",
+ "libc",
+ "log",
+ "percent-encoding",
+ "regex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "url",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "lf-ask"
 version = "0.2.7"
 dependencies = [
@@ -4388,6 +4414,7 @@ dependencies = [
  "chrono",
  "env_logger",
  "lf-agent",
+ "lf-agents",
  "lf-audio",
  "lf-core",
  "lf-input",

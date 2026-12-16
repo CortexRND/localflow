@@ -6,7 +6,7 @@
 pub mod api;
 mod auth;
 pub mod backend;
-mod local;
+pub mod local;
 pub mod server_url;
 pub mod weblaunch;
 
@@ -35,6 +35,13 @@ static RESOURCES: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/resources");
 
 pub type ConfigUpdater = dyn Fn(&Value) -> anyhow::Result<Config> + Send + Sync;
 
+/// Optional `/api/agents` router and shutdown callback mounted into `lf-server`.
+#[derive(Clone)]
+pub struct AgentsMount {
+    pub router: Router,
+    pub shutdown: Arc<dyn Fn() -> anyhow::Result<()> + Send + Sync>,
+}
+
 pub struct ServerState {
     config: Mutex<Config>,
     auth: Mutex<auth::Auth>,
@@ -42,6 +49,7 @@ pub struct ServerState {
     config_updater: Option<Arc<ConfigUpdater>>,
     config_reader: Option<Arc<dyn Fn() -> anyhow::Result<Config> + Send + Sync>>,
     speaker_config_reader: Option<Arc<dyn Fn() -> anyhow::Result<Config> + Send + Sync>>,
+    agents: Option<AgentsMount>,
     reload_before_put: bool,
 }
 
@@ -51,6 +59,12 @@ impl ServerState {
     }
 
     pub fn shutdown(&self) -> anyhow::Result<()> {
+        let agents_res = self
+            .agents
+            .as_ref()
+            .map(|mount| (mount.shutdown)())
+            .transpose()
+            .map(|_| ());
         let config = self
             .config_reader
             .as_ref()
@@ -61,7 +75,9 @@ impl ServerState {
                     .unwrap_or_else(|error| error.into_inner())
                     .clone()
             });
-        self.backend.shutdown(&config)
+        let backend_res = self.backend.shutdown(&config);
+        agents_res?;
+        backend_res
     }
 
     /// In-memory auth scope: replay rotates only this instance's token. For the
@@ -74,6 +90,7 @@ impl ServerState {
             config_updater: None,
             config_reader: None,
             speaker_config_reader: None,
+            agents: None,
             reload_before_put: false,
         }
     }
@@ -93,8 +110,14 @@ impl ServerState {
             config_updater: None,
             config_reader: None,
             speaker_config_reader: None,
+            agents: None,
             reload_before_put: true,
         })
+    }
+
+    pub fn with_agents(mut self, mount: AgentsMount) -> Self {
+        self.agents = Some(mount);
+        self
     }
 
     pub fn with_config_updater(mut self, updater: Arc<ConfigUpdater>) -> Self {
@@ -162,13 +185,13 @@ fn is_speaker_data_path(path: &str) -> bool {
 }
 
 pub fn router(state: Arc<ServerState>) -> Router {
-    Router::new()
-        .fallback(handle)
-        .layer(middleware::from_fn_with_state(
-            state.clone(),
-            auth::authenticate,
-        ))
-        .with_state(state)
+    let base = Router::new().fallback(handle).with_state(state.clone());
+    let app = if let Some(agents) = state.agents.as_ref() {
+        base.nest("/api/agents", agents.router.clone())
+    } else {
+        base
+    };
+    app.layer(middleware::from_fn_with_state(state, auth::authenticate))
 }
 
 /// Serve until Ctrl-C. Binding is independent of the persisted config, just as

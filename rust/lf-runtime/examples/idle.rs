@@ -125,6 +125,7 @@ fn main() {
         deliver: Arc::new(|_, _, _| {}),
         last_text_path: None,
         perf: None,
+        hot_commands: None,
     };
     std::thread::spawn(move || worker.run(work_rx));
     let (hub, _) = KeyboardHub::new(

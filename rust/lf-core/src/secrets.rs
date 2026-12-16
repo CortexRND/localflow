@@ -120,6 +120,18 @@ pub fn get_secret(name: &str) -> String {
     }
 }
 
+/// Keyring-only lookup (no environment override), matching Python's
+/// `localflow.secrets.get_keyring_secret`. Keyring failures log once and yield "".
+pub fn get_keyring_secret(name: &str) -> String {
+    match backend().get_password(SERVICE, name) {
+        Ok(value) => value.unwrap_or_default(),
+        Err(err) => {
+            warn_keyring_once(&err);
+            String::new()
+        }
+    }
+}
+
 /// Python `set_secret`; any keyring failure is a [`SecretsUnavailable`].
 pub fn set_secret(name: &str, value: &str) -> Result<()> {
     backend()
