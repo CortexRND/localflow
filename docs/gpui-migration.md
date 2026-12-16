@@ -120,7 +120,7 @@ review and a simulated GitHub CI run as the acceptance check and native
 interactive QA waived. That decision did not mark the gates below met. Gate 1
 (interactive parity review) and gate 5 (install, reinstall, uninstall,
 permission and Gatekeeper checks) have since been validated by hand on macOS
-arm64 on 2026-11-28 (`v0.2.3` evidence archived in git history), and
+arm64 on 2026-11-28 (`v0.2.3` evidence archived in git history, at `3e78614`), and
 their macOS arm64 portions are met; macOS x86_64 remains CI-only, not
 interactively reviewed. The known limits, found items and waivers below still
 stand. Gate 8 is met by a reviewed capture of `main` (see gate 8).
@@ -153,7 +153,7 @@ has not started.
      `LocalFlow-Preview-0.2.3-macos-arm64.tar.gz` (matches
      `SHA256SUMS-gpui-preview`; `lf-desktop 0.2.3`), real mode with throwaway
      homes, local stand-ins for providers only (`v0.2.3` evidence screenshots
-     and hashes archived in git history). All of these worked:
+     and hashes archived in git history, at `3e78614`). All of these worked:
      - Setup: all seven steps and Apply. Seeded unrelated config values,
        `features.meetings = true` among them, were unchanged (13 of 13). The
        host had no input devices: no microphone prompt appeared, the
@@ -363,7 +363,7 @@ has not started.
      versions or SmartScreen policies.
 
    Checked by hand on macOS on 2026-11-28: macOS 26.6.2 (build 25G83, arm64),
-   throwaway homes (`v0.2.3` evidence archived in git history).
+   throwaway homes (`v0.2.3` evidence archived in git history, at `3e78614`).
    - The `v0.2.3` tag's `scripts/install_gpui_preview.sh`, run with no
      arguments in a fresh HOME, downloaded `v0.2.3`'s macOS arm64 archive
      (SHA-256 `3bf4a337…02ec`, matching `SHA256SUMS-gpui-preview`), verified
