@@ -22,6 +22,7 @@ diarize = ["dep:lf-diarize", "lf-diarize/sherpa"]
 [dependencies]
 lf-diarize = { path = "../lf-diarize", optional = true }
 lf-agent = { path = "../lf-agent" }
+lf-agents = { path = "../lf-agents" }
 lf-ask = { path = "../lf-ask" }
 lf-core = { path = "../lf-core" }
 lf-meetings = { path = "../lf-meetings", features = ["capture"] }

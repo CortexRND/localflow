@@ -104,11 +104,14 @@ pub(crate) fn run(host: Option<String>, port: Option<u16>, io: &mut Io<'_>) -> R
             ))),
     );
     // Speaker routes follow the saved file (other routes keep the loaded config).
+    let agents = lf_agents::AgentsService::production_with_port(Arc::new(load_config), port);
     let state = Arc::new(
         ServerState::load_with_backend(meetings.clone())?
+            .with_agents(lf_agents::mount(agents.clone()))
             .with_speaker_config_reader(Arc::new(load_config)),
     );
     let server = runtime.block_on(Server::bind_with_state(host, port, state.clone()))?;
+    agents.set_server_port(server.local_addr()?.port());
     // Ready to accept requests: config, backends and the bound socket.
     let elapsed = perf_ledger::ms(started.elapsed());
     ledger.record_if(

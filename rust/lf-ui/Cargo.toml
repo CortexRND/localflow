@@ -8,7 +8,7 @@ description = "LocalFlow native Hub pages and shared UI primitives"
 
 [features]
 default = []
-runtime = ["dep:lf-stt", "dep:lf-server", "dep:lf-meetings-backend", "dep:lf-meetings", "dep:tokio"]
+runtime = ["dep:lf-stt", "dep:lf-server", "dep:lf-agents", "dep:lf-meetings-backend", "dep:lf-meetings", "dep:tokio"]
 
 [lib]
 name = "lf_ui"
@@ -17,6 +17,7 @@ path = "src/lib.rs"
 [dependencies]
 lf-stt = { path = "../lf-stt", optional = true, features = ["runtime", "setup"] }
 lf-server = { path = "../lf-server", optional = true }
+lf-agents = { path = "../lf-agents", optional = true }
 lf-meetings-backend = { path = "../lf-meetings-backend", optional = true }
 lf-meetings = { path = "../lf-meetings", optional = true, features = ["capture"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "net", "time"], optional = true }

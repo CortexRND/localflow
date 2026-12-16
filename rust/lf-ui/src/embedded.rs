@@ -429,6 +429,8 @@ struct Dictation {
     /// Meeting capture and meeting watching may open audio (setup finished).
     meetings: Arc<AtomicBool>,
     meeting_config: Option<Arc<dyn Fn(Config) + Send + Sync>>,
+    /// In-process agents service owned by the embedded server, if started here.
+    agents: Option<Arc<lf_agents::AgentsService>>,
 }
 
 pub struct EmbeddedRuntime {
@@ -469,6 +471,7 @@ impl EmbeddedRuntime {
         let server_shared = shared.clone();
         let meetings = Arc::new(AtomicBool::new(false));
         let mut meeting_watch = None;
+        let mut agents_service: Option<Arc<lf_agents::AgentsService>> = None;
         let server = (|| -> Result<Option<ServerHandle>> {
             let host = config.field_str("server_host").unwrap_or("127.0.0.1");
             let port = u16::try_from(config.field_i64("server_port").unwrap_or(8756))?;
@@ -488,8 +491,14 @@ impl EmbeddedRuntime {
                     Arc::new(backend.with_watcher(watcher.watcher.clone()));
                 watcher.attach(&backend);
                 meeting_watch = Some(watcher);
+                let agents = lf_agents::AgentsService::production_with_port(
+                    Arc::new(lf_core::config::load_config),
+                    port,
+                );
+                agents_service = Some(agents.clone());
                 Ok(Arc::new(
                     ServerState::load_with_backend(backend)?
+                        .with_agents(lf_agents::mount(agents))
                         .with_config_reader(Arc::new(lf_core::config::load_config))
                         .with_config_updater(Arc::new(|update| {
                             crate::config_write::update(None, |fresh| {
@@ -594,6 +603,7 @@ impl EmbeddedRuntime {
                 server_owns_speech,
                 meetings,
                 meeting_config,
+                agents: agents_service,
             }),
         }
     }
@@ -665,11 +675,21 @@ impl EmbeddedRuntime {
                         as Arc<dyn SpeechEngine>,
                 )
             });
+            let play_sound: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(lf_runtime::sounds::play);
+            let hot_commands: Arc<dyn lf_runtime::pipeline::HotCommandHook> =
+                match dictation.agents.as_ref() {
+                    Some(agents) => agents.hot_command_interceptor(play_sound.clone()),
+                    None => lf_agents::AgentsService::http_hot_command_interceptor(
+                        Arc::new(|| lf_core::config::load_config().unwrap_or_default()),
+                        play_sound.clone(),
+                    ),
+                };
             let options = RunOptions {
                 audio: memory.audio(open_audio(&config)?),
                 speech,
                 build_stt,
-                play_sound: Arc::new(lf_runtime::sounds::play),
+                play_sound,
+                hot_commands: Some(hot_commands),
             };
             start(options, dictation.menu.clone(), Some(toggle))
         })();
@@ -1744,6 +1764,7 @@ mod tests {
                 server_owns_speech: Arc::new(AtomicBool::new(true)),
                 meetings: meetings.clone(),
                 meeting_config: Some(Arc::new(move |config| record.lock().unwrap().push(config))),
+                agents: None,
             }),
         };
         let capture = Capture {
