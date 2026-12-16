@@ -32,6 +32,15 @@ pub struct Vocabulary {
     pub commands: Vec<String>,
 }
 
+/// Dictation-side hook for voice hot commands (`app._process_clip` / `app._process_job`).
+///
+/// Called on live `dictate` jobs immediately after STT and before hot phrases,
+/// LLM cleanup, or paste. Returning `true` consumes the utterance so nothing is
+/// rendered, pasted, or retained as a dictation audio clip.
+pub trait HotCommandHook: Send + Sync {
+    fn intercept(&self, raw_text: &str, config: &Config, vocab: &Vocabulary) -> bool;
+}
+
 /// The models one job runs with (snapshotted per job).
 pub struct Models<'a> {
     pub speech: &'a dyn SpeechEngine,
@@ -179,17 +188,45 @@ pub fn process_clip_timed(
     app_info: Option<&AppInfo>,
     timings: &mut StageTimings,
 ) -> Result<(String, String), String> {
+    let (raw, text, _) =
+        process_clip_timed_with_hook(audio, config, models, vocab, app_info, timings, None)?;
+    Ok((raw, text))
+}
+
+fn process_clip_timed_with_hook(
+    audio: &[f32],
+    config: &Config,
+    models: &Models,
+    vocab: &Vocabulary,
+    app_info: Option<&AppInfo>,
+    timings: &mut StageTimings,
+    hot_commands: Option<&dyn HotCommandHook>,
+) -> Result<(String, String, bool), String> {
     let start = std::time::Instant::now();
     let threshold = f64_field(config, "silence_threshold_dbfs", -50.0);
     if rms_dbfs(audio) < threshold {
         log::info!("silence gate: audio below {threshold:.1} dBFS");
-        return Ok((String::new(), String::new()));
+        return Ok((String::new(), String::new(), false));
     }
     let prompt = stt_prompt(&vocab.words);
     let stt_started = Instant::now();
     let raw = models.speech.transcribe(audio, prompt.as_deref());
     timings.stt_ms = Some(perf_ledger::ms(stt_started.elapsed()));
     let raw = raw?;
+    if !raw.is_empty() {
+        if let Some(hook) = hot_commands {
+            if hook.intercept(&raw, config, vocab) {
+                timings.llm_used = false;
+                timings.llm_ms = Some(0.0);
+                timings.render_ms = Some(0.0);
+                log::info!(
+                    "hot command: {} chars handed to the agent launcher",
+                    raw.chars().count()
+                );
+                return Ok((raw, String::new(), true));
+            }
+        }
+    }
     let render_started = Instant::now();
     let llm_ms = Cell::new(None);
     let text = render_text_timed(&raw, config, vocab, models.llm, app_info, 5, Some(&llm_ms));
@@ -204,7 +241,7 @@ pub fn process_clip_timed(
         text.chars().count(),
         start.elapsed().as_millis()
     );
-    Ok((raw, text))
+    Ok((raw, text, false))
 }
 
 /// `_process_job`: (text to paste, error).
@@ -215,7 +252,29 @@ pub fn process_job(
     vocab: &Vocabulary,
     history: Option<&HistoryStore>,
 ) -> (Option<String>, bool) {
-    process_job_guarded(job, config, models, vocab, history, None, || Some(())).0
+    process_job_with_hook(job, config, models, vocab, history, None)
+}
+
+/// [`process_job`] with an optional voice hot-command hook.
+pub fn process_job_with_hook(
+    job: &Job,
+    config: &Config,
+    models: &Models,
+    vocab: &Vocabulary,
+    history: Option<&HistoryStore>,
+    hot_commands: Option<&dyn HotCommandHook>,
+) -> (Option<String>, bool) {
+    process_job_guarded(
+        job,
+        config,
+        models,
+        vocab,
+        history,
+        None,
+        hot_commands,
+        || Some(()),
+    )
+    .0
 }
 
 /// The LLM a job's event is labelled with: the fast model for light dictation
@@ -266,6 +325,7 @@ fn job_event(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn process_job_guarded<G>(
     job: &Job,
     config: &Config,
@@ -273,6 +333,7 @@ pub(crate) fn process_job_guarded<G>(
     vocab: &Vocabulary,
     history: Option<&HistoryStore>,
     perf: Option<PerfContext<'_>>,
+    hot_commands: Option<&dyn HotCommandHook>,
     begin_commit: impl FnOnce() -> Option<G>,
 ) -> ((Option<String>, bool), Option<G>) {
     let started = Instant::now();
@@ -285,6 +346,7 @@ pub(crate) fn process_job_guarded<G>(
     let mut text: Option<String> = None;
     let mut status = "failed";
     let mut error = false;
+    let mut hot_command = false;
     let rate = i64_field(config, "sample_rate", 16000);
     let duration_s = match (&job.audio, rate) {
         (Some(a), r) if r > 0 => a.len() as f64 / r as f64,
@@ -304,21 +366,28 @@ pub(crate) fn process_job_guarded<G>(
         match job.kind {
             JobKind::Dictate => {
                 let audio = job.audio.as_deref().unwrap_or_default();
-                let (raw, final_text) = process_clip_timed(
+                let (raw, final_text, intercepted) = process_clip_timed_with_hook(
                     audio,
                     config,
                     models,
                     vocab,
                     job.app_info.as_ref(),
                     &mut timings,
+                    hot_commands,
                 )?;
                 raw_text = raw;
-                status = if final_text.is_empty() {
-                    "silent"
+                if intercepted {
+                    hot_command = true;
+                    status = "ok";
+                    text = None;
                 } else {
-                    "ok"
-                };
-                text = (!final_text.is_empty()).then_some(final_text);
+                    status = if final_text.is_empty() {
+                        "silent"
+                    } else {
+                        "ok"
+                    };
+                    text = (!final_text.is_empty()).then_some(final_text);
+                }
             }
             JobKind::Command
                 if str_field(config, "llm_provider") == "ollama"
@@ -401,7 +470,7 @@ pub(crate) fn process_job_guarded<G>(
         return ((None, false), None);
     }
     if let Some(h) = history {
-        if status == "silent" {
+        if status == "silent" || hot_command {
             h.delete_clip(audio_path.as_deref());
             audio_path = None;
         }
@@ -409,7 +478,12 @@ pub(crate) fn process_job_guarded<G>(
             .field_str_list("app_category_overrides")
             .unwrap_or_default();
         let info = job.app_info.as_ref();
-        let mut entry = NewEntry::new(job.kind.as_str());
+        let kind = if hot_command {
+            "command"
+        } else {
+            job.kind.as_str()
+        };
+        let mut entry = NewEntry::new(kind);
         entry.app_name = info.map(|i| i.name.clone());
         entry.bundle_id = info.map(|i| i.bundle_id.clone());
         entry.category = Some(category_for(info, &overrides));
@@ -419,7 +493,7 @@ pub(crate) fn process_job_guarded<G>(
         entry.status = status.to_string();
         entry.audio_path = audio_path.map(|p| p.to_string_lossy().into_owned());
         match h.add(&entry) {
-            Ok(Some(_)) if job.kind == JobKind::Dictate && status == "ok" => {
+            Ok(Some(_)) if job.kind == JobKind::Dictate && status == "ok" && !hot_command => {
                 if let Err(e) = h.prune_audio_clips(i64_field(config, "keep_audio_clips", 5)) {
                     log::warn!("could not prune audio clips: {e}");
                 }

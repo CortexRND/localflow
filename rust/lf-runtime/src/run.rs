@@ -25,7 +25,7 @@ use crate::controller::{Controller, ControllerDeps, ControllerHandle, MIN_CLIP_S
 use crate::engine::{AudioSource, SpeechEngine};
 use crate::live::{ConfigWatcher, WatcherGuard};
 use crate::menubar::{MenuActions, MenuState};
-use crate::pipeline::Vocabulary;
+use crate::pipeline::{HotCommandHook, Vocabulary};
 use crate::settings::{bool_field, dictation_enabled, load_runtime_config, toggle_dictation};
 use crate::singleinstance::{acquire_at, lock_file_path, SingleInstance};
 use crate::status::{last_text_path, read_last_text, status_path, ListenerFact, StatusReporter};
@@ -38,6 +38,7 @@ pub struct RunOptions {
     pub speech: Arc<dyn SpeechEngine>,
     pub build_stt: SttFactory,
     pub play_sound: Arc<dyn Fn(&str) + Send + Sync>,
+    pub hot_commands: Option<Arc<dyn HotCommandHook>>,
 }
 
 pub type ToggleStore = Arc<dyn Fn() -> Result<bool, String> + Send + Sync>;
@@ -355,6 +356,7 @@ fn start_at(
         }),
         last_text_path: Some(paths.last_text),
         perf: perf_ledger,
+        hot_commands: options.hot_commands,
     };
     let worker_stop = handle.stop.clone();
     let (finished, done) = std::sync::mpsc::channel();
@@ -608,6 +610,7 @@ mod tests {
             speech: Arc::new(MissingSpeech),
             build_stt: Arc::new(|_| Ok(Arc::new(MissingSpeech))),
             play_sound: Arc::new(|_| {}),
+            hot_commands: None,
         }
     }
 

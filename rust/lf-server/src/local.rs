@@ -49,7 +49,7 @@ fn host_header_is_loopback(host: &str) -> bool {
     name == "localhost" || name.parse::<IpAddr>().is_ok_and(ip_is_loopback)
 }
 
-pub(crate) fn is_local(peer: Option<SocketAddr>, headers: &HeaderMap) -> bool {
+pub fn is_local(peer: Option<SocketAddr>, headers: &HeaderMap) -> bool {
     let Some(peer) = peer else {
         return false;
     };

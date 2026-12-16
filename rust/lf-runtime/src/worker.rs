@@ -15,7 +15,7 @@ use lf_providers::LlmProvider;
 
 use crate::controller::{Job, JobKind};
 use crate::engine::SpeechEngine;
-use crate::pipeline::{process_job_guarded, Models, PerfContext, Vocabulary};
+use crate::pipeline::{process_job_guarded, HotCommandHook, Models, PerfContext, Vocabulary};
 use crate::status::write_last_text;
 
 pub type LlmFactory = Arc<dyn Fn(&Config) -> Option<Box<dyn LlmProvider>> + Send + Sync>;
@@ -51,6 +51,8 @@ pub struct Worker {
     /// Where job timings go (each job also honours `perf_metrics`); `None`
     /// records nothing.
     pub perf: Option<PerfLedger>,
+    /// Optional voice hot-command hook run on live `dictate` jobs after STT.
+    pub hot_commands: Option<Arc<dyn HotCommandHook>>,
 }
 
 impl Worker {
@@ -158,6 +160,7 @@ impl Worker {
                 self.perf
                     .as_ref()
                     .map(|ledger| PerfContext { ledger, queued_at }),
+                self.hot_commands.as_deref(),
                 || {
                     let guard = RESULT_COMMIT
                         .lock()
@@ -268,6 +271,7 @@ mod tests {
                 deliver: Arc::new(|_, _, error| assert!(!error)),
                 last_text_path: None,
                 perf: None,
+                hot_commands: None,
             };
             let job = Job {
                 kind: JobKind::Dictate,
@@ -333,6 +337,7 @@ mod tests {
             deliver: Arc::new(|_, _, _| {}),
             last_text_path: None,
             perf: Some(ledger.clone()),
+            hot_commands: None,
         };
         let job = Job {
             kind: JobKind::Dictate,
@@ -404,6 +409,7 @@ mod tests {
                 }),
                 last_text_path: Some(last.clone()),
                 perf: None,
+                hot_commands: None,
             }
         };
         let job = Job {
