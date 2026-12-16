@@ -4,3 +4,8 @@ __pycache__/
 *.pyc
 artifacts/
 dist/
+.claude/
+.claude-task/
+.serena/
+.pytest_cache/
+.ruff_cache/
