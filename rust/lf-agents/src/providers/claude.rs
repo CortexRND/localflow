@@ -401,9 +401,10 @@ impl AgentProvider for ClaudeProvider {
         stopped.store(true, Ordering::Release);
         if exited.load(Ordering::Acquire) {
             // On Unix, surviving descendants in the child's process group may
-            // still be running even after the leader has exited.
+            // still be running even after the leader has exited; only signal
+            // the process group (never fall back to kill(pid) on a reaped PID).
             #[cfg(unix)]
-            signal_group(pid, true);
+            signal_pgid_only(pid, true);
             return;
         }
         signal_group(pid, false);
@@ -421,13 +422,17 @@ impl AgentProvider for ClaudeProvider {
                 while Instant::now() < deadline {
                     if exited.load(Ordering::Acquire) {
                         #[cfg(unix)]
-                        signal_group(pid, true);
+                        signal_pgid_only(pid, true);
                         return;
                     }
                     std::thread::sleep(Duration::from_millis(25));
                 }
                 #[cfg(unix)]
-                signal_group(pid, true);
+                if exited.load(Ordering::Acquire) {
+                    signal_pgid_only(pid, true);
+                } else {
+                    signal_group(pid, true);
+                }
                 #[cfg(not(unix))]
                 if !exited.load(Ordering::Acquire) {
                     signal_group(pid, true);
@@ -457,8 +462,9 @@ impl AgentProvider for ClaudeProvider {
         for (pid, exited, stopped) in entries {
             stopped.store(true, Ordering::Release);
             #[cfg(unix)]
-            {
-                let _ = exited;
+            if exited.load(Ordering::Acquire) {
+                signal_pgid_only(pid, true);
+            } else {
                 signal_group(pid, true);
             }
             #[cfg(not(unix))]
@@ -555,7 +561,7 @@ fn read_claude_process(
     exited.store(true, Ordering::Release);
     #[cfg(unix)]
     if stopped.load(Ordering::Acquire) {
-        signal_group(pid, true);
+        signal_pgid_only(pid, true);
     }
     // Bounded drain: if a detached grandchild inherited stderr or stdin, never
     // block session completion indefinitely after the main process has exited.
@@ -689,6 +695,15 @@ fn finish_claude(
     } else {
         sink.finish("completed", &text, None);
     }
+}
+
+#[cfg(unix)]
+fn signal_pgid_only(pid: u32, kill: bool) {
+    let sig = if kill { libc::SIGKILL } else { libc::SIGTERM };
+    let pgid = pid as libc::pid_t;
+    // SAFETY: sending SIGTERM/SIGKILL strictly to the child's process group.
+    // Never fall back to kill(pid) after the leader may have been reaped.
+    let _ = unsafe { libc::killpg(pgid, sig) };
 }
 
 fn signal_group(pid: u32, kill: bool) {

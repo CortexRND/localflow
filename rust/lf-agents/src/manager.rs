@@ -99,10 +99,14 @@ fn clamp_delay_secs(secs: f64, fallback: f64, max: f64) -> f64 {
 
 struct SupervisorGuard<'a> {
     manager: &'a AgentManager,
+    armed: bool,
 }
 
 impl Drop for SupervisorGuard<'_> {
     fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
         let mut state = self.manager.state.lock().unwrap_or_else(|p| p.into_inner());
         state.supervisor_running = false;
     }
@@ -410,7 +414,13 @@ impl AgentManager {
         }
         if !self.initialized.load(Ordering::Acquire) {
             self.refresh_redactor();
+            if self.is_closed() {
+                return;
+            }
             self.initialized.store(true, Ordering::Release);
+        }
+        if self.is_closed() {
+            return;
         }
         if self.recover_enabled
             && !self.recovered.load(Ordering::Acquire)
@@ -418,9 +428,16 @@ impl AgentManager {
         {
             let lock_path = self.store.root.join("owner.lock");
             if let Some(lock) = OwnerLock::try_acquire(&lock_path) {
-                *self.owner_lock.lock().unwrap_or_else(|p| p.into_inner()) = Some(lock);
+                let mut slot = self.owner_lock.lock().unwrap_or_else(|p| p.into_inner());
+                if self.is_closed() {
+                    drop(slot);
+                    drop(lock);
+                    return;
+                }
+                *slot = Some(lock);
                 self.owns_dir.store(true, Ordering::Release);
                 self.recovered.store(true, Ordering::Release);
+                drop(slot);
                 self.recover();
             } else {
                 log::warn!(
@@ -1636,11 +1653,16 @@ impl AgentManager {
     }
 
     fn supervise_loop(&self) {
-        let _guard = SupervisorGuard { manager: self };
+        let mut guard = SupervisorGuard {
+            manager: self,
+            armed: true,
+        };
         loop {
             let due = {
-                let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+                let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
                 if state.closed || state.tracked.is_empty() {
+                    state.supervisor_running = false;
+                    guard.armed = false;
                     return;
                 }
                 let now = Instant::now();

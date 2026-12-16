@@ -852,10 +852,22 @@ async fn agents_events(
         Ok(v) => v,
         Err(err) => return error_response(&state.manager, err),
     };
-    state.manager.ensure_initialized();
-    let session = match state.manager.store.require(&session_id) {
-        Ok(s) => s,
-        Err(err) => return error_response(&state.manager, err),
+    let mgr_init = state.manager.clone();
+    let sid_init = session_id.clone();
+    let session = match tokio::task::spawn_blocking(move || {
+        mgr_init.ensure_initialized();
+        mgr_init.store.require(&sid_init)
+    })
+    .await
+    {
+        Ok(Ok(s)) => s,
+        Ok(Err(err)) => return error_response(&state.manager, err),
+        Err(_) => {
+            return error_response(
+                &state.manager,
+                AgentError::Internal("internal error".into()),
+            );
+        }
     };
     let mut waited = false;
     if wait > 0.0
@@ -908,9 +920,23 @@ async fn agents_changes(State(state): State<ApiState>, req: Request) -> Response
         Ok(v) => v,
         Err(err) => return error_response(&state.manager, err),
     };
-    state.manager.ensure_initialized();
+    let mgr_init = state.manager.clone();
+    let current_rev = match tokio::task::spawn_blocking(move || {
+        mgr_init.ensure_initialized();
+        mgr_init.store.revision()
+    })
+    .await
+    {
+        Ok(rev) => rev,
+        Err(_) => {
+            return error_response(
+                &state.manager,
+                AgentError::Internal("internal error".into()),
+            );
+        }
+    };
     let mut waited = false;
-    if wait > 0.0 && !state.manager.is_closed() && state.manager.store.revision() <= since {
+    if wait > 0.0 && !state.manager.is_closed() && current_rev == since {
         let mgr_check = state.manager.clone();
         waited = hold(
             &state.manager,
