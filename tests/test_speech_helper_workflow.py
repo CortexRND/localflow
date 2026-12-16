@@ -109,8 +109,12 @@ def test_whisper_smoke_selects_auto_tiny_and_validates_a_real_helper(
 
     class Process:
         def __init__(self, command, env, **kwargs):
-            assert command[0].endswith("/LocalFlow.app/Contents/MacOS/lf-desktop")
+            assert Path(command[0]).as_posix().endswith(
+                "/LocalFlow.app/Contents/MacOS/lf-desktop"
+            )
             assert command[1:] == ["--background"]
+            assert Path(env["HOME"]) == tmp_path / "whisper" / "home"
+            assert Path(env["HOME"]).is_dir()
             bundle = Path(command[0]).parents[2]
             assert (bundle / "Contents/Info.plist").is_file()
             assert (bundle / "Contents/Resources/macos_launchagent.sh").is_file()

@@ -32,7 +32,7 @@ from evals.perf import (
     registry,
     validate_result,
 )
-from evals.perf.adapters import hub_rss, package_size, speech_helper
+from evals.perf.adapters import package_size, speech_helper
 from evals.perf.benches import py_idle
 from evals.perf.registry import RunContext
 from evals.perf.suites import footprint
@@ -388,104 +388,6 @@ def test_parakeet_memory_load_file_and_dir(tmp_path):
     assert adapters.load_parakeet_memory(tmp_path)[0]["status"] == "ok"
     assert adapters.load_parakeet_memory(tmp_path / "results.json")[0]["status"] == "ok"
     assert adapters.load_parakeet_memory(tmp_path / "nope.json")[0]["status"] == "failed"
-
-
-# --------------------------------------------------------------------------
-# hub_pages adapter
-# --------------------------------------------------------------------------
-
-PAGES_CSV = "Home,51200,40960\nHistory,52224,41984\nHome_after_History,51712,41472\nClosed,40000,30000\n"
-
-
-def test_hub_pages_converts_kib_to_bytes():
-    cases = adapters.convert_hub_pages(PAGES_CSV)
-    _valid(cases)
-    by = _by_case(cases)
-    assert list(by) == ["hub_pages/Home", "hub_pages/History", "hub_pages/Home_after_History", "hub_pages/Closed"]
-    home = by["hub_pages/Home"]
-    assert home["dims"] == {"component": "hub_pages", "state": "Home"}
-    assert home["metrics"]["rss_bytes"] == {"unit": "bytes", "better": "lower", "value": 51200 * 1024}
-    assert _value(home, "footprint_bytes") == 40960 * 1024
-
-
-def test_hub_pages_header_label_bad_rows_and_duplicates():
-    text = "state,rss_kib,footprint_kib\r\nHome,1,2\r\nHome,3,4\r\nBroken,abc,5\r\nShort,1\r\n\r\n"
-    cases = adapters.convert_hub_pages(text, label="candidate")
-    _valid(cases)
-    by = _by_case(cases)
-    assert by["hub_pages/candidate/Home"]["dims"]["label"] == "candidate"
-    assert _value(by["hub_pages/candidate/Home#2"], "rss_bytes") == 3 * 1024
-    assert by["hub_pages/candidate/Broken"]["status"] == "failed"
-    assert by["hub_pages/candidate/Short"]["status"] == "failed"
-
-
-def test_hub_pages_empty_and_load(tmp_path):
-    assert adapters.convert_hub_pages("")[0]["status"] == "failed"
-    (tmp_path / "pages.csv").write_bytes(("﻿" + PAGES_CSV).encode("utf-8"))
-    cases = adapters.load_hub_pages(tmp_path)  # directory → pages.csv, BOM tolerated
-    _valid(cases)
-    assert cases[0]["case"] == "hub_pages/Home"
-    assert adapters.load_hub_pages(tmp_path / "missing.csv")[0]["status"] == "failed"
-
-
-# --------------------------------------------------------------------------
-# hub_rss adapter
-# --------------------------------------------------------------------------
-
-HUB_RSS_TXT = """\
-### Rust Hub idle RSS (single process, KiB)
-
-| Seconds after launch | RSS (KiB) |
-| --- | --- |
-| 10 | 51234 |
-| 20 | 51240 |
-| 30 | 51260 |
-Measured executable: /x/rust/target/release/lf-hub
-Build profile: release
-
-### Rust vmmap --summary
-
-| Region | Size |
-| --- | --- |
-| 10 | 99999 |
-"""
-
-
-def test_hub_rss_parses_only_the_idle_table():
-    assert adapters.parse_hub_rss(HUB_RSS_TXT) == [("Rust", "10", 51234), ("Rust", "20", 51240), ("Rust", "30", 51260)]
-    cases = adapters.convert_hub_rss(HUB_RSS_TXT)
-    _valid(cases)
-    by = _by_case(cases)
-    assert set(by) == {"hub_rss/rust/10s", "hub_rss/rust/20s", "hub_rss/rust/30s"}
-    c = by["hub_rss/rust/30s"]
-    assert c["dims"] == {"component": "hub_rss", "label": "rust", "seconds": 30}
-    assert c["metrics"]["rss_bytes"] == {"unit": "bytes", "better": "lower", "value": 51260 * 1024}
-
-
-def test_hub_rss_multiple_sections_and_label_override():
-    text = HUB_RSS_TXT + "\n### Python Hub idle RSS (single process, KiB)\n\n" \
-        "| Seconds after launch | RSS (KiB) |\n| --- | --- |\n| 10 | 70000 |\n"
-    by = _by_case(adapters.convert_hub_rss(text))
-    assert _value(by["hub_rss/python/10s"], "rss_bytes") == 70000 * 1024
-    assert "hub_rss/rust/10s" in by
-    # Overriding the label makes both tables share a slug; names stay unique.
-    cases = adapters.convert_hub_rss(text, label="Candidate Build")
-    _valid(cases)
-    names = [c["case"] for c in cases]
-    assert "hub_rss/candidate-build/10s" in names and "hub_rss/candidate-build#2/10s" in names
-
-
-def test_hub_rss_without_heading_and_without_table(tmp_path):
-    bare = "| Seconds after launch | RSS (KiB) |\n| --- | --- |\n| 10 | 5 |\n"
-    assert adapters.convert_hub_rss(bare)[0]["case"] == "hub_rss/hub/10s"
-    none = adapters.convert_hub_rss("nothing here")
-    _valid(none)
-    assert none[0]["status"] == "failed"
-    path = tmp_path / "idle.txt"
-    path.write_text(HUB_RSS_TXT, encoding="utf-8")
-    assert len(adapters.load_hub_rss(path)) == 3
-    assert adapters.load_hub_rss(tmp_path / "nope.txt")[0]["status"] == "failed"
-    assert hub_rss._slug("  ") == "hub"
 
 
 # --------------------------------------------------------------------------
@@ -968,10 +870,10 @@ def test_artifacts_omitted_or_not_exercised(tmp_path, monkeypatch):
     assert footprint.run_footprint(_ctx("rust", tmp_path, probes="artifacts")) == []
     cases = footprint.run_footprint(_ctx("rust", tmp_path, "nightly", probes="artifacts", expect_artifacts=True))
     _valid(cases)
-    assert [c["case"] for c in cases] == ["speech_helper/*", "parakeet_memory/*", "hub_pages/*", "hub_rss/*", "package/*"]
+    assert [c["case"] for c in cases] == ["speech_helper/*", "parakeet_memory/*", "package/*"]
     assert all(c["status"] == "not_exercised" for c in cases)
     monkeypatch.setenv("LF_PERF_EXPECT_ARTIFACTS", "1")
-    assert len(footprint.run_footprint(_ctx("rust", tmp_path, "nightly", probes="artifacts"))) == 5
+    assert len(footprint.run_footprint(_ctx("rust", tmp_path, "nightly", probes="artifacts"))) == 3
 
 
 def test_artifacts_from_options_and_env(tmp_path, monkeypatch):
@@ -981,26 +883,19 @@ def test_artifacts_from_options_and_env(tmp_path, monkeypatch):
     speech.write_text(json.dumps(speech_result()), encoding="utf-8")
     parakeet = tmp_path / "results.json"
     parakeet.write_text(json.dumps([parakeet_entry("int8-default")]), encoding="utf-8")
-    pages = tmp_path / "pages.csv"
-    pages.write_text(PAGES_CSV, encoding="utf-8")
-    rss = tmp_path / "rss.txt"
-    rss.write_text(HUB_RSS_TXT, encoding="utf-8")
     pkg = tmp_path / "pkg"
     pkg.mkdir()
     (pkg / "LocalFlow-0.1.0.AppImage").write_bytes(b"a" * 10)
 
-    monkeypatch.setenv("LF_PERF_HUB_RSS_TXT", str(rss))
     monkeypatch.setenv("LF_PERF_PACKAGE_DIR", str(pkg))
     cases = footprint.run_footprint(_ctx(
         "rust", tmp_path, probes="artifacts",
-        speech_helper_json=str(speech), parakeet_memory_json=str(parakeet), hub_pages_csv=str(pages),
+        speech_helper_json=str(speech), parakeet_memory_json=str(parakeet),
     ))
     _valid(cases)
     names = {c["case"] for c in cases}
     assert "speech_helper/helper/lifecycle" in names
     assert "parakeet_memory/int8-default" in names
-    assert "hub_pages/Home" in names
-    assert "hub_rss/rust/30s" in names
     assert "package/LocalFlow.AppImage" in names
     assert all(c["status"] == "ok" for c in cases)
 

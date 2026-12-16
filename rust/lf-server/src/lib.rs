@@ -41,7 +41,7 @@ pub struct AgentsMount {
 
 pub struct ServerState {
     config: Mutex<Config>,
-    auth: Mutex<auth::Auth>,
+    auth: auth::Auth,
     backend: Arc<dyn Backend>,
     config_updater: Option<Arc<ConfigUpdater>>,
     config_reader: Option<Arc<dyn Fn() -> anyhow::Result<Config> + Send + Sync>>,
@@ -82,7 +82,7 @@ impl ServerState {
     pub fn new(config: Config, token: String, backend: Arc<dyn Backend>) -> Self {
         Self {
             config: Mutex::new(config),
-            auth: Mutex::new(auth::Auth::new(token)),
+            auth: auth::Auth::new(token),
             backend,
             config_updater: None,
             config_reader: None,
@@ -101,7 +101,7 @@ impl ServerState {
     pub fn load_with_backend(backend: Arc<dyn Backend>) -> anyhow::Result<Self> {
         Ok(Self {
             config: Mutex::new(config::load_config()?),
-            auth: Mutex::new(auth::Auth::load()?),
+            auth: auth::Auth::load()?,
             backend,
             config_updater: None,
             config_reader: None,

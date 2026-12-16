@@ -76,12 +76,9 @@ pub(crate) async fn authenticate(
         .filter(|s| !s.is_empty())
         .or_else(|| query.get("token").map(String::as_str))
         .unwrap_or_default();
-    let valid = {
-        let auth = state.auth.lock().unwrap();
-        !supplied.is_empty()
-            && !auth.token.is_empty()
-            && bool::from(supplied.as_bytes().ct_eq(auth.token.as_bytes()))
-    };
+    let valid = !supplied.is_empty()
+        && !state.auth.token.is_empty()
+        && bool::from(supplied.as_bytes().ct_eq(state.auth.token.as_bytes()));
     if !valid {
         let host = request
             .headers()

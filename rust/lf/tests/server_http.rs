@@ -143,9 +143,11 @@ impl LiveServer {
             std::thread::sleep(Duration::from_millis(50));
         }
 
-        // Startup must never rotate the seeded token.
-        let token_file = xdg_config.join("localflow").join("api-token");
-        assert_eq!(fs::read_to_string(token_file).unwrap().trim(), TOKEN);
+        // Startup must never rotate the seeded token (Unix/macOS or Windows).
+        for base in [&xdg_config, &local] {
+            let token_file = base.join("localflow").join("api-token");
+            assert_eq!(fs::read_to_string(token_file).unwrap().trim(), TOKEN);
+        }
 
         Self {
             dir,
@@ -383,10 +385,13 @@ fn live_server_auth_config_providers_multipart_and_meetings() {
     .unwrap();
 
     // Upload limit, 405, 404, empty recall, unknown template.
+    // Close the connection so hyper does not race a pooled keep-alive request
+    // against closing the undrained socket after returning 413.
     let too_large = srv
         .client
         .post(srv.url("/transcribe"))
         .header("X-Localflow-Token", TOKEN)
+        .header("Connection", "close")
         .header(
             "Content-Length",
             (lf_server::MAX_UPLOAD_BYTES + 1).to_string(),

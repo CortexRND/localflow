@@ -18,8 +18,7 @@ Stdlib only; never imports ``localflow`` (``docs/plans/PLAN-perf-evals.md``
 * ``artifacts``: footprint adapters over CI helper outputs, each enabled by an
   option or env var (``speech_helper_json`` / ``LF_PERF_SPEECH_HELPER_JSON``,
   ``parakeet_memory_json`` / ``LF_PERF_PARAKEET_MEMORY_JSON``,
-  ``hub_pages_csv`` / ``LF_PERF_HUB_PAGES_CSV``, ``hub_rss_txt`` /
-  ``LF_PERF_HUB_RSS_TXT``, ``package_dir`` / ``LF_PERF_PACKAGE_DIR``). Unset
+  ``package_dir`` / ``LF_PERF_PACKAGE_DIR``). Unset
   inputs are omitted, or reported ``not_exercised`` when
   ``expect_artifacts`` / ``LF_PERF_EXPECT_ARTIFACTS=1`` (nightly).
 
@@ -45,8 +44,6 @@ from collections.abc import Callable
 from pathlib import Path
 
 from ..adapters import (
-    load_hub_pages,
-    load_hub_rss,
     load_parakeet_memory,
     load_speech_helper,
     measure_packages,
@@ -78,8 +75,6 @@ NON_LINUX_IDLE_REASON = "idle.rs reads /proc and only runs on Linux"
 ARTIFACTS: tuple[tuple[str, str, Callable[[Path], list[dict]], str], ...] = (
     ("speech_helper_json", "LF_PERF_SPEECH_HELPER_JSON", load_speech_helper, "speech_helper"),
     ("parakeet_memory_json", "LF_PERF_PARAKEET_MEMORY_JSON", load_parakeet_memory, "parakeet_memory"),
-    ("hub_pages_csv", "LF_PERF_HUB_PAGES_CSV", load_hub_pages, "hub_pages"),
-    ("hub_rss_txt", "LF_PERF_HUB_RSS_TXT", load_hub_rss, "hub_rss"),
     ("package_dir", "LF_PERF_PACKAGE_DIR", measure_packages, "package"),
 )
 

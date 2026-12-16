@@ -12,7 +12,7 @@ pub mod hub_route;
 pub mod hub_settings;
 pub mod launch_agent;
 pub mod models_layout;
-pub mod pystr;
+pub(crate) mod pystr;
 pub mod setup_backend;
 pub mod setup_flow;
 pub mod shutdown;
@@ -24,5 +24,5 @@ mod speech_profile;
 /// owns dictation).
 #[cfg(unix)]
 pub mod termination;
-pub mod text_wrap;
+pub(crate) mod text_wrap;
 pub mod tokens;

@@ -103,8 +103,11 @@ def run(root, output, mode):
     )
     config.with_name("runtime.toml").write_text("[stt]\nidle_timeout_seconds = 0\n")
     destination = output / "result.json"
+    home = output / "home"
+    home.mkdir(parents=True, exist_ok=True)
     env = dict(
         os.environ,
+        HOME=str(home),
         LOCALFLOW_CONFIG=str(config),
         LF_HUB_SPEECH_PROFILE=str(destination),
         LF_HUB_SPEECH_PCM=str(output.parent / "parakeet/clip.f32"),
