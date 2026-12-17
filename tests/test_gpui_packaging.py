@@ -1905,9 +1905,9 @@ def test_package_workflow_builds_every_native_platform_without_cross_targets():
                     ("windows-latest", "windows-x86_64", "gpui-preview-windows-x86_64")]
     assert "name: ${{ matrix.artifact }}" in workflow
     assert 'macOS) asset="LocalFlow-$version-${{ matrix.platform }}.tar.gz"' in workflow
-    # Windows: no preview installer (install.ps1 is untouched); the unzipped
-    # package is launched in sandbox mode and must open a window.
-    assert "install.ps1" in workflow and "install.ps1 is unchanged" in workflow
+    # Windows: install.ps1 installs the zip package; the unzipped package is
+    # launched in sandbox mode and must open a window.
+    assert "install.ps1" in workflow
     linux = workflow.split("- name: Preview installer smoke test in a temporary HOME (Linux, no launch)\n", 1)[1]
     linux = linux.split("\n      - ", 1)[0]
     assert linux.startswith("        if: runner.os == 'Linux'\n")
@@ -2010,5 +2010,7 @@ def test_release_wiring_is_one_tag_only_job_after_every_package():
         if script.startswith("scripts/"):
             assert installers.count(f"- {script}\n") == 2, script
     assert installers.count("- tests/test_gpui_packaging.py\n") == 2
+    gpui_ci = (ROOT / ".github/workflows/gpui.yml").read_text(encoding="utf-8")
+    assert "python -m unittest discover -s tests -p 'test_*.py'" in gpui_ci
 
 _unit.register(globals())

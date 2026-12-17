@@ -1,6 +1,6 @@
 # localflow
 
-Local push-to-talk dictation for macOS, with best-effort Linux and Windows support. Fully offline STT using Whisper or Parakeet and optional LLM cleanup.
+Local push-to-talk dictation for macOS, Linux, and Windows. Fully offline speech-to-text using Whisper (`whisper.cpp`) or Parakeet (`sherpa-onnx`) with optional local or OpenAI-compatible LLM cleanup, built in pure Rust with a native GPUI desktop app (`lf-desktop`).
 
 See the [Wispr Flow feature parity comparison](docs/wispr-parity.md) for a feature-by-feature overview.
 
@@ -10,11 +10,11 @@ Release maintainers: [v0.2.7 asset build and publishing](docs/releasing.md).
 
 An open-source WisprFlow-style dictation app:
 - **Hold left Option** (default) to record — release to transcribe and paste; combo hotkeys toggle instead
-- **Offline transcription** via Whisper or Parakeet (no cloud calls)
+- **Offline transcription** via `whisper.cpp` or `parakeet-onnx` (no cloud calls)
 - **Optional cleanup** with Ollama or an OpenAI-compatible provider (fix punctuation, casing, remove filler words)
 - **Instant paste** into the frontmost app
-- **Local history and recall**: search past dictations, ask questions across them and your meetings, and let agents search them through the [MCP server](docs/recall-and-mcp.md#mcp-server-for-agents)
-- **Local HTTP API**: token-authenticated REST server for transcription, meetings, recall, configuration, and agents
+- **Local history and recall**: search past dictations, ask questions across them and your meetings, and let agents search them through the native [MCP server](docs/recall-and-mcp.md#mcp-server-for-agents)
+- **Local HTTP API**: token-authenticated REST server for transcription, meetings, recall, configuration, and headless agents (`/api/agents/*`)
 
 ## Documentation
 
@@ -25,7 +25,6 @@ An open-source WisprFlow-style dictation app:
 - [Recall and MCP server for agents](docs/recall-and-mcp.md)
 - [Configuration reference](docs/configuration.md)
 - [Troubleshooting](docs/troubleshooting.md)
-- [Native GPUI migration](docs/gpui-migration.md)
 - [Granola feature parity](docs/granola-parity.md)
 - [Rust runtime](rust/README.md) and [native desktop app](rust/lf-desktop/README.md)
 
@@ -41,93 +40,91 @@ The DMG is unsigned and not notarized. On macOS 15 and later it may show a dialo
 xattr -d com.apple.quarantine ~/Downloads/LocalFlow-Installer.dmg
 ```
 
-Then open the DMG again and double-click **Install LocalFlow**. See the [installation guide](docs/installation.md) for rollback, runtime choices, permissions, autostart, uninstall, and troubleshooting details.
+Then open the DMG again and double-click **Install LocalFlow**. See the [installation guide](docs/installation.md) for rollback, permissions, autostart, uninstall, and troubleshooting details.
 
 **Windows:** download `Install LocalFlow.cmd` from the same release (or the Actions artifact) and double-click it.
 
 ## Getting started (launcher)
 
-LocalFlow's native setup wizard checks your machine, helps select and download speech and cleanup models, and configures your microphone and hotkey. Audio and speech recognition stay local.
+LocalFlow's native GPUI setup wizard checks your machine, helps select and download speech and cleanup models, and configures your microphone and hotkey. Audio and speech recognition stay local.
 
 ### Platform support
 
 | Platform | Dictation, paste, autostart, notifications | Meetings |
 | --- | --- | --- |
-| macOS | Full support | Supported |
-| Linux | Best-effort support | Disabled |
-| Windows | Best-effort support | Disabled |
+| macOS | Full support (`LocalFlow.app`) | Supported |
+| Linux | Best-effort support (X11 global shortcuts; Wayland paste via `wtype`) | Disabled |
+| Windows | Best-effort support (`lf-desktop.exe`) | Disabled |
 
 ### macOS and Linux
 
 Download the installer for the pinned release, check its SHA-256, then run it:
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/CortexRND/localflow/v0.2.7/install.sh && echo "03d3636b2a8bf0d69bd703c370129a5a84318ec354c05bcffd45254e3cb544d8  install.sh" | sh -c 'if command -v sha256sum >/dev/null 2>&1; then sha256sum -c -; else shasum -a 256 -c -; fi' && bash install.sh
+curl -fsSLO https://raw.githubusercontent.com/CortexRND/localflow/v0.2.7/install.sh && echo "619cbb3b5bf9afcc56dcebe5d71e98f08e3422421ad882eaa0ca40dbb9dd3a68  install.sh" | sh -c 'if command -v sha256sum >/dev/null 2>&1; then sha256sum -c -; else shasum -a 256 -c -; fi' && bash install.sh
 ```
 
 To skip the optional Ollama cleanup-model install, use the `--no-ollama` variant:
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/CortexRND/localflow/v0.2.7/install.sh && echo "03d3636b2a8bf0d69bd703c370129a5a84318ec354c05bcffd45254e3cb544d8  install.sh" | sh -c 'if command -v sha256sum >/dev/null 2>&1; then sha256sum -c -; else shasum -a 256 -c -; fi' && bash install.sh --no-ollama
+curl -fsSLO https://raw.githubusercontent.com/CortexRND/localflow/v0.2.7/install.sh && echo "619cbb3b5bf9afcc56dcebe5d71e98f08e3422421ad882eaa0ca40dbb9dd3a68  install.sh" | sh -c 'if command -v sha256sum >/dev/null 2>&1; then sha256sum -c -; else shasum -a 256 -c -; fi' && bash install.sh --no-ollama
 ```
 
-The installer is pinned to release `v0.2.7`. It downloads `localflow-0.2.7.tar.gz` from that release and verifies it against the release's `SHA256SUMS` before unpacking; on macOS it also verifies the native app archive before replacing the current app. See the [installation guide](docs/installation.md#macos-and-linux) for the full verification, checkout, and override behavior.
+The installer is pinned to release `v0.2.7`. It verifies the release archives against the release's `SHA256SUMS` / `SHA256SUMS-gpui-preview` before unpacking, and bundles `lf-desktop`, `lf`, and `localflow-mcp`. See the [installation guide](docs/installation.md#macos-and-linux) for the full verification, checkout, rollback, and override behavior.
 
 ### Windows
 
 Download the installer for the pinned release, check its SHA-256, then run it:
 
 ```powershell
-Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/CortexRND/localflow/v0.2.7/install.ps1 -OutFile install.ps1; if ((Get-FileHash install.ps1 -Algorithm SHA256).Hash -eq '3F493CBC949BB004E11591C85A326A2AD25BE41AA6BB283749BB934DAFE4CA7A') { powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 } else { Write-Error 'install.ps1 checksum mismatch; not running it' }
+Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/CortexRND/localflow/v0.2.7/install.ps1 -OutFile install.ps1; if ((Get-FileHash install.ps1 -Algorithm SHA256).Hash -eq '35ADE103BEBF3C04DBB30550A9C88081036305E39F543D7A623EC21576680D01') { powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 } else { Write-Error 'install.ps1 checksum mismatch; not running it' }
 ```
 
-Without git, the installer downloads `localflow-0.2.7.zip` from the `v0.2.7` release and verifies it against the release's `SHA256SUMS`. See the [installation guide](docs/installation.md#windows) for Ollama, checkout, and post-install setup details.
+The installer downloads `LocalFlow-Preview-0.2.7-windows-x86_64.zip` from the `v0.2.7` release, verifies it against `SHA256SUMS-gpui-preview` and its `MANIFEST.json`, installs `lf-desktop.exe`, `lf.exe`, and `localflow-mcp.exe` into `%LOCALAPPDATA%\Programs\LocalFlow`, adds it to your user `PATH`, and creates the Start Menu shortcut. See the [installation guide](docs/installation.md#windows) for Ollama, offline archive, and uninstall details.
 
-After installation, reopen setup to switch models at any time:
+After installation, reopen setup or the Hub at any time:
 
 ```bash
-lf setup
+lf hub --page setup
 ```
 
 ## Usage
 
 ### Desktop app (local dictation)
 
+Open **LocalFlow** from Applications / Start Menu / your application launcher, or from a terminal:
+
 ```bash
-localflow
+lf hub
 ```
 
-- **Hold left Option**, speak, release — transcript pastes. Customize in `~/.localflow.toml`
-- Text pastes into your frontmost app
-- Run from terminal; watch for model download (~1s first run) and transcription timing
+- **Hold left Option**, speak, release — transcript pastes into your frontmost app
+- Customize shortcuts, models, dictionary, hot phrases, and styles in the app or via `lf config`
 
 Continue with [models](docs/models.md), [dictation](docs/dictation.md), [meetings](docs/meetings.md), [recall and MCP](docs/recall-and-mcp.md), [configuration](docs/configuration.md), and [troubleshooting](docs/troubleshooting.md).
 
 ## Architecture
 
-- **localflow/config.py**: Load nested v2 TOML (and migrate legacy
-  `~/.localflow.toml` files)
-- **localflow/audio.py**: Record mono float32 via sounddevice
-- **localflow/stt.py**: Speech-to-text front door; delegates to the providers below
-- **localflow/providers/**: Pluggable STT (mlx-whisper, faster-whisper, Parakeet) and LLM (Ollama, OpenAI-compatible) providers, registered as entry points
-- **localflow/cleanup.py**: Optional LLM polish through the configured LLM provider (graceful fallback to the raw transcript)
-- **localflow/inject.py**: Paste text through the platform layer
-- **localflow/platform/**: Per-OS paste, autostart, notifications and locking (`darwin.py`, `linux.py`, `win32.py`)
-- **localflow/hotkey.py**: Global hotkey listener (pynput)
-- **localflow/launchagent.py**: launchd LaunchAgent — run on login, stay always on
-- **localflow/app.py**: Dictation entrypoint (`localflow`)
-- **localflow/cli.py**: The `lf` command
-- **localflow/history.py**: Local SQLite dictation history and retry clips
-- **localflow/recall.py**: BM25 search and recall across history, transcripts and notes
-- **localflow/meetings.py**: Meeting detection, transcription and notes
-- **localflow/diarization/**: Optional meeting speaker labels and the opt-in voiceprint registry
-- **localflow/dispatch.py**: Work-prompt files, review queue and Orca dispatch
-- **localflow/mcp_server.py**: Read-only MCP server over stdio for agents
-- **localflow/server.py**: FastAPI web server for phone access
-- **localflow/static/index.html**: Single-page mobile app (no external assets)
+LocalFlow is a pure-Rust codebase (`rust/`):
+
+- **`rust/lf-desktop/`**: Native GPUI desktop app (`lf-desktop`) — setup wizard, Home, History, Dictionary, Snippets, Style, Ask, Meetings, Prompts, Agents, Models & keys, Settings, menu bar / system tray, and embedded dictation runtime
+- **`rust/lf-core/`**: Config (v2 TOML + legacy `~/.localflow.toml` migration), API token, OS keyring secrets, dictionary, SQLite history, hot phrases, spoken symbols/punctuation, and styles
+- **`rust/lf-audio/`**: Microphone recorder (`cpal`), RMS level meter, and silence/minimum-clip gates
+- **`rust/lf-stt/`**: Offline speech-to-text (`whisper.cpp` via `whisper-rs` and Parakeet TDT v2 via `sherpa-onnx`), Hugging Face cache downloads, leases, and lazy engine slot
+- **`rust/lf-providers/`**: Ollama and OpenAI-compatible LLM clients, provider presets, and endpoint-bound API keys
+- **`rust/lf-input/`**: Global hotkeys (macOS `CGEventTap`, Linux X11 XInput2, Windows low-level keyboard hook) and paste/clipboard injection
+- **`rust/lf-runtime/`**: Event-driven dictation state machine, worker loop, live config reload, single-instance lock, and menu bar model
+- **`rust/lf-meetings/` & `rust/lf-meetings-backend/`**: Meeting watcher, capture (including macOS ScreenCaptureKit), chunked transcription, templates, summarization, transcript chat, and Orca work-prompt dispatch
+- **`rust/lf-diarize/`**: Optional offline speaker diarization and opt-in voiceprints (`sherpa-onnx`)
+- **`rust/lf-ask/`**: Local BM25 retrieval across history, transcripts, and meeting notes
+- **`rust/lf-agent/`**: Local Ollama settings assistant (`lf tweak` and Settings UI)
+- **`rust/lf-agents/`**: Native headless agent launcher and `/api/agents/*` backend
+- **`rust/lf-server/`**: Token-authenticated Axum HTTP API server
+- **`rust/lf-ui/`**: Headless UI state models, setup/settings controllers, and login-agent integration
+- **`rust/lf/`**: Native CLI (`lf` / `lf-rs`)
+- **`rust/localflow-mcp/`**: Read-only stdio MCP server for coding agents
 
 ## License
 
 LocalFlow is licensed under the MIT License; see [LICENSE](LICENSE).
-Dependencies retain their own licenses (for example, pynput is LGPL-3.0 and is
-installed from PyPI rather than bundled).
+Third-party Rust crates and bundled native libraries retain their own licenses.

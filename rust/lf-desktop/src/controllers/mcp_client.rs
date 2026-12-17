@@ -433,9 +433,8 @@ pub const CONFIG_ENV: &str = "LOCALFLOW_CONFIG";
 
 /// `LOCALFLOW_CONFIG` for a child started in another directory.
 ///
-/// The desktop (`lf_core::config::try_config_path`) and the Python server
-/// (`localflow.config.config_path`) both use a non-empty value as a path,
-/// relative to their own cwd. The server runs from its executable's
+/// The desktop (`lf_core::config::try_config_path`) and `localflow-mcp`
+/// both use a non-empty value as a path, relative to their own cwd. The server runs from its executable's
 /// directory, so a relative value would name a different (usually missing)
 /// file there, and the server would fall back to defaults, e.g. history
 /// enabled although the desktop's config disables it. A relative value is

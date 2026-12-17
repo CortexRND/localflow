@@ -42,20 +42,15 @@ def test_piped_installer_home_is_defined_at_step_scope() -> None:
         assert "\n        env:\n          LOCALFLOW_HOME: ${{ runner.temp }}/lfhome\n" in step
 
 
-def test_linux_installer_jobs_prepare_headless_audio() -> None:
+def test_installer_workflow_uses_stdlib_unittest_and_no_python_package_install() -> None:
     workflow = (ROOT / ".github" / "workflows" / "installers.yml").read_text(
         encoding="utf-8"
     )
-    for name in ("Prepare Linux audio", "Install Linux system dependencies"):
-        step = workflow.split(f"      - name: {name}\n", 1)[1].split("\n      - ", 1)[0]
-        assert "if: runner.os == 'Linux'" in step
-        packages = next(
-            line.split("sudo apt-get install -y ", 1)[1].split()
-            for line in step.splitlines()
-            if "sudo apt-get install -y " in line
-        )
-        assert "pulseaudio" in packages
-        assert "pulseaudio --start --exit-idle-time=-1" in step
+    assert "pyproject.toml" not in workflow
+    assert "pip install" not in workflow
+    assert "pytest" not in workflow
+    assert "python -m unittest " in workflow
+    assert "rust/Cargo.toml" in workflow
 
 
 def test_installer_workflow_retires_legacy_rust_macos_job() -> None:

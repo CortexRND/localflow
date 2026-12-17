@@ -1,9 +1,8 @@
 # lf-meetings
 
-Optional Rust port of `localflow/meetings.py`, `system_audio.py`,
-`meeting_templates.py`, and `dispatch.py`. Rust is the macOS installer default;
-Python remains available through `LOCALFLOW_RUNTIME=python`. No
-server, CLI, or UI integration is installed by this crate.
+Rust implementation of LocalFlow meeting capture, system audio, templates,
+summarization, transcript Q&A, and work-prompt dispatch. No server, CLI, or UI
+integration is installed directly by this crate.
 
 ## Public API
 

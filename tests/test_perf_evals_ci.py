@@ -354,11 +354,11 @@ def test_workflow_name_and_triggers(wf):
     assert wf["name"] == "Perf evals"
     on = _on(wf)
     assert on["pull_request"]["paths"] == [
-        "localflow/**", "rust/**", "evals/**", ".github/workflows/perf-evals.yml",
+        "rust/**", "evals/**", ".github/workflows/perf-evals.yml",
     ]
     inputs = on["workflow_dispatch"]["inputs"]
     assert inputs["suites"]["default"] == "stt"
-    assert inputs["runtimes"]["default"] == "python,rust"
+    assert inputs["runtimes"]["default"] == "rust"
     assert not inputs["suites"].get("required") and not inputs["runtimes"].get("required")
 
 
@@ -396,7 +396,7 @@ def test_workflow_setup_steps(steps):
     assert _step(steps, uses="Swatinem/rust-cache@v2")["with"]["workspaces"] == "rust"
     run = _all_run(steps)
     assert "sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg" in run
-    assert "pip install -e ." in run
+    assert "pip install" not in run
     assert "cargo build --manifest-path rust/Cargo.toml --locked --release -p lf-stt --example stt_bench" in run
 
 

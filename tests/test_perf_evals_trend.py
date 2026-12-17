@@ -575,8 +575,9 @@ def test_nightly_job_matrix(wf):
     assert "permissions" not in job
     run = _run(job)
     for build in ("-p lf-stt --example stt_bench", "-p lf --example parity", "-p lf-ask --example bench_search",
-                  "-p lf-runtime --example idle", "-p lf --bin lf-rs"):
+                  "-p lf-runtime --example idle", "-p lf --bin lf --bin lf-rs"):
         assert build in run
+    assert "pip install" not in run
     assert 'python -m evals.perf run --tier nightly --runtime "$rt" --suite "$PERF_SUITES"' in run
     assert '--runner-label "$PERF_RUNNER"' in run
     assert "GITHUB_STEP_SUMMARY" in run

@@ -238,10 +238,5 @@ model API. Files: `.gitattributes`, `README.md`, `encoder.int8.onnx`,
 `decoder.int8.onnx`, `joiner.int8.onnx`, `tokens.txt`, `test_wavs/0.wav`.
 `PARAKEET_ONNX_FILES` lists the four engine assets; no fp32 files exist there.
 
-`examples/parity_stt.rs` accepts one JSON request array per stdin line and
-flushes one response array per line. It holds lease guards until release or
-EOF so Python tests can inspect live Rust leases. The Python parity fixture
-builds it itself; no CI prebuild step is needed. It also exposes `lf-audio`
-RMS through a dev-dependency. Run `cargo test -p lf-stt` and
-`LF_RUST_PARITY_REQUIRED=1 .venv-tk/bin/python -m pytest -q tests/test_rust_parity.py`
-(from the repo root after building `lf-rs`).
+Run `cargo test -p lf-stt` from `rust/` to exercise the offline storage, lease,
+lifecycle, and HTTP backend unit tests.

@@ -10,10 +10,9 @@ name: GPUI app package
 #            reinstall and --uninstall, with launchctl skipped and no launch.
 #   Linux    LocalFlow Preview (artifact gpui-preview-linux-x86_64), smoke-
 #            tested with the preview installer in a temporary HOME.
-#   Windows  LocalFlow Preview zip (artifact gpui-preview-windows-x86_64). No
-#            preview installer (install.ps1 is unchanged): it opens the
-#            unzipped app once in --sandbox mode to prove the window comes up,
-#            and stops it.
+#   Windows  LocalFlow Preview zip (artifact gpui-preview-windows-x86_64),
+#            installed by install.ps1. It opens the unzipped app once in
+#            --sandbox mode to prove the window comes up, and stops it.
 # Otherwise no GUI, audio, keyboard hook, keyring, model download or provider
 # call is ever started.
 #
@@ -29,6 +28,7 @@ on:
     branches: [main]
     paths:
       - "install.sh"
+      - "install.ps1"
       - "scripts/build_gpui_package.sh"
       - "scripts/verify_gpui_package.sh"
       - "scripts/install_gpui_preview.sh"
@@ -39,12 +39,16 @@ on:
       - ".github/workflows/gpui-package.yml"
       - "packaging/macos/**"
       - "rust/lf-desktop/**"
-      # Path dependencies of lf-desktop (see gpui.yml).
+      - "rust/lf/**"
+      - "rust/localflow-mcp/**"
+      # Path dependencies of lf-desktop, lf, and localflow-mcp (see gpui.yml).
       - "rust/lf-core/**"
       - "rust/lf-ui/**"
       - "rust/lf-providers/**"
       - "rust/lf-audio/**"
       - "rust/lf-agent/**"
+      - "rust/lf-agents/**"
+      - "rust/lf-diarize/**"
       - "rust/lf-runtime/**"
       - "rust/lf-input/**"
       - "rust/lf-server/**"
@@ -56,6 +60,7 @@ on:
   pull_request:
     paths:
       - "install.sh"
+      - "install.ps1"
       - "scripts/build_gpui_package.sh"
       - "scripts/verify_gpui_package.sh"
       - "scripts/install_gpui_preview.sh"
@@ -66,11 +71,15 @@ on:
       - ".github/workflows/gpui-package.yml"
       - "packaging/macos/**"
       - "rust/lf-desktop/**"
+      - "rust/lf/**"
+      - "rust/localflow-mcp/**"
       - "rust/lf-core/**"
       - "rust/lf-ui/**"
       - "rust/lf-providers/**"
       - "rust/lf-audio/**"
       - "rust/lf-agent/**"
+      - "rust/lf-agents/**"
+      - "rust/lf-diarize/**"
       - "rust/lf-runtime/**"
       - "rust/lf-input/**"
       - "rust/lf-server/**"
@@ -205,6 +214,8 @@ jobs:
           run --archive "$archive" --sha256 "$archive.sha256" --no-launch
           run --archive "$archive" --sha256 "$archive.sha256" --no-launch
           "$preview_home/.local/bin/localflow-preview" --version
+          "$preview_home/.local/share/localflow-preview/bin/lf" --help >/dev/null
+          test -x "$preview_home/.local/share/localflow-preview/bin/localflow-mcp"
           desktop-file-validate "$preview_home/.local/share/applications/localflow-preview.desktop"
           if grep -q -- --engine "$preview_home/.local/share/applications/localflow-preview.desktop"; then exit 1; fi
           run --uninstall
@@ -258,6 +269,8 @@ jobs:
             test "$(plist "$agent" ProgramArguments.0)" = "$app/Contents/MacOS/lf-desktop"
             test "$(plist "$agent" ProgramArguments.1)" = --background
             env -i PATH=/usr/bin:/bin HOME="$smoke_home" "$app/Contents/MacOS/lf-desktop" --version
+            env -i PATH=/usr/bin:/bin HOME="$smoke_home" "$app/Contents/MacOS/lf" --help >/dev/null
+            test -x "$app/Contents/MacOS/localflow-mcp"
           }
           # Upgrade from lf-hub: the previous bundle and agent go to the backup.
           run --no-launch
@@ -327,8 +340,10 @@ jobs:
           codesign --verify --deep --strict "$app"
           test "$(plutil -extract CFBundleExecutable raw -o - "$app/Contents/Info.plist")" = lf-desktop
           test "$(plutil -extract ProgramArguments.1 raw -o - "$dl_home/Library/LaunchAgents/com.cortexrnd.localflow.plist")" = --background
-          test -f "$dl_home/.localflow/app/pyproject.toml"
+          test -f "$dl_home/.localflow/app/rust/Cargo.toml"
           env -i PATH=/usr/bin:/bin HOME="$dl_home" "$app/Contents/MacOS/lf-desktop" --version
+          env -i PATH=/usr/bin:/bin HOME="$dl_home" "$app/Contents/MacOS/lf" --help >/dev/null
+          test -x "$app/Contents/MacOS/localflow-mcp"
           # A tampered archive is refused and the installed app is untouched.
           printf 'x' >> "$release/$ASSET"
           before="$(shasum -a 256 "$app/Contents/MacOS/lf-desktop")"

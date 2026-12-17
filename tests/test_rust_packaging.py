@@ -193,8 +193,8 @@ def read_agent(home):
     return plistlib.loads(agent(home).read_bytes())
 
 
-# Both native front ends are the Rust runtime: lf-desktop (GPUI, the default)
-# and lf-hub (legacy AppKit, LOCALFLOW_UI=legacy).
+# Both native front ends are recognized as Rust bundles: lf-desktop (GPUI)
+# and pre-upgrade lf-hub (retired AppKit bundle, still stopped on upgrade/rollback).
 APP_EXES = ("lf-hub", "lf-desktop")
 
 
@@ -502,8 +502,7 @@ def test_restart_ignores_the_copy_bootstrap_started_and_kickstart_ends(restart_m
 
 
 def test_installer_restarts_the_executable_chosen_by_ui():
-    # Contract C5: one restart line serves lf-desktop (default) and lf-hub
-    # (LOCALFLOW_UI=legacy).
+    # Contract C5: restart line targets the bundle executable.
     assert 'restart-rust "$HOME/Applications/LocalFlow.app/Contents/MacOS/$app_exe"' in (ROOT / 'install.sh').read_text(encoding='utf-8')
 
 

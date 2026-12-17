@@ -158,7 +158,9 @@ impl Launcher<'_> {
             Platform::Macos => mac_root(home).0,
             Platform::Windows => {
                 let appdata = self.local_appdata(home);
-                let main = WINDOWS_MAIN_ROOT.iter().fold(appdata.clone(), |p, s| p.join(s));
+                let main = WINDOWS_MAIN_ROOT
+                    .iter()
+                    .fold(appdata.clone(), |p, s| p.join(s));
                 if main.symlink_metadata().is_ok() {
                     main
                 } else {

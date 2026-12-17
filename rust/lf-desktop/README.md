@@ -5,47 +5,35 @@ A native desktop window for LocalFlow, drawn with [GPUI](https://crates.io/crate
 history SQLite, `dictionary.json`, `hot_phrases.json`, keyring) and talks to the
 existing local HTTP service for Ask, Meetings and Prompts.
 
-**On macOS this is LocalFlow's default app.** Since v0.2.6, `install.sh`
-installs `lf-desktop` as `~/Applications/LocalFlow.app`
-(`com.cortexrnd.localflow.app`) from a prebuilt, checksum-verified release
-archive ([Packages](#packages-step-3-and-the-default-macos-app)). That app
-owns dictation: it runs the Rust runtime itself, starts it once LocalFlow is
-set up, keeps running in the menu bar when its window is closed, and manages
-start at login ([Default macOS app](#default-macos-app-owner-mode)). The
-AppKit `lf-hub` is no longer the default; `LOCALFLOW_UI=legacy bash install.sh`
-installs it instead (for example for screen-reader users).
+**This is LocalFlow's desktop app on macOS, Linux, and Windows.** The legacy
+Python runtime and AppKit `lf-hub` app have been retired.
 
-**The migration is not complete.** The promoted macOS app has not been run
-on a Mac by hand, and dictation with a real microphone in `lf-desktop` on
-macOS has not been tested ([Known limitations](#known-limitations)). On
-**Linux and Windows** nothing changed: this is still a separate, opt-in
-**LocalFlow Preview** package ([Packages](#packages-step-3-and-the-default-macos-app));
-`install.sh` and `install.ps1` don't ship it there, and the Python runtime
-keeps owning dictation. Step 4a lets `lf hub` / `lf phrases` / `lf setup`
-open it when asked, and step 4b makes it the default of `lf hub` and
-`lf phrases` **once you have installed it and LocalFlow is set up**
-([Opening it from `lf`](#opening-it-from-lf-step-4a)); there `lf setup`,
-first run and machines without the preview package still open the legacy
-windows, quietly. Outside the default macOS app this window does not run
-dictation by default; a `--features runtime` build can, after `--engine` and
-an explicit **Start here**. The legacy windows, `lf-hub` and the Python
-runtime are not retired (step 5).
+- On **macOS**, `install.sh` installs `lf-desktop` (bundled with `lf` and
+  `localflow-mcp`) as `~/Applications/LocalFlow.app`
+  (`com.cortexrnd.localflow.app`) from a prebuilt, checksum-verified release
+  archive ([Packages](#packages-and-default-installers)). That app owns
+  dictation: it runs the Rust runtime itself, starts it once LocalFlow is set
+  up, keeps running in the menu bar when its window is closed, and manages
+  start at login ([Default macOS app](#default-macos-app-owner-mode)).
+- On **Linux**, `install.sh` installs the prebuilt archive (bundling
+  `lf-desktop`, `lf`, and `localflow-mcp`) into
+  `~/.local/share/localflow-preview`, links the binaries into `~/.local/bin/`,
+  and writes `~/.local/share/applications/localflow.desktop`.
+- On **Windows**, `install.ps1` installs the prebuilt zip (bundling
+  `lf-desktop.exe`, `lf.exe`, and `localflow-mcp.exe`) into
+  `%LOCALAPPDATA%\Programs\LocalFlow`, adds it to user `PATH`, and creates the
+  Start Menu shortcut.
 
-## Migration sequence and acceptance gates
+Outside the default macOS app, `lf-desktop` runs dictation when started with
+`--engine` and **Start here** on Home. See [Known limitations](#known-limitations)
+for what has and has not been interactively verified on each platform.
 
-Each step is its own reviewable PR. A step starts only when the previous step's
-gate holds. The full feature matrix is in
-[`docs/gpui-migration.md`](../../docs/gpui-migration.md).
+## Migration history
 
-| Step | PR scope | Acceptance gate before the next step |
-|---|---|---|
-| **1. Parallel front end** (done) | Native app beside the existing ones. Home, History, Dictionary, Snippets, Style, Settings and Models & keys are connected to the real stores and config. Ask, Meetings and Prompts use the existing local HTTP service. Isolated `--sandbox`. Dedicated `gpui.yml` CI | Linux and macOS CI green (`gpui.yml`). Legacy runtime, launchers and installers unchanged. Existing CI changed only by the Windows `whisper-rs-sys` CMake-cache cleanup in `rust.yml`. UI testing for this PR was waived by the owner; native rendering on screen is unverified (later steps keep their validation gates) |
-| **2. Runtime and global-input parity** (done) | Setup wizard (checks, mic level, model choice/download, cleanup, shortcut, trial, apply). Model storage. Settings assistant. Key import and Test connection. Runtime status from the runtime's own status file (protocol 2) instead of HTTP reachability. Linux X11 global hotkeys in the Rust engine. Single instance and page routing. Opt-in engine behind `--features runtime` + `--engine` | Every capability the Python Hub and `lf-hub` offer works here, or the owner waives it in writing. Dictation readiness is shown only from a runtime signal. Interactive and macOS runtime QA are still open (UI probing on the development VM was waived by the owner) |
-| **3. Packaging** (done) | A dedicated preview package and installer ship a release `lf-desktop` (runtime feature) for Linux x86_64 and macOS arm64/x86_64, built natively in `gpui-package.yml`. System-library requirements documented per distribution. Separate ad-hoc signed `LocalFlow Preview.app`. Published from release tags with `SHA256SUMS-gpui-preview`. (On macOS replaced by the default app's archive since v0.2.6) | Clean install, upgrade and uninstall on each supported platform. Existing installs keep working. Interactive (GUI, permissions, Gatekeeper) QA is still open |
-| **4a. Opt-in launch** (done) | `--gpui` / `--legacy` on `lf hub`, `lf phrases` and the `lf setup` window, or `LOCALFLOW_UI=gpui\|legacy` (no config key). Finds only the preview package or an absolute `LOCALFLOW_DESKTOP_BIN`, probes its `--help`, and falls back to the legacy window. `lf-hub` on Linux opens it. Default unchanged (legacy) | Owner decision to promote the default (4b) |
-| **4b. Default-launch promotion** (done, conditional) | On Linux and macOS, `lf hub`, bare `lf phrases` and `lf-rs hub` prefer an already-installed `lf-desktop` by default once LocalFlow is set up, with the 4a checks and fallback. `lf setup`, the Setup page and first run (no setup marker) stay on the legacy windows, as do machines with nothing installed and other platforms, all quietly; `--gpui` still opens the native setup. Installers, `lf-hub` and the direct legacy dispatchers are unchanged | The owner decided to promote after the tray, History retry and accessibility work, accepting keyboard-only support, with Devin's review and simulated GitHub CI as the acceptance check and native interactive QA waived. Interactive parity review, interactive packaging QA (install/upgrade/uninstall, permissions, Gatekeeper) and screenshot review remain unverified; the data-safety check and the 44 Light/Dark captures run in scripted CI. Shipping it in the default installers was the next step (below) |
-| **Default-installer integration** (v0.2.6, macOS only) | `install.sh` installs `lf-desktop` as `~/Applications/LocalFlow.app` from the release's `LocalFlow-<ver>-macos-{arm64,x86_64}.tar.gz`, listed in the one `SHA256SUMS`; `LOCALFLOW_UI=legacy` installs `lf-hub` instead. The app owns dictation (engine without `--engine`, autostart once set up, hide on close, start at login through the bundled helper and `--background`). `lf hub`, `lf phrases` and `lf setup` (setup and first run included) open it on such an install. Linux and Windows unchanged | Verified by unit and fixture tests on Linux and by the macOS CI legs that run `install.sh` with the built archive (no `launchctl`, no launch). Not run interactively on a Mac; no real-microphone dictation on macOS; see `docs/gpui-migration.md` |
-| 5. Legacy retirement | Remove the Tk Hub and the AppKit Hub paths that are no longer launched, and controller code duplicated from `lf_ui::mac` | One release cycle on the new default without a rollback |
+The migration from the legacy Python/Tk and AppKit front ends to pure Rust +
+GPUI (`lf-desktop`) completed across five milestones: parallel front end,
+runtime/global-input parity, cross-platform packaging, default-installer
+promotion, and retirement of the Python package and `lf-hub`.
 
 ## Build and run
 
@@ -140,9 +128,9 @@ reason and the removal condition are in `vendor/xattr-shim/src/lib.rs`.
 
 | Platform | Status |
 |---|---|
-| Linux (X11, and Wayland through GPUI's Wayland backend) | Built and unit-tested here (Ubuntu, Mesa llvmpipe). The `v0.2.3` package was reviewed interactively in nested X11 (Xephyr) and on Wayland under sway 1.7; see gate 1 in [`docs/gpui-migration.md`](../../docs/gpui-migration.md). Known limits: on a remote X11 desktop with software rendering (TigerVNC) the window body can stay blank, under Cage 0.1.4 redraws appeared only after a resize, and under Weston 9.0.0 it panics on start |
-| macOS | The default macOS app since v0.2.6 (`~/Applications/LocalFlow.app`, installed by `install.sh`; [owner mode](#default-macos-app-owner-mode)), arm64 and x86_64, macOS 13.0 or later. To be built, verified and installed with `install.sh` in a temporary HOME by `gpui-package.yml` on `macos-latest` and `macos-15-intel` (no CI run has built the promoted bundle yet); `gpui.yml` type-checks both builds on macOS. Building it needs full Xcode (GPUI compiles its Metal shaders with `xcrun metal`); Command Line Tools alone are not enough. The promoted app has not been run interactively; the `v0.2.3` preview package was reviewed by hand on arm64 (gate 1 in [`docs/gpui-migration.md`](../../docs/gpui-migration.md)). `lf-hub` (AppKit) is installed with `LOCALFLOW_UI=legacy` |
-| Windows | Preview package only (`windows-x86_64` zip, below): built, PE-checked and launched in `--sandbox` on `windows-latest` by `gpui-package.yml`. No installer; `install.ps1` and the Python runtime are unchanged. It includes the native tray and, with `--engine`, the engine's Windows global hotkeys. Windows CI exercises the `lf-input` keyboard hook, type-checks the tray and launches the package in `--sandbox`; none of this is verified interactively |
+| Linux (X11, and Wayland through GPUI's Wayland backend) | Built, packaged, and unit-tested in CI (`ubuntu-22.04` / `ubuntu-latest`, Mesa llvmpipe). Installed by `install.sh` into `~/.local/share/localflow-preview` with `lf-desktop`, `lf`, and `localflow-mcp` linked into `~/.local/bin`. Known limits: on a remote X11 desktop with software rendering (TigerVNC) the window body can stay blank, under Cage 0.1.4 redraws appeared only after a resize, and under Weston 9.0.0 it panics on start |
+| macOS | Installed as `~/Applications/LocalFlow.app` by `install.sh` ([owner mode](#default-macos-app-owner-mode)), arm64 and x86_64, macOS 13.0 or later, bundling `lf-desktop`, `lf`, and `localflow-mcp`. Built, verified, and smoke-tested with `install.sh` in `gpui-package.yml`; `gpui.yml` type-checks both builds on macOS. Building from source needs full Xcode (`xcrun metal`); Command Line Tools alone are not enough |
+| Windows | Built, PE-checked, and launched in `--sandbox` on `windows-latest` by `gpui-package.yml`; installed by `install.ps1` into `%LOCALAPPDATA%\Programs\LocalFlow` with `lf-desktop.exe`, `lf.exe`, and `localflow-mcp.exe`. Includes the native tray and, with `--engine`, Windows global hotkeys |
 
 Linux build packages (Debian/Ubuntu names): `build-essential cmake clang pkg-config
 libasound2-dev libfontconfig1-dev libfreetype-dev libwayland-dev libxkbcommon-dev
@@ -157,23 +145,22 @@ text (key names, config keys) uses JetBrains Mono when it's installed. **Icons**
 Lucide outline SVGs (ISC, `assets/icons/LICENSE-lucide.txt`), embedded in the
 binary.
 
-## Packages (step 3 and the default macOS app)
+## Packages and default installers
 
 `scripts/build_gpui_package.sh` builds a ready-to-run package of a release
-`lf-desktop` **with** `--features runtime`, natively for the machine it runs on
-(Linux x86_64, macOS arm64, macOS x86_64 or Windows x86_64 under Git Bash with
-MSVC; `CARGO_BUILD_TARGET` is refused, as
-in `scripts/build_rust_app.sh`). On macOS it needs full Xcode, not only
-Command Line Tools: GPUI's build compiles its Metal shaders with
-`xcrun -sdk macosx metal`. It builds in `rust/lf-desktop/target` unless
-`CARGO_TARGET_DIR` is set, and writes to `dist/gpui-preview/` or the absolute
-directory you pass:
+`lf-desktop` **with** `--features runtime` alongside `lf` and `localflow-mcp`,
+natively for the machine it runs on (Linux x86_64, macOS arm64, macOS x86_64 or
+Windows x86_64 under Git Bash with MSVC; `CARGO_BUILD_TARGET` is refused).
+On macOS it needs full Xcode, not only Command Line Tools: GPUI's build
+compiles its Metal shaders with `xcrun -sdk macosx metal`. It builds in
+`rust/lf-desktop/target` unless `CARGO_TARGET_DIR` is set, and writes to
+`dist/gpui-preview/` or the absolute directory you pass:
 
 | Asset | Contents |
 |---|---|
-| `LocalFlow-Preview-<ver>-linux-x86_64.tar.gz` | `localflow-preview/`: `bin/lf-desktop`, `lib/` (Sherpa-ONNX C and C++ API and ONNX Runtime `.so` files), `share/applications/localflow-preview.desktop`, `share/icons/localflow-preview.png`, `README.txt`, `MANIFEST.json` (version, measured ABI requirements, SHA-256 of every file) |
-| `LocalFlow-<ver>-macos-arm64.tar.gz`, `LocalFlow-<ver>-macos-x86_64.tar.gz` | The default macOS app, `LocalFlow.app`: `Contents/MacOS/lf-desktop`, `Contents/Frameworks/` (Sherpa-ONNX C API and ONNX Runtime dylibs), `Contents/Resources/LocalFlow.icns`, `Contents/Resources/macos_launchagent.sh` (mode 755, a byte-identical copy of `scripts/macos_launchagent.sh`, the login-agent helper), `Contents/Info.plist`, `Contents/_CodeSignature/CodeResources`. `Info.plist`: `CFBundleIdentifier` `com.cortexrnd.localflow.app`, `CFBundleName`/`CFBundleDisplayName` `LocalFlow`, `CFBundleExecutable` `lf-desktop`, `LocalFlowRuntime` `rust`, `LSUIElement` `NO` (a Dock icon and normal activation, like `lf-hub`), the microphone, Accessibility and Input Monitoring usage strings, and the computed `LSMinimumSystemVersion`. There is no separate helper binary: the speech helper is `lf-desktop --speech-helper`. `install.sh` installs it ([Default macOS app](#default-macos-app-owner-mode)) |
-| `LocalFlow-Preview-<ver>-windows-x86_64.zip` | `LocalFlow Preview\`: `lf-desktop.exe` (static CRT, no Visual C++ Redistributable), the Sherpa-ONNX C/C++ API and ONNX Runtime DLLs next to it, `README.txt`, `MANIFEST.json`. Unzip and run; there is no installer. Release builds are GUI-subsystem programs (no console window); started from a terminal without redirection they print `--help`/`--version`/errors (including a window that can't open) to that terminal and detach from it once the window has opened. `cmd` and PowerShell don't wait for GUI programs, so their prompt can return first and `%ERRORLEVEL%`/`$LASTEXITCODE` are not set; Git Bash, `Start-Process -Wait` and redirected output do wait. Debug builds stay console programs |
+| `LocalFlow-Preview-<ver>-linux-x86_64.tar.gz` | `localflow-preview/`: `bin/lf-desktop`, `bin/lf`, `bin/localflow-mcp`, `lib/` (Sherpa-ONNX C and C++ API and ONNX Runtime `.so` files), `share/applications/localflow-preview.desktop`, `share/icons/localflow-preview.png`, `README.txt`, `MANIFEST.json` (version, measured ABI requirements, SHA-256 of every file) |
+| `LocalFlow-<ver>-macos-arm64.tar.gz`, `LocalFlow-<ver>-macos-x86_64.tar.gz` | The macOS app, `LocalFlow.app`: `Contents/MacOS/lf-desktop`, `Contents/MacOS/lf`, `Contents/MacOS/localflow-mcp`, `Contents/Frameworks/` (Sherpa-ONNX C API and ONNX Runtime dylibs), `Contents/Resources/LocalFlow.icns`, `Contents/Resources/macos_launchagent.sh` (mode 755, a byte-identical copy of `scripts/macos_launchagent.sh`), `Contents/Info.plist`, `Contents/_CodeSignature/CodeResources`. `Info.plist`: `CFBundleIdentifier` `com.cortexrnd.localflow.app`, `CFBundleName`/`CFBundleDisplayName` `LocalFlow`, `CFBundleExecutable` `lf-desktop`, `LocalFlowRuntime` `rust`, `LSUIElement` `NO`, the microphone, Accessibility and Input Monitoring usage strings, and the computed `LSMinimumSystemVersion`. There is no separate speech helper binary: the speech helper is `lf-desktop --speech-helper`. `install.sh` installs it ([Default macOS app](#default-macos-app-owner-mode)) |
+| `LocalFlow-Preview-<ver>-windows-x86_64.zip` | `LocalFlow Preview\`: `lf-desktop.exe`, `lf.exe`, `localflow-mcp.exe` (static CRT, no Visual C++ Redistributable), the Sherpa-ONNX C/C++ API and ONNX Runtime DLLs next to them, `README.txt`, `MANIFEST.json`. Installed by `install.ps1` into `%LOCALAPPDATA%\Programs\LocalFlow` |
 
 Each archive comes with `<asset>.sha256`. Nothing in the output directory is
 replaced until `scripts/verify_gpui_package.sh` has extracted the archive into
@@ -289,22 +276,21 @@ the default app.
 ### Default macOS app (owner mode)
 
 On macOS, `install.sh` installs this app as `~/Applications/LocalFlow.app`.
-By default (`LOCALFLOW_UI=gpui`) it downloads
-`LocalFlow-<ver>-macos-arm64.tar.gz` or `-x86_64.tar.gz` from the release it
-is pinned to and checks it against that release's `SHA256SUMS`, so no
-developer tools are needed. `LOCALFLOW_APP_ARCHIVE=<absolute path>` with the
+It downloads `LocalFlow-<ver>-macos-arm64.tar.gz` or `-x86_64.tar.gz` from the
+release it is pinned to and checks it against that release's `SHA256SUMS`, so
+no developer tools are needed. `LOCALFLOW_APP_ARCHIVE=<absolute path>` with the
 archive's sibling `.sha256` installs a local build instead (reported as not
-release-verified). `LOCALFLOW_UI=legacy` installs the AppKit `lf-hub` instead,
-built on the Mac as before; any other `LOCALFLOW_UI` value stops the installer
-with exit status 2 before anything is installed.
+release-verified). The legacy Python runtime and AppKit app are retired:
+setting `LOCALFLOW_RUNTIME` to anything other than `rust` or `LOCALFLOW_UI` to
+anything other than `gpui` stops the installer with exit status 2 before
+changing anything.
 
 - **Upgrade and rollback.** The previous `LocalFlow.app` and its login-agent
   plist are kept in `~/.localflow/app-backup/` (with an old
   `LocalFlow Preview.app`, if the installer moved one there).
   `bash ~/.localflow/app/install.sh --rollback` swaps the backup back in; the
   app it replaces becomes the new backup, so a rollback can be undone the same
-  way. `LOCALFLOW_UI=legacy bash install.sh` (or `LOCALFLOW_RUNTIME=python`)
-  is the alternative when there is no backup.
+  way.
 - **Who owns dictation.** The app is the *owner* when it runs as
   `lf-desktop` inside a `.app` that ships `Contents/Resources/macos_launchagent.sh`
   (`controllers::capabilities::owns_dictation`). Only `install.sh`'s bundle
@@ -331,189 +317,38 @@ with exit status 2 before anything is installed.
   "Setup saved, but start at login couldn't be changed: …". Settings →
   General → **Launch at login** is a switch over the same agent. Both use the
   bundled helper, not `lf agent`.
-- **From `lf`.** `lf hub`, `lf phrases` and `lf setup` open this app, setup
-  and first run included ([Opening it from `lf`](#opening-it-from-lf-step-4a)).
-  A default install has no `lf` on `PATH`; this matters for source and
-  developer installs.
+- **From `lf`.** `lf hub` opens this app directly (handing off to a running
+  instance via `--handoff`, or starting it via `open -a` on macOS). See
+  [Opening it from `lf`](#opening-it-from-lf).
 
-### Opening it from `lf` (step 4a)
+### Opening it from `lf`
 
-Step 4a added the opt-in below; step 4b makes `lf-desktop` the default of
-`lf hub`, bare `lf phrases` and `lf-rs hub` on Linux, macOS and Windows **when
-it is installed and LocalFlow is already set up**. On macOS the default
-install now is `lf-desktop` (`~/Applications/LocalFlow.app`, from
-`install.sh`), so these commands open it there, and the macOS rules below
-differ in the ways marked **macOS default app**. On Linux and Windows no
-installer ships the preview: you get the new default only after running
-`scripts/install_gpui_preview.sh` yourself (Linux) or unzipping the
-`LocalFlow Preview` folder into `%LOCALAPPDATA%\Programs\` (Windows). If
-nothing is installed (and `LOCALFLOW_DESKTOP_BIN` isn't set), these commands
-open the legacy windows quietly, as before. On other platforms the default is
-always the legacy window, quietly.
-
-Setup stays on the legacy wizard by default, even with the preview installed:
-`lf setup`, the Setup page, and any Hub / phrases window while LocalFlow isn't
-set up yet (the preview would open its own first-run wizard, even for a page).
-The native wizard writes the native app's speech-model choices, which the
-Python runtime that handles dictation may not be able to run (for example
-Parakeet on a source macOS install without the `parakeet-mlx` extra), and its
-downloads and trial prepare the native engine's model files, not Python's. So
-it opens only when asked: `lf setup --gpui` (or `lf setup` with `LOCALFLOW_UI=gpui`).
-**macOS default app:** that reason doesn't apply when the app found is the
-owned default app (`~/Applications/LocalFlow.app` running `lf-desktop`, with
-`com.cortexrnd.localflow.app` and `LocalFlowRuntime=rust`) and
-`LOCALFLOW_DESKTOP_BIN` isn't set, because its own engine is the runtime that
-dictates. Then `lf setup`, the Setup page and first run open its wizard too,
-and the not-set-up checks are skipped.
+`lf hub` (`rust/lf/src/desktop_launch.rs`) opens `lf-desktop` directly on
+macOS, Linux, and Windows:
 
 ```bash
-lf hub                        # the installed app once set up, else the legacy window
-lf hub --gpui                 # ask for it; sends no page; only once LocalFlow is set up (below)
-lf hub --gpui --page history  # sends --page History
-lf phrases                    # sends --page "Hot Phrases" (to the installed app, once set up)
-lf setup                      # the legacy wizard by default (macOS default app: its own wizard)
-lf setup --gpui               # the app's own wizard (see the limits above)
-lf hub --legacy               # always the legacy window; nothing is probed
-export LOCALFLOW_UI=legacy    # the same for every one of these commands (rollback)
+lf hub
+lf hub --page history
+lf hub --page "Hot Phrases"
+lf hub --page setup
 ```
 
-- **Selection:** `--gpui` / `--legacy` (not both), then `LOCALFLOW_RUNTIME=python`
-  (case-insensitive; opens the legacy window with no notice and never looks for
-  the preview; any other value is ignored), then `LOCALFLOW_UI=gpui|legacy`,
-  then the default, GPUI. Any other `LOCALFLOW_UI` value prints a notice and uses
-  legacy. There is no config key. When GPUI comes only from the default (no
-  flag, no `LOCALFLOW_RUNTIME=python`, `LOCALFLOW_UI` unset or blank), each of these opens the legacy window
-  with no notice and no probe, checked in this order: a setup request (`lf
-  setup` or the Setup page; nothing else is read); an unsupported platform, or
-  no `LOCALFLOW_DESKTOP_BIN` and nothing at all at the package location below
-  (or no usable HOME); and no active config file with the setup marker
-  (`main_app.is_configured`'s marker: `[setup] version > 0` or an explicit
-  `stt.provider`/`stt.model`, but only in the active config, which the preview
-  also checks; there is no legacy flat fallback: a `~/.localflow.toml` the
-  Python CLI's own config load already migrated is an active config like any
-  other, while one whose migration was deferred or failed leaves no active
-  file and stays on the legacy window, which handles its migration as before;
-  missing, unreadable or malformed means not set up). The marker is only
-  read; the launcher never writes or migrates anything on disk, and
-  `LOCALFLOW_CONFIG` is honoured as everywhere. The launcher's checks are
-  quiet, but the Python CLI still loads config when it starts, as before, so
-  its existing load errors and warnings come before route selection (a
-  malformed config can error before any launch; an unversioned one can
-  already warn). Otherwise anything at the
-  package location (even something the preview installer didn't
-  put there), or a non-empty `LOCALFLOW_DESKTOP_BIN`, is a candidate and goes
-  through the same discovery, probe, launch and notices as `--gpui`.
-  Explicit `--gpui` reports every problem, including no package and an
-  unsupported platform. The flags apply only to the window path: `lf setup
-  --cli`, `--yes`, and the `install-app` / `uninstall-app` subcommands ignore
-  them and behave as before. The direct dispatchers (`python -m
-  localflow.hub_window`, `phrases_window`, `setup_window`), the Python
-  runtime's `LocalFlow.app`, menu bar and login agent, and the `install-app`
-  aliases always stay legacy.
-- **Discovery** (only after a GPUI selection; Linux, macOS and Windows):
-  `LOCALFLOW_DESKTOP_BIN` if set (an absolute path to an executable; an invalid
-  one falls back to legacy and never to another install), otherwise only the
-  installed package: `~/.local/share/localflow-preview/bin/lf-desktop`
-  with `MANIFEST.json` `name` = `localflow-preview` (Linux), or on macOS
-  first `~/Applications/LocalFlow.app/Contents/MacOS/lf-desktop`, the default
-  app (a candidate only when its `Info.plist` has `CFBundleExecutable`
-  `lf-desktop`, so the Python runtime's and `lf-hub`'s bundles at that path
-  are ignored quietly; owned when it also has `com.cortexrnd.localflow.app`
-  and `LocalFlowRuntime=rust`), then an old
-  `~/Applications/LocalFlow Preview.app/Contents/MacOS/lf-desktop` with bundle id
-  `com.cortexrnd.localflow.desktop-preview`, or
-  `%LOCALAPPDATA%\Programs\LocalFlow Preview\lf-desktop.exe` (Windows: unzip the
-  `LocalFlow Preview` folder there; its `MANIFEST.json` `name` must be
-  `localflow-preview`; `LOCALAPPDATA` is used only when absolute, else
-  `<home>\AppData\Local`; with nothing installed an explicit `--gpui` says so and
-  opens legacy). `PATH`, build trees and the
-  `~/.local/bin/localflow-preview` link are never searched, and nothing is
-  downloaded or built. Since 4b, setting `LOCALFLOW_DESKTOP_BIN` alone is used
-  by default on Linux, macOS and Windows for a set-up Hub / phrases window (an
-  invalid one prints a notice, then legacy); setup ignores it unless `--gpui` is
-  given; on first run the default ignores it. On Windows `lf` starts the window
-  in its own process group, so a Ctrl+C typed in the console that ran `lf`
-  doesn't reach it.
-  Other platforms always use legacy.
-- **Probe:** the candidate must answer `--help` within 5 s as `lf-desktop` with
-  `--page <PAGE>`, `--setup` and the line `EXIT STATUS (launch-status: 1):`.
-  That line promises the exit status the launchers rely on: 0 only when a window
-  opened (and later closed) or the request was handed to the open window, 1 when
-  no window could open, 2 for bad arguments. A version number alone isn't
-  trusted: early unpackaged 0.2.2 builds have no Setup, and Scope 3 preview
-  packages (also 0.2.2, with `--page` and `--setup`) exit 0 even when no window
-  opens. **Preview packages installed before this change must be updated**
-  (re-run `scripts/install_gpui_preview.sh` with a package built from this
-  source) to be opened from `lf` or Linux `lf-hub`; until then `lf hub` (and
-  `lf … --gpui`) prints the "too old" notice on every launch and opens the
-  legacy window, and `lf-hub` prints its install hint. Update the package, or
-  set `LOCALFLOW_UI=legacy` to silence it. They can still be started directly.
-  A probe that hangs is killed; nothing else ever is.
-- **Launch:** a fixed argv (no shell; never `--engine`, `--sandbox` or a speech
-  helper), stdin closed, stdout discarded, stderr inherited, in its own session.
-  Environment (`HOME`, `LOCALFLOW_CONFIG`, …) is inherited, so it opens the same
-  data as the legacy window. `lf` watches the first 1.5 s: exit 0 is a hand-off to
-  an already open preview window (no second window); a non-zero exit, a failed
-  start, a missing/unrecognised install or a failed probe prints one short notice
-  and opens the legacy window once. A crash after those 1.5 s isn't detected.
-  **macOS default app:** `lf` first runs `lf-desktop <args> --handoff`. Exit 0
-  means the running app took the request; exit 3 means it isn't running, and
-  `lf` starts it through LaunchServices with
-  `/usr/bin/open -a <bundle> --args <args>`, as Finder does. Any other result
-  prints the usual notice and opens the legacy window.
-- **Not set up yet:** `lf hub` and `lf phrases` open the preview only when the
-  active config (`LOCALFLOW_CONFIG` or the default path) has the setup marker
-  (`[setup] version > 0` or an explicit `[stt] provider`/`model`). Only the
-  active config is read: an unmigrated legacy `~/.localflow.toml` stays on the
-  legacy window (which migrates it) and counts from the next launch. Otherwise,
-  after the probe, they print `lf: LocalFlow isn't set up yet (run lf setup);
-  opening the legacy window.` and open the legacy window once, so they never
-  land in the preview's own first-run wizard. `lf setup --gpui` is the only `lf` command
-  that opens that wizard. Under the default this case is quiet (above); the
-  notice appears only for an explicit selection. **macOS default app:** none
-  of this applies; the app opens, and shows its own wizard when LocalFlow
-  isn't set up.
-  With the preview, `lf phrases` and `lf setup` return once the window has
-  started instead of when it closes. Since 4b this is the default for
-  `lf phrases` for anyone set up with the preview installed, so scripts that
-  wait for it to finish should pass `--legacy`; `lf setup` waits as before
-  unless `--gpui` is given.
-- **Sandbox:** with `LOCALFLOW_SANDBOX=1` (or `true`) a GPUI selection is refused
-  with an error and no fallback, so a sandbox request never opens real data.
-  Under the default this applies only to a set-up Hub / phrases window with a
-  candidate; with nothing installed, for setup and on first run the legacy
-  window opens as before. Run
-  `lf-desktop --sandbox` (`localflow-preview --sandbox`, or
-  `~/Applications/LocalFlow.app/Contents/MacOS/lf-desktop --sandbox`; a sandbox
-  window never owns dictation) directly. `--legacy` keeps its previous
-  behaviour.
-- **Rollback:** `--legacy` or `LOCALFLOW_UI=legacy` for one command or a whole
-  session; neither looks at the preview at all. In the source, setting
-  `DEFAULT_UI` back to legacy in `localflow/desktop_launch.py` and
-  `rust/lf/src/desktop_launch.rs` restores the 4a behaviour exactly.
-- **Installers:** on macOS, `install.sh` installs this app as the default
-  `LocalFlow.app` ([Default macOS app](#default-macos-app-owner-mode)); the
-  bundle keeps the main app's identity, `com.cortexrnd.localflow.app`. On Linux
-  and Windows the installers' package identities are unchanged and none ships
-  the preview. v0.2.3 was the first release whose `lf` has this selector, and
-  source installs (`install.sh` run from a checkout or with `LOCALFLOW_REF`,
-  and the macOS `setup.sh` editable install) have it too; with nothing
-  installed it opens the legacy window as before. On Linux the final bare
-  `lf setup` of `install.sh`, and the **LocalFlow Setup** menu entry it writes
-  (`Exec=… setup`), are setup requests, so they keep opening the legacy
-  wizard by default even for preview owners. The installer's bytes stay pinned
-  by the README checksum.
-- **`lf-hub` on Linux** (previously always an error) opens the preview through
-  the same discovery, ownership and probe rules and `exec`s it with `--page` /
-  `--setup` from its own arguments. If nothing usable is found it prints an
-  install hint and exits 1. macOS and Windows `lf-hub` are unchanged.
-- **Screen readers:** `lf-desktop` has no accessibility tree; use `--legacy`,
-  or on macOS install `lf-hub` with `LOCALFLOW_UI=legacy bash install.sh`.
-- **Not verified:** none of this has been run against a real window (GUI
-  probing was waived by the owner); it is covered by fake-executable tests,
-  including Python/Rust parity for the default and explicit paths and the
-  macOS default app's `--handoff` then `open -a` sequence. Interactive macOS
-  permission (TCC) behaviour when `lf` opens the app hasn't been checked.
+- **Discovery:** checks `LOCALFLOW_DESKTOP_BIN` if set (must be an absolute
+  path to an executable), otherwise checks the platform install location:
+  - **macOS:** `~/Applications/LocalFlow.app/Contents/MacOS/lf-desktop`
+    (`CFBundleExecutable=lf-desktop`, `com.cortexrnd.localflow.app`,
+    `LocalFlowRuntime=rust`), then an older
+    `~/Applications/LocalFlow Preview.app/Contents/MacOS/lf-desktop`.
+  - **Linux:** `~/.local/share/localflow-preview/bin/lf-desktop` with
+    `MANIFEST.json` `name = "localflow-preview"`.
+  - **Windows:** `%LOCALAPPDATA%\Programs\LocalFlow\lf-desktop.exe` (or legacy
+    `%LOCALAPPDATA%\Programs\LocalFlow Preview\lf-desktop.exe`) with
+    `MANIFEST.json` `name = "localflow-preview"`.
+- **Probe & launch:** verifies `--help` within 5 s before launching in a
+  detached session (or using `--handoff` then `/usr/bin/open -a` on macOS).
+  If no valid `lf-desktop` binary is found, `lf hub` exits 1 with installation
+  instructions. With `LOCALFLOW_SANDBOX=1`, `lf hub` refuses to launch so a
+  sandbox request never opens real data; run `lf-desktop --sandbox` directly.
 
 ### Linux runtime requirements
 
@@ -570,8 +405,8 @@ client library for Wayland sessions (`libwayland-client0`; `libwayland-client`;
   image that strongly links such a framework while recording an older minimum
   fails. `LC_BUILD_VERSION` alone does not encode framework or API
   availability, and the table is not a complete SDK availability database. The
-  minimum is not a list of macOS versions the app was tested on. On an older
-  Mac, use `LOCALFLOW_UI=legacy` or `LOCALFLOW_RUNTIME=python`.
+  minimum is not a list of macOS versions the app was tested on. macOS versions
+  older than 13.0 are unsupported.
 - **Permissions:** the default app has the main LocalFlow app's bundle id
   (`com.cortexrnd.localflow.app`), the same as `lf-hub`, and the same usage
   descriptions. Because every build is signed ad hoc, its signature changes at
@@ -1063,59 +898,22 @@ the last three answered turns as context.
 
 ## Known limitations
 
-These are tracked in `docs/gpui-migration.md`:
-
 - GPUI 0.2.2 doesn't publish an accessibility tree, so screen readers can't read
-  the app. Keyboard and visual focus work. Since this is now the default macOS
-  app, screen-reader users need `LOCALFLOW_UI=legacy bash install.sh`
-  (`lf-hub`, built on the Mac with Command Line Tools, Rust and CMake).
-- **The default macOS app has not been run on a Mac.** Hidden start
-  (`--background`), hide on close, reopen, the menu bar item while hidden,
-  autostart, start at login and the `--handoff` + `open -a` sequence are
-  covered by unit and fake-executable tests only; the macOS CI legs will
-  install it with `install.sh` without `launchctl` and without opening it (not
-  yet run). Dictation with a real microphone in `lf-desktop` on macOS has never
-  been tested; macOS x86_64 will be built only in CI; no version-to-version upgrade or `--rollback` was done on
-  a real Mac. Full list:
-  [`docs/gpui-migration.md`](../../docs/gpui-migration.md#macos-default-app-verified-and-not-verified).
+  the app. Keyboard and visual focus work.
+- **Interactive macOS QA:** hidden start (`--background`), hide on close,
+  reopen, the menu bar item while hidden, autostart, start at login, and
+  dictation with a real microphone in `lf-desktop` on macOS are covered by unit
+  and CI fixture tests rather than hands-on macOS hardware QA.
 - The first autostart may fail once before microphone, Accessibility or Input
   Monitoring permission is granted; press **Start here** on Home afterwards.
   There is no automatic retry.
-- With another LocalFlow runtime already dictating, the default macOS app's
-  engine starts its embedded server and shuts it down again before it reports
-  that another LocalFlow handles dictation, as `lf-hub` does. A Python runtime's
-  menu bar item can show next to this app's (it doesn't take the `menubar`
-  lock that `lf-hub` takes).
-- Anything `lf-hub` does that this app doesn't (for example its menu-bar
-  meeting status) is no longer there by default on macOS. Gate 1 (parity) is
-  still open overall.
-- The scope-2 UI was reviewed interactively for gate 1 (see
-  [`docs/gpui-migration.md`](../../docs/gpui-migration.md)): all of it on Linux
-  with the `v0.2.3` package, setup, model storage and History Retry on
-  Windows with pre-release builds, and the `v0.2.3` preview package on macOS
-  arm64. macOS runtime behaviour (tap readiness, engine, Metal whisper) is
-  type-checked in CI only.
 - The engine runs only on LocalFlow's own data folders and only in builds made
-  with `--features runtime` (the preview packages and the default macOS app
-  are).
-- Wayland global shortcuts are not possible (see above). On Windows only the
-  preview package is built; its tray and global hotkeys are not interactively
-  verified.
-- The Python runtime still writes protocol-1 status, so Home shows it as
-  "Running · status limited".
-- `lf-hub` / the Python Hub and this window don't route to each other
-  (separate lock namespaces on purpose).
-- On Linux and Windows the preview package is opt-in and separate, and no
-  default installer ships it. `lf hub` / `lf phrases` prefer it only once it
-  is installed and LocalFlow is set up (step 4b); `lf setup` stays legacy
-  unless `--gpui` or `LOCALFLOW_UI=gpui` is given, and first run stays legacy
-  (an explicit `--gpui` there gets the not-set-up notice). There the native
-  wizard's model choices, downloads and trial target the native engine, not
-  the Python runtime that handles dictation. Linux/Windows default-installer
-  integration and legacy retirement are later steps.
+  with `--features runtime` (all packaged builds are).
+- Wayland global shortcuts are not possible (see above). On Windows, the
+  packaged tray and global hotkeys are verified by CI unit/launch checks rather
+  than interactive hardware QA.
 - The macOS app is ad-hoc signed only (no Developer ID, notarization or
   Gatekeeper approval). macOS is expected to ask for its permissions again at
-  the switch from `lf-hub` and at every upgrade; its permissions, speech
-  helper and rendering were not exercised interactively in this bundle.
+  every upgrade.
 - Before tagging a release, the README one-liner points at a tag that doesn't
   exist yet and fails; see `docs/releasing.md`.

@@ -126,7 +126,7 @@ fn select(provider: &str, model: Option<String>, device: SttDevice, io: &mut Io<
 }
 
 fn download(model_id: &str, io: &mut Io<'_>) -> Result<()> {
-    let (repo, native_target) = if let Some(size) = model_id.strip_prefix("mlx-") {
+    let native_target = if let Some(size) = model_id.strip_prefix("mlx-") {
         if model_storage::mlx_repo(size).is_none() {
             return fail(format!("unknown speech model: {model_id}"));
         }
@@ -136,24 +136,22 @@ fn download(model_id: &str, io: &mut Io<'_>) -> Result<()> {
         if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
             return fail(format!("{model_id} is only available on Apple Silicon."));
         }
-        let native =
-            setup_downloads::native_model("whisper-cpp", size).map_err(CliError::Failed)?;
-        (None, Some(native))
+        setup_downloads::native_model("whisper-cpp", size).map_err(CliError::Failed)?
     } else if model_id == "parakeet-v2" {
         if !factory::backend_available("parakeet") {
             return fail("parakeet runtime is not compiled into this build.");
         }
-        if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-            return fail(format!("{model_id} is only available on Apple Silicon."));
-        }
-        let native =
-            setup_downloads::native_model("parakeet-onnx", "parakeet").map_err(CliError::Failed)?;
-        (None, Some(native))
-    } else {
-        let Some(repo) = model_storage::python_catalog_repo(model_id) else {
+        setup_downloads::native_model("parakeet-onnx", "parakeet").map_err(CliError::Failed)?
+    } else if let Some(size) = model_id.strip_prefix("fw-") {
+        if model_storage::whisper_cpp_file(size).is_none() {
             return fail(format!("unknown speech model: {model_id}"));
-        };
-        (Some(repo), None)
+        }
+        if !factory::backend_available("whisper-cpp") {
+            return fail("whisper-cpp runtime is not compiled into this build.");
+        }
+        setup_downloads::native_model("whisper-cpp", size).map_err(CliError::Failed)?
+    } else {
+        return fail(format!("unknown speech model: {model_id}"));
     };
     let endpoint = env::var("HF_ENDPOINT").unwrap_or_else(|_| "https://huggingface.co".into());
     let cache = model_storage::hf_hub_cache(None);
@@ -161,7 +159,7 @@ fn download(model_id: &str, io: &mut Io<'_>) -> Result<()> {
     let terminal = std::io::stdout().is_terminal();
     let ascii = legacy_windows_console();
     let width = console_width(ascii);
-    let mut on_progress = |done, total| {
+    let on_progress = |done, total| {
         progress = Some((done, total));
         if terminal {
             let _ = write!(
@@ -172,17 +170,13 @@ fn download(model_id: &str, io: &mut Io<'_>) -> Result<()> {
             let _ = io.out.flush();
         }
     };
-    let result = if let Some(native) = native_target {
-        setup_downloads::download_native_model(&native, &cache, &endpoint, on_progress, ctrl_c())
-    } else {
-        setup_downloads::download_snapshot(
-            repo.as_deref().unwrap_or_default(),
-            &cache,
-            &endpoint,
-            &mut on_progress,
-            ctrl_c(),
-        )
-    };
+    let result = setup_downloads::download_native_model(
+        &native_target,
+        &cache,
+        &endpoint,
+        on_progress,
+        ctrl_c(),
+    );
     if terminal && progress.is_some() {
         write!(io.out, "\r\x1b[2K")?;
     }
