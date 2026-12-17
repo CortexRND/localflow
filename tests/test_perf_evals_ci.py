@@ -8,8 +8,12 @@ import subprocess
 import sys
 from pathlib import Path
 
-import pytest
-import yaml
+import sys as _sys
+from pathlib import Path as _Path
+for _p in (str(_Path(__file__).resolve().parent), str(_Path(__file__).resolve().parents[1])):
+    if _p not in _sys.path:
+        _sys.path.insert(0, _p)
+import _unit
 
 from evals.perf import ci_report
 from evals.perf.ci_report import (
@@ -66,7 +70,7 @@ WARN_SLOWER = [130.0, 131.0, 129.0, 130.0, 130.5]  # +30 %: noisy warn
 FAIL_SLOWER = [250.0, 251.0, 249.0, 250.0, 250.5]  # 2.5x: hard block
 
 
-@pytest.fixture
+@_unit.fixture
 def pass_entry(tmp_path):
     return _write_compare(tmp_path, "python", _result("python", BASE), _result("python", SAME))
 
@@ -214,9 +218,9 @@ def test_parse_entry_note_file(tmp_path):
     assert entry["note"] == "from file, with comma"
 
 
-@pytest.mark.parametrize("spec", ["runtime=go", "candidate=x.json", "runtime=rust,bogus=1", "runtime=rust,oops"])
+@_unit.mark.parametrize("spec", ["runtime=go", "candidate=x.json", "runtime=rust,bogus=1", "runtime=rust,oops"])
 def test_parse_entry_rejects_bad_specs(spec):
-    with pytest.raises(ValueError):
+    with _unit.raises(ValueError):
         parse_entry(spec)
 
 
@@ -319,12 +323,12 @@ def test_stt_stdlib_check_covers_ci_report():
 # --------------------------------------------------------------------------
 
 
-@pytest.fixture(scope="module")
+@_unit.fixture(scope="module")
 def wf() -> dict:
-    return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    return _unit.parse_yaml(WORKFLOW.read_text(encoding="utf-8"))
 
 
-@pytest.fixture(scope="module")
+@_unit.fixture(scope="module")
 def steps(wf) -> list[dict]:
     return wf["jobs"]["smoke"]["steps"]
 
@@ -482,3 +486,5 @@ def test_workflow_gate_is_last_and_reads_status(steps):
 def test_workflow_does_not_touch_other_workflows():
     for name in ("rust-bench.yml", "rust.yml"):
         assert "perf-evals" not in (REPO_ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
+
+_unit.register(globals())

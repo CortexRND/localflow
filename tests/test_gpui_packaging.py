@@ -29,12 +29,16 @@ import tomllib
 import zipfile
 from pathlib import Path
 
-import pytest
-
+import sys as _sys
+from pathlib import Path as _Path
+for _p in (str(_Path(__file__).resolve().parent), str(_Path(__file__).resolve().parents[1])):
+    if _p not in _sys.path:
+        _sys.path.insert(0, _p)
+import _unit
 ROOT = Path(__file__).resolve().parents[1]
 BASH = shutil.which("bash") if os.name != "nt" else None
-pytestmark = pytest.mark.skipif(BASH is None, reason="requires Bash")
-LINUX_ONLY = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the Linux builder uses GNU tar")
+pytestmark = _unit.mark.skipif(BASH is None, reason="requires Bash")
+LINUX_ONLY = _unit.mark.skipif(not sys.platform.startswith("linux"), reason="the Linux builder uses GNU tar")
 # Linux/Windows stay previews with their own identity; on macOS the GPUI app is
 # the default LocalFlow.app (contracts C1/C2 in .claude-task/plan.md).
 PREVIEW_ID = "com.cortexrnd.localflow.desktop-preview"
@@ -85,6 +89,13 @@ def program(m, version):
         '  *) exit 2 ;;',
         "esac", ""])
 
+def companion_program(m, exe_name):
+    return "\n".join([
+        "#!/bin/sh", "# FAKE " + json.dumps(m),
+        'if [ "$1" = "--help" ]; then echo "' + exe_name + ' help"; exit 0; fi',
+        'if [ "$#" -eq 0 ]; then cat >/dev/null; exit 0; fi',
+        "exit 0", ""])
+
 if name == "uname":
     print(os.environ["FAKE_OS"] if a == ["-s"] else os.environ["FAKE_ARCH"])
 elif name == "cargo":
@@ -95,6 +106,22 @@ elif name == "cargo":
         version = os.environ.get("FAKE_VERSION", os.environ["REAL_VERSION"])
         mac = os.environ["FAKE_OS"] == "Darwin"
         win = os.environ["FAKE_OS"].startswith("MINGW")
+        if "localflow-mcp" in a:
+            if win:
+                lf_meta = {"imports": ["KERNEL32.dll", "sherpa-onnx-c-api.dll"], "format": "COFF-x86-64"}
+                mcp_meta = {"imports": ["KERNEL32.dll"], "format": "COFF-x86-64"}
+            elif mac:
+                minos = os.environ.get("MACOSX_DEPLOYMENT_TARGET", "13.0")
+                lf_meta = {"rpaths": ["@loader_path"], "deps": ["/build/target/release/libsherpa-onnx-c-api.dylib", "/usr/lib/libSystem.B.dylib"], "weak": [], "minos": minos}
+                mcp_meta = {"rpaths": [], "deps": ["/usr/lib/libSystem.B.dylib"], "weak": [], "minos": minos}
+            else:
+                lf_meta = {"needed": ["libsherpa-onnx-c-api.so", "libasound.so.2", "libc.so.6"], "runpath": "$ORIGIN:$ORIGIN/..:$ORIGIN/../lib", "verneed": ["GLIBC_2.35"]}
+                mcp_meta = {"needed": ["libc.so.6"], "runpath": "", "verneed": ["GLIBC_2.35"]}
+            for bname, bmeta in (("lf.exe" if win else "lf", lf_meta), ("localflow-mcp.exe" if win else "localflow-mcp", mcp_meta)):
+                p = release / bname
+                p.write_text(companion_program(bmeta, bname))
+                p.chmod(0o755)
+            sys.exit(0)
         ext = "dylib" if mac else "dll" if win else "so"
         if win:
             libs = ["sherpa-onnx-c-api", "sherpa-onnx-cxx-api", "onnxruntime", "onnxruntime_providers_shared"]
@@ -298,7 +325,7 @@ def _calls(env) -> list[list[str]]:
     return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
 
-@pytest.fixture
+@_unit.fixture
 def fake(tmp_path: Path):
     """Return (home, env) with fake native tools first on PATH."""
     tools = tmp_path / "tools"
@@ -369,19 +396,23 @@ def test_linux_builder_bundles_verifies_and_records_the_abi(fake, tmp_path):
     assert manifest["system_libraries"].split() == sorted(
         (set(LINUX_BIN_NEEDED) | {"libpthread.so.0"}) - {"libsherpa-onnx-c-api.so"})
     assert manifest["files"] == files
-    assert {"bin/lf-desktop", "lib/libsherpa-onnx-c-api.so", "lib/libonnxruntime.so",
+    assert {"bin/lf-desktop", "bin/lf", "bin/localflow-mcp", "lib/libsherpa-onnx-c-api.so", "lib/libonnxruntime.so",
             "lib/libsherpa-onnx-cxx-api.so", "share/icons/localflow-preview.png", "README.txt"} <= set(files)
     assert "Exec=localflow-preview\n" in entry and "--engine" not in entry
     calls = _calls(env)
     builds = [c for c in calls if c[:2] == ["cargo", "build"]]
-    assert builds == [["cargo", "build", "--manifest-path", str(ROOT / "rust/lf-desktop/Cargo.toml"), "--locked",
-                       "--release", "--features", "runtime", "--bin", "lf-desktop"]]
+    assert builds == [
+        ["cargo", "build", "--manifest-path", str(ROOT / "rust/lf-desktop/Cargo.toml"), "--locked",
+         "--release", "--features", "runtime", "--bin", "lf-desktop"],
+        ["cargo", "build", "--manifest-path", str(ROOT / "rust/Cargo.toml"), "--locked",
+         "--release", "-p", "lf", "--bin", "lf", "-p", "localflow-mcp", "--bin", "localflow-mcp"],
+    ]
     # The extracted copy was smoke-tested: version, help, sandbox refusal, helper EOF.
     assert not [c for c in calls if c[0] == "patchelf"]
 
 
 @LINUX_ONLY
-@pytest.mark.parametrize("fault,message", [
+@_unit.mark.parametrize("fault,message", [
     ("MISSING_ORT", "libonnxruntime.so is missing"),
     ("BAD_NEEDED", "needs libunbundled.so.1"),
     ("BAD_RUNPATH", "search path is '/build/target/release'"),
@@ -406,7 +437,7 @@ def test_linux_builder_fails_closed_and_keeps_the_previous_output(fake, tmp_path
     assert sorted(p.name for p in out.iterdir()) == [previous.name], "no staging left behind"
 
 
-@pytest.fixture
+@_unit.fixture
 def windows(fake, tmp_path):
     """The fake environment as Git Bash on Windows x64, with a fake System32."""
     home, env = fake
@@ -436,7 +467,8 @@ def test_windows_builder_zips_a_flat_static_crt_folder_and_verifies_it(windows, 
                  for n in names if not n.endswith("/") and not n.endswith("/MANIFEST.json")}
         readme = archive.read("LocalFlow Preview/README.txt").decode()
     assert all(n == "LocalFlow Preview/" or n.startswith("LocalFlow Preview/") for n in names)
-    assert sorted(files) == ["README.txt", "lf-desktop.exe", "onnxruntime.dll", "onnxruntime_providers_shared.dll",
+    assert sorted(files) == ["README.txt", "lf-desktop.exe", "lf.exe", "localflow-mcp.exe",
+                             "onnxruntime.dll", "onnxruntime_providers_shared.dll",
                              "sherpa-onnx-c-api.dll", "sherpa-onnx-cxx-api.dll"]
     assert manifest["files"] == files
     assert (manifest["name"], manifest["version"], manifest["os"], manifest["arch"]) == (
@@ -447,9 +479,12 @@ def test_windows_builder_zips_a_flat_static_crt_folder_and_verifies_it(windows, 
         "api-ms-win-core-synch-l1-2-0.dll", "d3d11.dll", "kernel32.dll", "user32.dll"]
     assert "install.ps1" in readme and "Visual C++ Redistributable" in readme
     calls = _calls(env)
-    assert [c for c in calls if c[:2] == ["cargo", "build"]] == [[
-        "cargo", "build", "--manifest-path", str(ROOT / "rust/lf-desktop/Cargo.toml"), "--locked",
-        "--release", "--features", "runtime", "--bin", "lf-desktop"]]
+    assert [c for c in calls if c[:2] == ["cargo", "build"]] == [
+        ["cargo", "build", "--manifest-path", str(ROOT / "rust/lf-desktop/Cargo.toml"), "--locked",
+         "--release", "--features", "runtime", "--bin", "lf-desktop"],
+        ["cargo", "build", "--manifest-path", str(ROOT / "rust/Cargo.toml"), "--locked",
+         "--release", "-p", "lf", "--bin", "lf", "-p", "localflow-mcp", "--bin", "localflow-mcp"],
+    ]
     # The extracted copy was inspected and smoke-tested, not the build tree.
     inspected = [Path(c[-1]) for c in calls if c[0] == "llvm-readobj"]
     assert {p.name for p in inspected} == set(files) - {"README.txt"}
@@ -473,7 +508,7 @@ def test_windows_builder_links_the_crt_statically(windows, tmp_path):
 
 
 @LINUX_ONLY
-@pytest.mark.parametrize("fault,message", [
+@_unit.mark.parametrize("fault,message", [
     ("MISSING_ORT", "onnxruntime.dll is missing"),
     ("VC_RUNTIME", "lf-desktop.exe needs vcruntime140.dll (the Visual C++ runtime)"),
     ("BAD_IMPORT", "lf-desktop.exe needs libomp140.x86_64.dll, which is neither bundled nor a Windows system DLL"),
@@ -598,7 +633,7 @@ def _mac_env(env, arch="arm64"):
 
 
 @LINUX_ONLY
-@pytest.mark.parametrize("mask", ["027", "077"])
+@_unit.mark.parametrize("mask", ["027", "077"])
 def test_macos_verifier_keeps_archive_modes_under_a_restrictive_umask(fake, tmp_path, mask):
     # The helper must be exactly 755; extracting without -p would apply the
     # caller's umask (0750/0700) and fail a good archive.
@@ -616,7 +651,7 @@ def test_macos_verifier_keeps_archive_modes_under_a_restrictive_umask(fake, tmp_
 
 
 @LINUX_ONLY
-@pytest.mark.parametrize("arch", ["arm64", "x86_64"])
+@_unit.mark.parametrize("arch", ["arm64", "x86_64"])
 def test_macos_builder_relocates_signs_and_ships_the_default_app_identity(fake, tmp_path, arch):
     _, env = fake
     env = _mac_env(env, arch)
@@ -649,7 +684,8 @@ def test_macos_builder_relocates_signs_and_ships_the_default_app_identity(fake, 
         assert plist[key], key
     files = sorted(str(p.relative_to(app)) for p in app.rglob("*") if p.is_file())
     assert files == ["Contents/Frameworks/libonnxruntime.dylib", "Contents/Frameworks/libsherpa-onnx-c-api.dylib",
-                     "Contents/Info.plist", "Contents/MacOS/lf-desktop", "Contents/Resources/LocalFlow.icns",
+                     "Contents/Info.plist", "Contents/MacOS/lf", "Contents/MacOS/lf-desktop",
+                     "Contents/MacOS/localflow-mcp", "Contents/Resources/LocalFlow.icns",
                      "Contents/Resources/macos_launchagent.sh", "Contents/_CodeSignature/CodeResources"]
     assert (app / "Contents/Resources/LocalFlow.icns").read_bytes() == (ROOT / "packaging/macos/LocalFlow.icns").read_bytes()
     # The login-agent helper, byte-identical to the checkout's script.
@@ -674,7 +710,7 @@ def test_macos_builder_relocates_signs_and_ships_the_default_app_identity(fake, 
 
 
 @LINUX_ONLY
-@pytest.mark.parametrize("faults,ort_minos,expected", [
+@_unit.mark.parametrize("faults,ort_minos,expected", [
     ((), "13.3", "13.3"),          # a bundled dylib's own minimum is the highest
     ((), "10.15", "13.0"),         # the deployment floor (ScreenCaptureKit audio capture API)
     (("WEAK_SCK",), "10.15", "13.0"),  # a weak link is not listed as strongly linked
@@ -697,7 +733,7 @@ def test_macos_minimum_covers_strongly_linked_frameworks(fake, tmp_path, faults,
 
 
 @LINUX_ONLY
-@pytest.mark.parametrize("weak,expected", [(False, "12.3"), (True, "11.0")])
+@_unit.mark.parametrize("weak,expected", [(False, "12.3"), (True, "11.0")])
 def test_macos_minimum_counts_only_strongly_linked_framework_introductions(fake, tmp_path, weak, expected):
     # The minimum helper alone: an 11.0 image linking ScreenCaptureKit strongly
     # needs 12.3 (framework introduction); weakly linked, it does not.
@@ -740,7 +776,7 @@ def test_macos_build_that_ignores_the_deployment_target_fails_closed(fake, tmp_p
     assert (out / _asset("macos-arm64")).read_text() == "previous release"
 
 
-@pytest.mark.parametrize("target,ok", [
+@_unit.mark.parametrize("target,ok", [
     ("11.0", False), ("12.2", False), ("banana", False),
     # 12.3 introduced the ScreenCaptureKit framework but not the audio capture
     # API lf-meetings configures unconditionally, so it is not enough.
@@ -781,7 +817,7 @@ def test_builder_deployment_floor_covers_the_screencapturekit_audio_api():
 
 
 @LINUX_ONLY
-@pytest.mark.parametrize("fault", ["MISSING_ORT", "BAD_DEP", "FAIL_VERIFY"])
+@_unit.mark.parametrize("fault", ["MISSING_ORT", "BAD_DEP", "FAIL_VERIFY"])
 def test_macos_builder_failures_keep_the_previous_output(fake, tmp_path, fault):
     _, env = fake
     out = tmp_path / "out"
@@ -878,7 +914,7 @@ MAC_VERIFY_REJECTIONS = {
 
 
 @LINUX_ONLY
-@pytest.mark.parametrize("case", sorted(MAC_VERIFY_REJECTIONS))
+@_unit.mark.parametrize("case", sorted(MAC_VERIFY_REJECTIONS))
 def test_macos_verifier_requires_the_default_app_layout(fake, tmp_path, case):
     _, env = fake
     env = _mac_env(env)
@@ -1159,7 +1195,7 @@ REJECTIONS = {
 }
 
 
-@pytest.mark.parametrize("case", sorted(REJECTIONS))
+@_unit.mark.parametrize("case", sorted(REJECTIONS))
 def test_installer_rejects_unsafe_or_inconsistent_archives_without_changes(fake, tmp_path, case):
     home, env = fake
     _install_old(env, tmp_path)
@@ -1237,7 +1273,7 @@ def test_installer_refuses_foreign_destinations_and_never_removes_them(fake, tmp
     assert entry.read_text() == "[Desktop Entry]\nName=Someone else\n"
 
 
-@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root ignores directory permissions")
+@_unit.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root ignores directory permissions")
 def test_installer_rolls_back_when_the_swap_fails(fake, tmp_path):
     home, env = fake
     _install_old(env, tmp_path)
@@ -1315,7 +1351,7 @@ def test_failed_recovery_keeps_the_backup_and_says_where_it_is(fake, tmp_path):
     assert os.readlink(link) == str(tree / "bin/lf-desktop")
 
 
-@pytest.mark.parametrize("partial", [False, True])
+@_unit.mark.parametrize("partial", [False, True])
 def test_a_failed_backup_of_the_previous_state_changes_nothing(fake, tmp_path, partial):
     # Backing up the existing desktop entry fails (optionally after writing a
     # truncated copy). Nothing has been replaced yet, so the failure must not
@@ -1346,7 +1382,7 @@ def test_a_failed_backup_of_the_previous_state_changes_nothing(fake, tmp_path, p
     assert "previous state was restored" not in result.stderr, "nothing had been changed to restore"
 
 
-@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root ignores directory permissions")
+@_unit.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root ignores directory permissions")
 def test_failed_fresh_install_leaves_nothing_behind(fake, tmp_path):
     home, env = fake
     archive = _linux_archive(tmp_path)
@@ -1438,8 +1474,8 @@ def _old_mac_preview_archive(tmp_path: Path) -> Path:
     return _write_tar(folder / f"LocalFlow-Preview-{VERSION}-macos-arm64.tar.gz", entries)
 
 
-@pytest.mark.parametrize("arch", ["arm64", "x86_64"])
-@pytest.mark.parametrize("source", ["archive", "release"])
+@_unit.mark.parametrize("arch", ["arm64", "x86_64"])
+@_unit.mark.parametrize("source", ["archive", "release"])
 def test_macos_install_is_refused_and_changes_nothing(fake, tmp_path, arch, source):
     home, env = fake
     env.update(FAKE_OS="Darwin", FAKE_ARCH=arch)
@@ -1482,7 +1518,7 @@ def test_macos_uninstall_removes_only_an_owned_preview_bundle(fake, tmp_path):
         assert path.read_text() == text
 
 
-@pytest.mark.parametrize("bundle_id", ["com.example.other", APP_ID])
+@_unit.mark.parametrize("bundle_id", ["com.example.other", APP_ID])
 def test_macos_uninstall_refuses_a_foreign_bundle(fake, tmp_path, bundle_id):
     home, env = fake
     env.update(FAKE_OS="Darwin", FAKE_ARCH="arm64")
@@ -1589,7 +1625,7 @@ PUBLISH_FAULTS = {
 }
 
 
-@pytest.mark.parametrize("fault", [None, *sorted(PUBLISH_FAULTS)])
+@_unit.mark.parametrize("fault", [None, *sorted(PUBLISH_FAULTS)])
 def test_preview_assets_stage_exactly_the_native_set_or_fail_closed(fake, tmp_path, fault):
     _, env = fake
     work = _publish_tree(tmp_path)
@@ -1679,7 +1715,7 @@ APP_ASSET_FAULTS = {
 }
 
 
-@pytest.mark.parametrize("fault", [None, *sorted(APP_ASSET_FAULTS)])
+@_unit.mark.parametrize("fault", [None, *sorted(APP_ASSET_FAULTS)])
 def test_mac_app_assets_stage_exactly_the_two_archives_or_fail_closed(fake, tmp_path, fault):
     _, env = fake
     work = _publish_tree(tmp_path)
@@ -1797,7 +1833,7 @@ def _sums(path: Path) -> dict[str, str]:
     return entries
 
 
-@pytest.mark.parametrize("fault", [None, "release-exists"])
+@_unit.mark.parametrize("fault", [None, "release-exists"])
 def test_release_step_uploads_exactly_the_c7_assets_as_a_draft_then_publishes(fake, tmp_path, fault):
     result, work, calls = _run_release_step(fake, tmp_path, fault)
     assert result.returncode == 0, result.stderr + result.stdout
@@ -1841,7 +1877,7 @@ def test_release_step_never_rewrites_a_published_release(fake, tmp_path):
     assert not [c for c in calls if c[:2] in (["release", "create"], ["release", "upload"], ["release", "edit"])], calls
 
 
-@pytest.mark.parametrize("fault", ["missing", "tampered", "wrong-root", "preview-tampered", "missing-dmg"])
+@_unit.mark.parametrize("fault", ["missing", "tampered", "wrong-root", "preview-tampered", "missing-dmg"])
 def test_release_step_fails_closed_before_creating_or_uploading(fake, tmp_path, fault):
     result, _, calls = _run_release_step(fake, tmp_path, fault)
     assert result.returncode != 0, result.stdout
@@ -1974,5 +2010,5 @@ def test_release_wiring_is_one_tag_only_job_after_every_package():
         if script.startswith("scripts/"):
             assert installers.count(f"- {script}\n") == 2, script
     assert installers.count("- tests/test_gpui_packaging.py\n") == 2
-    ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-    assert "tests/test_gpui_packaging.py" in ci
+
+_unit.register(globals())

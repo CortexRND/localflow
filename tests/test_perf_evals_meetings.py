@@ -18,8 +18,12 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-import pytest
-
+import sys as _sys
+from pathlib import Path as _Path
+for _p in (str(_Path(__file__).resolve().parent), str(_Path(__file__).resolve().parents[1])):
+    if _p not in _sys.path:
+        _sys.path.insert(0, _p)
+import _unit
 from evals.perf import (
     compare_results,
     load_policy,
@@ -44,7 +48,7 @@ QUALITY = ("M5", "M6", "M7", "M8", "M9", "M10")
 LOG_PATH = "/sim/vault/log.md"
 
 
-@pytest.fixture(autouse=True)
+@_unit.fixture(autouse=True)
 def _clean_env(monkeypatch):
     for var in ("LF_PERF_MEETING_RUN_DIR", "LF_PERF_MEETING_OUT", "LF_PERF_OLLAMA_URL",
                 "LF_PERF_OLLAMA_MODEL", "LF_PERF_PYTHON", "SIM_SUT", "SIM_LLM_URL", "SIM_LLM_MODEL",
@@ -58,13 +62,13 @@ def _clean_env(monkeypatch):
 
 
 def _safe_title(title: str) -> str:
-    from localflow.meetings import _safe_title as safe
+    from evals.meeting_sim.gates import _safe_title as safe
 
     return safe(title)
 
 
 def _template_sections(name: str) -> list[str]:
-    from localflow.meeting_templates import resolve_template
+    from evals.meeting_sim.gates import resolve_template
 
     return resolve_template(name).section_names()
 
@@ -167,7 +171,7 @@ def _by_case(cases: list[dict]) -> dict[str, dict]:
     return {c["case"]: c for c in cases}
 
 
-@pytest.fixture(scope="module")
+@_unit.fixture(scope="module")
 def scored_run(tmp_path_factory) -> Path:
     run = write_run(tmp_path_factory.mktemp("meet") / "run")
     proc = run_gates_py(str(run), "--sut", str(REPO_ROOT))
@@ -185,7 +189,7 @@ def test_meetings_suite_is_registered():
     assert registry.get_suite("meetings") is meetings.run_meetings
 
 
-@pytest.mark.parametrize("path", [PERF_DIR / "adapters" / "meeting_gates.py", PERF_DIR / "suites" / "meetings.py"])
+@_unit.mark.parametrize("path", [PERF_DIR / "adapters" / "meeting_gates.py", PERF_DIR / "suites" / "meetings.py"])
 def test_modules_import_only_stdlib(path):
     tree = ast.parse(path.read_text(encoding="utf-8"))
     for node in ast.walk(tree):
@@ -307,7 +311,7 @@ def test_adapter_converts_real_gates_output(scored_run):
     assert timing["status"] == "ok" and timing["evidence"]["source"] == "driver_results"
     m = timing["metrics"]
     assert set(m) == set(mg.TIMING_METRICS)
-    assert m["stop_to_notes_ms"]["unit"] == "ms" and m["stop_to_notes_ms"]["median"] == pytest.approx(1150.0)
+    assert m["stop_to_notes_ms"]["unit"] == "ms" and m["stop_to_notes_ms"]["median"] == _unit.approx(1150.0)
     assert m["llm_calls_per_meeting"]["unit"] == "count"
     assert all(metric["better"] == "lower" for metric in m.values())
     assert len(m["llm_call_ms"]["samples"]) == sum(m["llm_calls_per_meeting"]["samples"])
@@ -328,13 +332,13 @@ def test_adapter_pooled_rate_wilson_and_failures():
                      M8={"status": "not exercised", "pass_count": "0/3", "pooled_k": 0, "pooled_n": 0})
     by = _by_case(mg.convert_gates(doc))
     m6 = by["meetings/gate/M6"]
-    assert m6["metrics"]["M6"]["value"] == pytest.approx(26 / 30, abs=1e-6)
+    assert m6["metrics"]["M6"]["value"] == _unit.approx(26 / 30, abs=1e-6)
     assert m6["evidence"]["wilson95"] == list(mg.wilson(26, 30))
     assert m6["evidence"]["verdict"] == "flaky"
     assert m6["evidence"]["failures"] == {"r2": ["pricing-review:churn-reason"]}
     assert m6["evidence"]["per_repeat"]["r2"] == 0.6
     m7 = by["meetings/gate/M7"]  # unsupported-number rate, lower is better
-    assert m7["metrics"]["M7"]["value"] == pytest.approx(0.1)
+    assert m7["metrics"]["M7"]["value"] == _unit.approx(0.1)
     assert m7["evidence"]["unsupported"] == 3 and m7["evidence"]["wilson95"] == list(mg.wilson(3, 30))
     m8 = by["meetings/gate/M8"]
     assert m8["status"] == "not_exercised" and "n=0" in m8["error"] and m8["metrics"] == {}
@@ -350,7 +354,7 @@ def test_wilson_matches_gates_py():
     assert mg.wilson(0, 0) == (None, None)
 
 
-@pytest.mark.parametrize("bad", [None, [], {"summary": "x"}, {"per_repeat": {}}])
+@_unit.mark.parametrize("bad", [None, [], {"summary": "x"}, {"per_repeat": {}}])
 def test_adapter_malformed_gates_doc_fails_every_gate(bad):
     cases = mg.convert_gates(bad)
     assert len(cases) == len(mg.GATES) == 14 and all(c["status"] == "failed" and c["error"] for c in cases)
@@ -386,7 +390,7 @@ def test_timings_fall_back_to_secs_and_gates_json():
     res.pop("timings")
     t, source = mg.driver_timings(res)
     assert source == "secs"
-    assert t["stop_to_notes_ms"] == pytest.approx(1200.0)
+    assert t["stop_to_notes_ms"] == _unit.approx(1200.0)
     assert len(t["chat_ms"]) == len(SCENARIOS[0]["chat"])  # restart chat excluded
     assert t["llm_calls_per_meeting"] == len(res["llm_calls"])
     case = mg.convert_timings(None, gates={"timings": {"stop_to_notes_ms": [5.0, 6.0], "chat_ms": []}})
@@ -420,7 +424,7 @@ def test_compare_identical_runs_pass(scored_run):
     assert all(r.verdict == "pass" for r in rows.values())
 
 
-@pytest.mark.parametrize(("gate", "value", "blocked"), [
+@_unit.mark.parametrize(("gate", "value", "blocked"), [
     ("M1", 0.98, True),    # exact gate must be 1.0
     ("M4", 0.8, True),
     ("M13", 1.0, False),
@@ -523,7 +527,7 @@ def test_rust_run_dir_env_is_adapted_as_rust(scored_run, monkeypatch, tmp_path):
 def _stub_seam(tmp_path: Path, fail: str = "") -> tuple[Path, Path]:
     """An executable stand-in for the Rust ``meeting_sim`` binary (same flags as driver.py)."""
     if sys.platform == "win32":
-        pytest.skip("shebang stub binary")
+        _unit.skip("shebang stub binary")
     cmd, fixtures = _stub_driver(tmp_path, fail=fail)
     for f in fixtures.glob("*.json"):
         res = json.loads(f.read_text())
@@ -544,17 +548,11 @@ def test_rust_without_ollama_is_not_exercised(tmp_path, monkeypatch):
     assert not (tmp_path / "out").exists() and not (fixtures / "calls.log").exists()
 
 
-def test_rust_without_model_or_gates_helpers_is_not_exercised(fake_ollama, tmp_path):
+def test_rust_without_model_is_not_exercised(fake_ollama, tmp_path):
     binary, _ = _stub_seam(tmp_path)
     srv = fake_ollama(["llama3.2:1b"])
     cases = meetings.run_meetings(_rust_ctx(tmp_path, meeting_sim_bin=str(binary), ollama_url=srv.url))
     assert all(c["status"] == "not_exercised" and "'llama3.2:3b' not available" in c["error"] for c in cases)
-    stub = tmp_path / "py"
-    stub.write_text(f"#!/bin/sh\nexec {sys.executable} -I -S \"$@\"\n")
-    stub.chmod(0o755)
-    cases = meetings.run_meetings(_rust_ctx(tmp_path, meeting_sim_bin=str(binary), ollama_url=srv.url,
-                                            llm_model="llama3.2:1b", python=str(stub), sut=str(tmp_path)))
-    assert all(c["status"] == "not_exercised" and "cannot import gates.py helpers" in c["error"] for c in cases)
 
 
 def test_rust_live_run_with_stub_seam_and_real_gates(fake_ollama, tmp_path, monkeypatch):
@@ -612,13 +610,12 @@ def _closed_port_url() -> str:
     return f"http://127.0.0.1:{port}"
 
 
-def test_python_without_ollama_is_not_exercised(monkeypatch, tmp_path):
-    monkeypatch.setenv("LF_PERF_OLLAMA_URL", _closed_port_url())
+def test_python_live_is_retired_and_not_exercised(monkeypatch, tmp_path):
     monkeypatch.setenv("LF_PERF_MEETING_OUT", str(tmp_path / "out"))
-    cases = meetings.run_meetings(_ctx(tier="nightly", ollama_timeout_s=0.5))
+    cases = meetings.run_meetings(_ctx("python", tier="nightly", ollama_timeout_s=0.5))
     _valid(cases)
     assert len(cases) == len(mg.GATES) + 1
-    assert all(c["status"] == "not_exercised" and "Ollama not reachable" in c["error"] for c in cases)
+    assert all(c["status"] == "not_exercised" and c["error"] == meetings.PYTHON_RETIRED_REASON for c in cases)
     assert not (tmp_path / "out").exists()
 
 
@@ -659,7 +656,7 @@ class _FakeOllama:
         self.server.server_close()
 
 
-@pytest.fixture
+@_unit.fixture
 def fake_ollama():
     servers = []
 
@@ -672,39 +669,28 @@ def fake_ollama():
         s.close()
 
 
-def test_model_matching_and_missing_model(fake_ollama):
+def test_model_matching_and_missing_model(fake_ollama, tmp_path):
     assert meetings.model_available(["llama3.2:3b"], "llama3.2:3b")
     assert meetings.model_available(["qwen:latest"], "qwen")
     assert meetings.model_available(["qwen"], "qwen:latest")
     assert not meetings.model_available(["llama3.2:1b"], "llama3.2:3b")
     srv = fake_ollama(["llama3.2:1b"])
-    cases = meetings.run_meetings(_ctx(ollama_url=srv.url))
+    binary, _ = _stub_seam(tmp_path)
+    cases = meetings.run_meetings(_rust_ctx(tmp_path, meeting_sim_bin=str(binary), ollama_url=srv.url))
     assert all(c["status"] == "not_exercised" and "'llama3.2:3b' not available" in c["error"] for c in cases)
     assert meetings.ollama_status(srv.url, "llama3.2:1b") == (True, "ok")
-
-
-def test_missing_product_deps_is_not_exercised(fake_ollama, tmp_path):
-    srv = fake_ollama(["llama3.2:3b"])
-    # An interpreter with nothing installed: isolated mode, no site-packages.
-    stub = tmp_path / "py"
-    stub.write_text(f"#!/bin/sh\nexec {sys.executable} -I -S \"$@\"\n")
-    stub.chmod(0o755)
-    if sys.platform == "win32":
-        pytest.skip("shell stub interpreter")
-    cases = meetings.run_meetings(_ctx(ollama_url=srv.url, python=str(stub)))
-    assert all(c["status"] == "not_exercised" and "lacks meeting-sim dependencies" in c["error"] for c in cases)
 
 
 def test_plan_repeats_and_scenarios():
     assert meetings.plan_repeats("smoke") == 1
     assert meetings.plan_repeats("nightly") == 3
     assert meetings.plan_repeats("smoke", "2") == 2
-    with pytest.raises(ValueError):
+    with _unit.raises(ValueError):
         meetings.plan_repeats("smoke", 0)
     ids = [s["id"] for s in meetings.plan_scenarios(SCENARIOS, "eng-standup, pricing-review")]
     assert ids == ["eng-standup", "pricing-review"]
     assert len(meetings.plan_scenarios(SCENARIOS)) == len(SCENARIOS)
-    with pytest.raises(ValueError):
+    with _unit.raises(ValueError):
         meetings.plan_scenarios(SCENARIOS, ["nope"])
 
 
@@ -740,31 +726,31 @@ def _stub_driver(tmp_path: Path, fail: str = "") -> tuple[list[str], Path]:
 def test_live_run_with_stub_driver_and_real_gates(tmp_path):
     cmd, fixtures = _stub_driver(tmp_path)
     out = tmp_path / "out"
-    cases = meetings.run_meetings(_ctx(tier="nightly", driver_cmd=cmd, output_dir=str(out), repeats=2,
+    cases = meetings.run_meetings(_ctx("rust", tier="nightly", driver_cmd=cmd, output_dir=str(out), repeats=2,
                                        ollama_url="http://ollama.test:1", llm_model="m:1"))
-    _valid(cases)
+    _valid(cases, "rust")
     by = _by_case(cases)
     assert all(c["status"] == "ok" for c in cases), [c for c in cases if c["status"] != "ok"]
     assert json.loads((out / "gates.json").read_text())["summary"]["M2"]["pass_count"] == "2/2"
     assert sorted(p.parent.parent.name for p in out.glob("r*/results/*.json")) == ["r1"] * len(SCENARIOS) + ["r2"] * len(SCENARIOS)
     calls = (fixtures / "calls.log").read_text().splitlines()
     assert len(calls) == 2 * len(SCENARIOS) and all(c.endswith("http://ollama.test:1 m:1 True") for c in calls)
-    ev = by["meetings/timings/python"]["evidence"]
+    ev = by["meetings/timings/rust"]["evidence"]
     assert ev["repeats"] == 2 and ev["driver_failures"] == [] and ev["llm_model"] == "m:1"
     assert "MATRIX_DONE" in (out / "matrix.log").read_text()
 
 
 def test_live_run_scenario_subset_and_driver_failure(tmp_path):
     cmd, _ = _stub_driver(tmp_path, fail="one-on-one")
-    cases = meetings.run_meetings(_ctx(driver_cmd=cmd, output_dir=str(tmp_path / "out"),
+    cases = meetings.run_meetings(_ctx("rust", driver_cmd=cmd, output_dir=str(tmp_path / "out"),
                                        scenarios="pricing-review,one-on-one"))
-    _valid(cases)
+    _valid(cases, "rust")
     by = _by_case(cases)
     m1 = by["meetings/gate/M1"]
     assert m1["metrics"]["M1"]["value"] == 0.5  # the failed scenario counts against M1
     assert m1["evidence"]["failures"] == {"r1": ["one-on-one:missing"]}
     assert by["meetings/gate/M12"]["status"] == "not_exercised"
-    failures = by["meetings/timings/python"]["evidence"]["driver_failures"]
+    failures = by["meetings/timings/rust"]["evidence"]["driver_failures"]
     assert [f["scenario"] for f in failures] == ["one-on-one"] and "boom" in failures[0]["tail"]
     rows, _report = _verdicts(cases, cases)
     assert rows[("meetings/gate/M1", "M1")].blocking
@@ -772,8 +758,8 @@ def test_live_run_scenario_subset_and_driver_failure(tmp_path):
 
 def test_live_run_every_driver_failing_is_failed(tmp_path):
     cmd = [sys.executable, "-c", "import sys; sys.exit('nope')"]
-    cases = meetings.run_meetings(_ctx(driver_cmd=cmd, output_dir=str(tmp_path / "out"), scenarios="eng-standup"))
-    _valid(cases)
+    cases = meetings.run_meetings(_ctx("rust", driver_cmd=cmd, output_dir=str(tmp_path / "out"), scenarios="eng-standup"))
+    _valid(cases, "rust")
     assert all(c["status"] == "failed" and "every driver run failed" in c["error"] for c in cases)
 
 
@@ -788,43 +774,13 @@ def test_cli_run_rust_smoke(tmp_path):
 
 
 # --------------------------------------------------------------------------
-# Real driver.py against a stub Ollama (needs the product deps)
-# --------------------------------------------------------------------------
-
-
-HAS_DRIVER_DEPS = all(importlib.util.find_spec(m) for m in meetings.PRODUCT_DEPS)
-
-
-@pytest.mark.skipif(not HAS_DRIVER_DEPS, reason=f"driver.py needs {', '.join(meetings.PRODUCT_DEPS)}")
-def test_real_driver_records_ms_timings(fake_ollama, tmp_path, monkeypatch):
-    srv = fake_ollama(["llama3.2:3b"])
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    out = tmp_path / "out"
-    cases = meetings.run_meetings(_ctx(ollama_url=srv.url, output_dir=str(out), scenarios="design-standup-nonotes",
-                                       timeout_s=300))
-    _valid(cases)
-    res = json.loads((out / "r1" / "results" / "design-standup-nonotes.json").read_text())
-    t = res["timings"]
-    assert t["summarize_ms"] == t["stop_to_notes_ms"] > 0
-    assert len(t["chat_ms"]) == len(SCENARIOS[4]["chat"])
-    assert t["llm_calls_count"] == len(res["llm_calls"]) == len(t["llm_call_ms"]) >= 1
-    assert all("ms" in c and "secs" in c for c in res["llm_calls"] + res["http"])
-    assert res["llm"] == {"url": srv.url, "model": "llama3.2:3b"}
-    assert not Path(res["tmp"]).exists()  # --cleanup
-    assert srv.prompts
-    assert _by_case(cases)["meetings/timings/python"]["status"] == "ok"
-
-
-# --------------------------------------------------------------------------
 # Real Rust seam (the meeting_sim example binary) against a stub Ollama
 # --------------------------------------------------------------------------
 
 RUST_SIM_BIN = meetings.rust_sim_binary(RunContext(tier="smoke", runtime="rust", repo_root=REPO_ROOT, options={}))
-HAS_GATES_HELPERS = meetings.gates_import_error(sys.executable, REPO_ROOT) is None
 
 
-@pytest.mark.skipif(RUST_SIM_BIN is None, reason=f"needs the Rust seam: {meetings.RUST_BUILD_HINT}")
-@pytest.mark.skipif(not HAS_GATES_HELPERS, reason="gates.py needs localflow.meetings importable")
+@_unit.mark.skipif(RUST_SIM_BIN is None, reason=f"needs the Rust seam: {meetings.RUST_BUILD_HINT}")
 def test_real_rust_seam_is_scored_by_gates(fake_ollama, tmp_path, monkeypatch):
     srv = fake_ollama(["llama3.2:3b"])
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
@@ -1005,23 +961,4 @@ def test_adapter_m14_dims_and_compare_blocks(scored_run):
     assert rows[("meetings/gate/M14", "M14")].blocking and report.blocked
 
 
-@pytest.mark.skipif(not HAS_DRIVER_DEPS, reason=f"driver.py needs {', '.join(meetings.PRODUCT_DEPS)}")
-def test_real_driver_diarized_scenario_labels_speakers(fake_ollama, tmp_path, monkeypatch):
-    """End to end: driver tone coding -> mock diarization collector -> Speaker k in the log."""
-    srv = fake_ollama(["llama3.2:3b"])
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    out = tmp_path / "out"
-    cases = meetings.run_meetings(_ctx(ollama_url=srv.url, output_dir=str(out), scenarios=DIARIZED_ID,
-                                       timeout_s=300))
-    _valid(cases)
-    res = json.loads((out / "r1" / "results" / f"{DIARIZED_ID}.json").read_text())
-    assert "**Speaker 3:**" in res["log_text"], res["log_text"]
-    stop = res["stop"][1]
-    assert stop["diarization"] == "ok"
-    assert sorted(s["label"] for s in stop["speakers"]) == ["Speaker 1", "Speaker 2", "Speaker 3"]
-    stats = res["diarization"]["stats"]
-    assert stats["dropped"] == stats["failed"] == 0 and stats["processed"] == stats["offered"] == 7
-    by = _by_case(cases)
-    for gate in ("M2", "M14"):
-        case = by[f"meetings/gate/{gate}"]
-        assert case["status"] == "ok" and case["metrics"][gate]["value"] == 1.0, case
+_unit.register(globals())

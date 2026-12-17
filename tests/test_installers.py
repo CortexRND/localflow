@@ -7,9 +7,12 @@ import subprocess
 import tomllib
 from pathlib import Path
 
-import pytest
-
-
+import sys as _sys
+from pathlib import Path as _Path
+for _p in (str(_Path(__file__).resolve().parent), str(_Path(__file__).resolve().parents[1])):
+    if _p not in _sys.path:
+        _sys.path.insert(0, _p)
+import _unit
 ROOT = Path(__file__).resolve().parents[1]
 INSTALL_SH = ROOT / "install.sh"
 
@@ -32,12 +35,12 @@ def _find_bash() -> str | None:
 BASH = _find_bash()
 
 
-@pytest.mark.skipif(BASH is None, reason="Bash is not installed")
+@_unit.mark.skipif(BASH is None, reason="Bash is not installed")
 def test_install_sh_passes_bash_syntax_check() -> None:
     subprocess.run([BASH, "-n", INSTALL_SH.name], check=True, cwd=ROOT)
 
 
-@pytest.mark.skipif(BASH is None, reason="Bash is not installed")
+@_unit.mark.skipif(BASH is None, reason="Bash is not installed")
 def test_install_sh_help_lists_supported_options() -> None:
     result = subprocess.run(
         [BASH, INSTALL_SH.name, "--help"],
@@ -60,19 +63,19 @@ def _ollama_options(tmp_path: Path, *args: str, **env: str) -> subprocess.Comple
     uname = tmp_path / "uname"
     uname.write_text("#!/bin/sh\necho Linux\n")
     uname.chmod(0o755)
-    preflight = INSTALL_SH.read_text(encoding="utf-8").split('\nPYTHON=""', 1)[0]
+    preflight = INSTALL_SH.read_text(encoding="utf-8").split("\nGIT_REF_INSTALLED=0", 1)[0]
     return subprocess.run(
         [BASH, "-c", preflight + '\nprintf "%s|%s" "$WITH_OLLAMA" "$OLLAMA_MODEL"',
          "install.sh", *args],
-        env={"PATH": f"{tmp_path}{os.pathsep}/usr/bin{os.pathsep}/bin", **env},
+        env={"HOME": str(tmp_path), "PATH": f"{tmp_path}{os.pathsep}/usr/bin{os.pathsep}/bin", **env},
         capture_output=True,
         text=True,
         check=False,
     )
 
 
-@pytest.mark.skipif(BASH is None or os.name == "nt", reason="needs a POSIX Bash")
-@pytest.mark.parametrize(
+@_unit.mark.skipif(BASH is None or os.name == "nt", reason="needs a POSIX Bash")
+@_unit.mark.parametrize(
     ("args", "env", "expected"),
     [
         ((), {}, "1|qwen2.5:1.5b"),
@@ -96,8 +99,8 @@ def test_install_sh_ollama_options(tmp_path: Path, args, env, expected) -> None:
     assert result.stdout == expected
 
 
-@pytest.mark.skipif(BASH is None or os.name == "nt", reason="needs a POSIX Bash")
-@pytest.mark.parametrize(
+@_unit.mark.skipif(BASH is None or os.name == "nt", reason="needs a POSIX Bash")
+@_unit.mark.parametrize(
     "args", [("--ollama-model",), ("--ollama-model", "--no-launch"), ("--ollama-model=",)],
 )
 def test_install_sh_ollama_model_needs_a_tag(tmp_path: Path, args) -> None:
@@ -118,7 +121,7 @@ def test_install_sh_ollama_provisioning_is_never_fatal() -> None:
     assert 'if [[ "$WITH_OLLAMA" -eq 1 ]]; then\n    provision_ollama || true\nfi' in script
 
 
-@pytest.mark.skipif(BASH is None, reason="Bash is not installed")
+@_unit.mark.skipif(BASH is None, reason="Bash is not installed")
 def test_install_sh_unknown_option_exits_two() -> None:
     result = subprocess.run(
         [BASH, INSTALL_SH.name, "--not-an-installer-option"],
@@ -135,8 +138,10 @@ def test_install_ps1_exposes_piped_install_options() -> None:
 
     assert "param(" in script
     assert "WithOllama" in script
+    assert "NoOllama" in script
     assert "NoLaunch" in script
-    assert "LOCALFLOW_REF" in script
+    assert "Uninstall" in script
+    assert "LOCALFLOW_RELEASE_BASE_URL" in script
 
 
 def test_install_ps1_does_not_call_exit() -> None:
@@ -149,16 +154,6 @@ def test_install_ps1_rejects_non_localflow_install_destination() -> None:
     script = (ROOT / "install.ps1").read_text(encoding="utf-8")
 
     assert "is not a LocalFlow install" in script
-
-
-def test_macos_permissions_extra_has_no_iokit_package() -> None:
-    extras = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))[
-        "project"
-    ]["optional-dependencies"]["macos-permissions"]
-
-    assert not any("iokit" in requirement.lower() for requirement in extras)
-    assert any(r.startswith("pyobjc-framework-AVFoundation") for r in extras)
-    assert any(r.startswith("pyobjc-framework-ApplicationServices") for r in extras)
 
 
 def test_windows_cmd_installer_downloads_and_runs_install_ps1() -> None:
@@ -194,10 +189,11 @@ def test_mac_installer_workflow_builds_validates_and_publishes() -> None:
 
 def test_mit_license_is_declared_in_project_metadata() -> None:
     license_text = (ROOT / "LICENSE").read_text(encoding="utf-8")
-    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))[
-        "project"
-    ]
+    workspace = tomllib.loads((ROOT / "rust" / "Cargo.toml").read_text(encoding="utf-8"))[
+        "workspace"
+    ]["package"]
 
     assert license_text.startswith("MIT License")
-    assert project["license"] == "MIT"
-    assert project["license-files"] == ["LICENSE"]
+    assert workspace["license"] == "MIT"
+
+_unit.register(globals())

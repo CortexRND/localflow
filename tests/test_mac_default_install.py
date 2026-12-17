@@ -23,13 +23,17 @@ import threading
 import tomllib
 from pathlib import Path
 
-import pytest
-
+import sys as _sys
+from pathlib import Path as _Path
+for _p in (str(_Path(__file__).resolve().parent), str(_Path(__file__).resolve().parents[1])):
+    if _p not in _sys.path:
+        _sys.path.insert(0, _p)
+import _unit
 ROOT = Path(__file__).resolve().parents[1]
 BASH = shutil.which("bash") if os.name != "nt" else None
-pytestmark = pytest.mark.skipif(BASH is None or shutil.which("curl") is None, reason="requires Bash and curl")
+pytestmark = _unit.mark.skipif(BASH is None or shutil.which("curl") is None, reason="requires Bash and curl")
 
-VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+VERSION = tomllib.loads((ROOT / "rust/Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["version"]
 APP_ID = "com.cortexrnd.localflow.app"
 PREVIEW_ID = "com.cortexrnd.localflow.desktop-preview"
 LABEL = "com.cortexrnd.localflow"
@@ -275,15 +279,9 @@ class Mac:
     def publish_source(self) -> None:
         src = self.root / "src" / f"localflow-{VERSION}"
         (src / "scripts").mkdir(parents=True)
-        (src / "pyproject.toml").write_text("[project]\nname = 'localflow'\n")
-        # The legacy build, reached only with LOCALFLOW_UI=legacy: records the
-        # call and writes an lf-hub bundle where install.sh asks.
-        build = src / "scripts/build_rust_app.sh"
-        build.write_text(
-            '#!/bin/bash\nset -euo pipefail\necho \'["build_rust_app.sh", "\'"$1"\'"]\' >> "$CALLS"\n'
-            'mkdir -p "$(dirname "$1")"\ncp -R "$LEGACY_TEMPLATE" "$1"\n'
-        )
-        build.chmod(0o755)
+        (src / "rust" / "lf-desktop").mkdir(parents=True)
+        (src / "rust" / "Cargo.toml").write_text("[workspace]\n[workspace.package]\nversion = '0.2.7'\n")
+        (src / "rust" / "lf-desktop" / "Cargo.toml").write_text('[package]\nname = "lf-desktop"\nversion = "0.2.7"\n')
         with tarfile.open(self.release / f"localflow-{VERSION}.tar.gz", "w:gz") as archive:
             archive.add(src, arcname=src.name)
 
@@ -352,7 +350,7 @@ class Mac:
         return found
 
 
-@pytest.fixture
+@_unit.fixture
 def mac(tmp_path: Path) -> Mac:
     return Mac(tmp_path)
 
@@ -375,7 +373,7 @@ def test_fresh_default_install_downloads_verifies_and_installs_the_app(mac):
     assert PERMISSIONS in result.stdout
     # Nothing replaced, so no backup; the release source is installed too.
     assert not mac.backup.exists()
-    assert (mac.home / ".localflow/app/pyproject.toml").is_file()
+    assert (mac.home / ".localflow/app/rust/Cargo.toml").is_file()
     urls = [next(a for a in c if a.startswith("file:")) for c in mac.downloads()]
     assert [u.rsplit("/", 1)[1] for u in urls] == [f"localflow-{VERSION}.tar.gz", "SHA256SUMS", "SHA256SUMS", _asset("arm64")]
     # No developer tool on the default path; the bundle was checked first.
@@ -391,7 +389,7 @@ def test_default_install_opens_the_app_unless_no_launch(mac):
     assert ["open", str(mac.app)] in mac.calls()
 
 
-@pytest.mark.parametrize("uname_arch,arm64,expected", [
+@_unit.mark.parametrize("uname_arch,arm64,expected", [
     ("arm64", "0", "arm64"), ("x86_64", "0", "x86_64"), ("x86_64", "1", "arm64"),
 ])
 def test_architecture_selection_including_rosetta(mac, uname_arch, arm64, expected):
@@ -400,12 +398,11 @@ def test_architecture_selection_including_rosetta(mac, uname_arch, arm64, expect
     _assert_default_app(mac, expected)
 
 
-def test_unsupported_architecture_fails_with_alternatives(mac):
+def test_unsupported_architecture_fails_cleanly(mac):
     before = mac.state()
     result = mac.run("--no-launch", FAKE_ARCH="ppc")
     assert result.returncode == 1
     assert "arm64 and x86_64 Macs only" in result.stderr
-    assert "LOCALFLOW_RUNTIME=python" in result.stderr
     assert mac.state() == before and not mac.leftovers()
 
 
@@ -523,7 +520,7 @@ def test_a_failure_after_stopping_the_app_reloads_its_agent(mac):
     mac.agent.chmod(0)
     try:
         if os.access(mac.agent, os.R_OK):
-            pytest.skip("running as root: an unreadable file stays readable")
+            _unit.skip("running as root: an unreadable file stays readable")
         result = mac.run("--no-launch", launchctl=True)
     finally:
         mac.agent.chmod(mode)
@@ -553,7 +550,7 @@ REJECTIONS = {
     "bundle-version": ({"info": {"CFBundleShortVersionString": "0.0.1"}}, "bundle version does not match"),
     "exe-version": ({"exe": {"version": "0.0.1"}}, "lf-desktop reports 'lf-desktop 0.0.1'"),
     "does-not-start": ({"exe": {"fail": True}}, "does not start on this Mac"),
-    "macos-too-old": ({"info": {"LSMinimumSystemVersion": "99.0"}}, "LocalFlow's default app needs macOS 99.0 or later; this Mac runs 15.1. Use LOCALFLOW_RUNTIME=python."),
+    "macos-too-old": ({"info": {"LSMinimumSystemVersion": "99.0"}}, "LocalFlow needs macOS 99.0 or later; this Mac runs 15.1."),
     "no-helper": ({}, "has no executable login-agent helper"),
     "no-plist": ({}, "has no Info.plist"),
     "extra-root": ({}, "has an unexpected member: Other.app"),
@@ -564,8 +561,8 @@ REJECTIONS = {
 }
 
 
-@pytest.mark.parametrize("fault", sorted(REJECTIONS))
-@pytest.mark.parametrize("existing", ["fresh", "lf-hub"])
+@_unit.mark.parametrize("fault", sorted(REJECTIONS))
+@_unit.mark.parametrize("existing", ["fresh", "lf-hub"])
 def test_every_rejection_leaves_the_previous_install_untouched(mac, fault, existing):
     changes, message = REJECTIONS[fault]
     files = _app_files(**changes)
@@ -626,7 +623,7 @@ def test_failure_after_the_swap_restores_the_previous_app_and_agent(mac):
     assert not mac.leftovers()
 
 
-@pytest.mark.parametrize("kind", ["symlink", "file", "foreign-id"])
+@_unit.mark.parametrize("kind", ["symlink", "file", "foreign-id"])
 def test_foreign_destination_is_refused_before_download(mac, kind):
     mac.app.parent.mkdir(parents=True)
     if kind == "symlink":
@@ -704,7 +701,7 @@ def test_rollback_to_a_python_app_restores_its_saved_agent(mac):
     assert mac.agent.read_bytes() == python_agent
 
 
-@pytest.mark.parametrize("fail_bootstrap", [False, True])
+@_unit.mark.parametrize("fail_bootstrap", [False, True])
 def test_rollback_to_a_python_app_reenables_and_loads_its_agent(mac, fail_bootstrap):
     # Turning start at login off leaves a `launchctl disable` override, and
     # launchd then refuses to bootstrap the agent: the restored agent is
@@ -738,7 +735,7 @@ def test_rollback_keeps_the_backup_preview_when_it_cannot_start(mac):
     mac.agent.chmod(0)
     try:
         if os.access(mac.agent, os.R_OK):
-            pytest.skip("running as root: an unreadable file stays readable")
+            _unit.skip("running as root: an unreadable file stays readable")
         result = mac.run("--rollback")
     finally:
         mac.agent.chmod(mode)
@@ -818,7 +815,7 @@ def test_local_archive_installs_with_its_sidecar_and_never_downloads_the_app(mac
     assert not [c for c in mac.downloads() if "macos" in " ".join(c)]
 
 
-@pytest.mark.parametrize("uname_arch,arm64,archive_arch", [
+@_unit.mark.parametrize("uname_arch,arm64,archive_arch", [
     ("arm64", "0", "x86_64"), ("x86_64", "1", "x86_64"), ("x86_64", "0", "arm64"),
 ])
 def test_local_archive_for_the_other_architecture_is_refused(mac, uname_arch, arm64, archive_arch):
@@ -833,7 +830,7 @@ def test_local_archive_for_the_other_architecture_is_refused(mac, uname_arch, ar
     assert mac.state() == before and not mac.leftovers()
 
 
-@pytest.mark.parametrize("sidecar", [None, "wrong"])
+@_unit.mark.parametrize("sidecar", [None, "wrong"])
 def test_local_archive_without_a_valid_sidecar_is_refused(mac, sidecar):
     mac.seed_hub()
     archive = _local_archive(mac, sidecar)
@@ -852,7 +849,7 @@ def test_checkout_install_without_xcode_fails_with_guidance(mac):
     result = mac.run("--no-launch", script=ROOT / "install.sh")
     assert result.returncode == 1, result.stdout
     assert "needs full Xcode" in result.stderr
-    assert "LOCALFLOW_APP_ARCHIVE" in result.stderr and "LOCALFLOW_RUNTIME=python" in result.stderr
+    assert "LOCALFLOW_APP_ARCHIVE" in result.stderr
     assert mac.state() == before and not mac.leftovers()
     assert not mac.downloads()
 
@@ -867,34 +864,29 @@ def test_legacy_ui_is_retired_and_rejected(mac):
     assert not mac.downloads()
 
 
-@pytest.mark.parametrize("value", ["legacy", "typo", "", "GPUI"])
-def test_ui_is_only_validated_for_the_macos_rust_runtime(value):
-    # Contract C5: LOCALFLOW_UI is ignored by the Python runtime and on Linux.
-    script = (ROOT / "install.sh").read_text(encoding="utf-8").split('\nPYTHON=""', 1)[0]
-    for system, runtime, status in (("Darwin", "python", 0), ("Linux", None, 0), ("Darwin", "rust", 2)):
-        env = {"PATH": "/usr/bin:/bin", "LOCALFLOW_UI": value, "FAKE_SYSTEM": system}
-        if runtime:
-            env["LOCALFLOW_RUNTIME"] = runtime
+@_unit.mark.parametrize("value", ["legacy", "typo", "", "GPUI"])
+def test_invalid_ui_is_rejected_on_all_platforms(value):
+    script = (ROOT / "install.sh").read_text(encoding="utf-8").split("\nGIT_REF_INSTALLED=0", 1)[0]
+    for system in ("Darwin", "Linux"):
+        env = {"HOME": "/tmp", "PATH": "/usr/bin:/bin", "LOCALFLOW_UI": value, "FAKE_SYSTEM": system}
         patched = script.replace('OS="$(uname -s)"', 'OS="$FAKE_SYSTEM"')
         result = subprocess.run([BASH, "-c", patched], env=env, capture_output=True, text=True, check=False)
-        assert result.returncode == status, (system, runtime, result.stderr)
-        if status:
-            assert (
-                f"Invalid LOCALFLOW_UI: {value} (expected gpui; the legacy AppKit app has been retired)."
-                in result.stderr
-            )
+        assert result.returncode == 2, (system, result.stderr)
+        assert (
+            f"Invalid LOCALFLOW_UI: {value} (expected gpui; the legacy AppKit app has been retired)."
+            in result.stderr
+        )
 
 
 # --- older macOS ---------------------------------------------------------------
 
-@pytest.mark.parametrize("system", ["11.7.10", "12.7"])
+@_unit.mark.parametrize("system", ["11.7.10", "12.7"])
 def test_macos_below_13_is_told_before_any_download(mac, system):
     mac.seed_hub()
     before = mac.state()
     result = mac.run("--no-launch", FAKE_MACOS=system, FAKE_NO_RAW="1" if system.startswith("11") else "")
     assert result.returncode == 1
-    assert (f"LocalFlow's default app needs macOS 13.0 or later; this Mac runs {system}. "
-            "Use LOCALFLOW_RUNTIME=python.") in result.stderr
+    assert f"LocalFlow needs macOS 13.0 or later; this Mac runs {system}." in result.stderr
     assert "is not the LocalFlow app" not in result.stderr and "bundle identifier" not in result.stderr
     assert not mac.downloads() and mac.state() == before and not mac.leftovers()
 
@@ -945,7 +937,7 @@ def test_uninstall_removes_an_owned_preview_but_never_a_foreign_one(mac):
     assert _tree(mac.preview) == foreign
 
 
-@pytest.mark.parametrize("value", ["typo", "GPUI"])
+@_unit.mark.parametrize("value", ["typo", "GPUI"])
 def test_an_invalid_ui_does_not_block_uninstall_or_rollback(mac, value):
     mac.seed_hub()
     assert mac.run("--no-launch").returncode == 0
@@ -990,3 +982,5 @@ def test_rollback_and_uninstall_cannot_be_combined(mac):
     result = mac.run("--rollback", "--uninstall")
     assert result.returncode == 2
     assert "cannot be combined" in result.stderr
+
+_unit.register(globals())

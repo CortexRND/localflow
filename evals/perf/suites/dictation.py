@@ -3,32 +3,29 @@
 Stdlib only; never imports ``localflow``. Two case groups, each reporting
 ``ok`` / ``failed`` / ``not_exercised`` rather than going missing:
 
-* ``text/<runtime>`` (every tier; cheap and deterministic, gates PRs): every
-  case of ``tests/fixtures/dictation_corpus.jsonl`` through the dictation
-  text pipeline (replacements -> spoken formatting -> hot phrases -> style),
-  the same steps as ``tests/test_rust_parity.py::test_dictation_corpus_pipeline``.
-  Python runs ``benches/py_dictation_text.py``; Rust drives the existing
-  ``rust/lf/examples/parity`` binary with ``{"op": "render", ...}`` requests.
+* ``text/rust`` (every tier; cheap and deterministic, gates PRs): every
+  case of ``tests/fixtures/dictation_corpus.jsonl`` through the Rust dictation
+  text pipeline (replacements -> spoken formatting -> hot phrases -> style)
+  via ``rust/lf/examples/parity`` with ``{"op": "render", ...}`` requests.
   ``parity`` reads one JSON array per process, so each timed pass is one
   process over ``repeat`` copies of the corpus and the median spawn cost of an
   empty batch is subtracted. Metrics: ``exact_match_rate`` (every output of
   every pass must equal the case's ``expected``), ``case_us`` (mean µs per
   case, one sample per pass) and ``corpus_ms`` (one corpus iteration, one
   sample per pass).
-* ``http/<runtime>/<model>`` (nightly/deep; on smoke only with option
+* ``http/rust/<model>`` (nightly/deep; on smoke only with option
   ``include_http`` or ``LF_PERF_DICTATION_HTTP=1``; never with ``skip_http`` /
-  ``LF_PERF_DICTATION_SKIP_HTTP=1``): starts ``lf serve`` or ``lf-rs serve``
-  on a temp config (``[stt] model``, cleanup off, free port, isolated
-  HOME/XDG), waits for ``/healthz``, then ``POST /transcribe?clean=0`` with
-  every STT corpus clip as a multipart upload carrying ``X-Localflow-Token``.
-  Metrics: ``startup_ms``, ``cold_first_request_ms`` (client wall of the very
-  first request), ``server_ms`` / ``client_wall_ms`` (warm requests),
-  ``error_rate`` (non-200 or not ``{"text": str, "ms": number}``) and ``wer``
-  (corpus-level, scored by :mod:`evals.perf.wer`). The server is always
-  terminated in ``finally``.
+  ``LF_PERF_DICTATION_SKIP_HTTP=1``): starts ``lf-rs serve`` on a temp config
+  (``[stt] model``, cleanup off, free port, isolated HOME/XDG), waits for
+  ``/healthz``, then ``POST /transcribe?clean=0`` with every STT corpus clip as
+  a multipart upload carrying ``X-Localflow-Token``. Metrics: ``startup_ms``,
+  ``cold_first_request_ms`` (client wall of the very first request),
+  ``server_ms`` / ``client_wall_ms`` (warm requests), ``error_rate`` (non-200
+  or not ``{"text": str, "ms": number}``) and ``wer`` (corpus-level, scored by
+  :mod:`evals.perf.wer`). The server is always terminated in ``finally``.
 
 ``RunContext.options`` (all optional): ``corpus`` (dictation JSONL),
-``python``, ``parity_bin``, ``lf_rs_bin``, ``text_passes``, ``text_warmup``,
+``parity_bin``, ``lf_rs_bin``, ``text_passes``, ``text_warmup``,
 ``text_repeat``, ``text_timeout_s``, ``include_http``, ``skip_http``,
 ``http_models`` (comma list or list), ``http_runs`` (passes over the clips),
 ``http_timeout_s`` (per request), ``startup_timeout_s``, ``stt_provider``,
@@ -79,8 +76,7 @@ from .stt import NIGHTLY_MODELS, SMOKE_MODELS
 
 SUITE = "dictation"
 REPO_CORPUS = Path("tests") / "fixtures" / "dictation_corpus.jsonl"
-PY_TEXT_BENCH = Path(__file__).resolve().parents[1] / "benches" / "py_dictation_text.py"
-EXIT_UNAVAILABLE = 3  # py_dictation_text.py: localflow not importable
+PYTHON_RETIRED_REASON = "Python runtime has been retired"
 DEFAULT_TEXT_TIMEOUT_S = 300.0
 DEFAULT_HTTP_TIMEOUT_S = 600.0  # first request may download/load the model
 MAX_EVIDENCE_MISMATCHES = 10
@@ -164,46 +160,6 @@ def _text_non_ok(runtime: str, status: str, reason: str) -> dict:
     return make_case(suite=SUITE, case=f"text/{runtime}", dims=_text_dims(runtime), status=status, error=reason)
 
 
-def _python(ctx: RunContext) -> str:
-    return str(ctx.options.get("python") or os.environ.get("LF_PERF_PYTHON") or sys.executable)
-
-
-def run_text_python(ctx: RunContext, corpus: Path, cases: list[dict], *, passes: int, warmup: int,
-                    repeat: int, timeout: float) -> dict:
-    with tempfile.TemporaryDirectory(prefix="lf-perf-dictation-text-") as tmp:
-        root = Path(tmp)
-        out = root / "text.json"
-        cmd = [_python(ctx), str(PY_TEXT_BENCH), "--corpus", str(corpus), "--passes", str(passes),
-               "--warmup", str(warmup), "--repeat", str(repeat), "--json", str(out)]
-        env = isolated_env(root, repo_root=ctx.repo_root)
-        try:
-            proc = subprocess.run(cmd, cwd=str(ctx.repo_root), env=env, capture_output=True, text=True,
-                                  encoding="utf-8", errors="replace", timeout=timeout, check=False)
-        except subprocess.TimeoutExpired as exc:
-            return _text_non_ok("python", "failed", f"text bench timed out after {timeout:g} s: {_tail(exc.stderr)}")
-        except OSError as exc:
-            return _text_non_ok("python", "failed", f"could not start text bench: {exc}")
-        if proc.returncode == EXIT_UNAVAILABLE:
-            return _text_non_ok("python", "not_exercised", _tail(proc.stderr) or "localflow not importable")
-        if proc.returncode != 0:
-            return _text_non_ok("python", "failed",
-                                f"text bench exited {proc.returncode}: {_tail(proc.stderr) or '(no stderr)'}")
-        try:
-            report = json.loads(out.read_text(encoding="utf-8"))
-            results = report["cases"]
-            if len(results) != len(cases):
-                raise ValueError(f"bench returned {len(results)} cases, corpus has {len(cases)}")
-            outputs = [list(r["outputs"]) for r in results]
-            reps = int(report["repeat"]) * len(cases)
-            case_us = [ns / 1000.0 / reps for ns in report["pass_ns"]]
-            if not case_us:
-                raise ValueError("bench returned no timed passes")
-        except (OSError, ValueError, TypeError, KeyError) as exc:
-            return _text_non_ok("python", "failed", f"could not read text bench JSON: {exc}")
-    return text_case("python", cases, outputs, case_us,
-                     {"source": "py_dictation_text", "passes": passes, "warmup": warmup, "repeat": repeat})
-
-
 class ParityError(RuntimeError):
     pass
 
@@ -275,6 +231,8 @@ def run_text_rust(ctx: RunContext, cases: list[dict], *, passes: int, warmup: in
 
 
 def run_text(ctx: RunContext) -> dict:
+    if ctx.runtime != "rust":
+        return _text_non_ok(ctx.runtime, "not_exercised", PYTHON_RETIRED_REASON)
     opts = ctx.options
     corpus = Path(opts.get("corpus") or ctx.repo_root / REPO_CORPUS)
     try:
@@ -285,11 +243,8 @@ def run_text(ctx: RunContext) -> dict:
     passes = int(opts.get("text_passes", 5 if smoke else 10))
     warmup = int(opts.get("text_warmup", 1))
     timeout = float(opts.get("text_timeout_s", DEFAULT_TEXT_TIMEOUT_S))
-    if ctx.runtime == "rust":
-        repeat = int(opts.get("text_repeat", 50))
-        return run_text_rust(ctx, cases, passes=passes, warmup=warmup, repeat=repeat, timeout=timeout)
-    repeat = int(opts.get("text_repeat", 20))
-    return run_text_python(ctx, corpus, cases, passes=passes, warmup=warmup, repeat=repeat, timeout=timeout)
+    repeat = int(opts.get("text_repeat", 50))
+    return run_text_rust(ctx, cases, passes=passes, warmup=warmup, repeat=repeat, timeout=timeout)
 
 
 # --------------------------------------------------------------------------
@@ -416,12 +371,12 @@ def _model_cache_env(env: dict) -> dict:
 
 def server_command(ctx: RunContext, port: int) -> list[str] | str:
     """The server argv for ``port``, or a ``not_exercised`` reason."""
-    if ctx.runtime == "rust":
-        binary = find_lf_rs(ctx.repo_root, ctx.options.get("lf_rs_bin"))
-        if binary is None:
-            return MISSING_LF_RS_REASON
-        return [str(binary), "serve", "--host", HOST, "--port", str(port)]
-    return [_python(ctx), "-m", "localflow.cli", "serve"]
+    if ctx.runtime != "rust":
+        return PYTHON_RETIRED_REASON
+    binary = find_lf_rs(ctx.repo_root, ctx.options.get("lf_rs_bin"))
+    if binary is None:
+        return MISSING_LF_RS_REASON
+    return [str(binary), "serve", "--host", HOST, "--port", str(port)]
 
 
 def wait_healthy(proc: subprocess.Popen, url: str, start: float, timeout: float) -> float:
@@ -481,8 +436,7 @@ def run_http_case(
         if isinstance(cmd, str):
             return _http_non_ok(runtime, model, "not_exercised", cmd)
         config = root / "config" / "localflow" / "config.toml"
-        env = _model_cache_env(isolated_env(root, repo_root=ctx.repo_root if runtime == "python" else None,
-                                            config=config))
+        env = _model_cache_env(isolated_env(root, config=config))
         # Both Rust lf-core::config::platform_config_base and Python platformdirs
         # honor WIN_PD_OVERRIDE_LOCAL_APPDATA on Windows so api-token stays under root/config/localflow.
         env["WIN_PD_OVERRIDE_LOCAL_APPDATA"] = str((root / "config").resolve())
@@ -605,6 +559,8 @@ def resolve_clips(ctx: RunContext) -> list[dict]:
 def run_http(ctx: RunContext) -> list[dict]:
     opts = ctx.options
     models = http_models(ctx)
+    if ctx.runtime != "rust":
+        return [_http_non_ok(ctx.runtime, m, "not_exercised", PYTHON_RETIRED_REASON) for m in models]
     reason = http_enabled(ctx)
     if reason is None and server_command(ctx, 0) == MISSING_LF_RS_REASON:
         reason = MISSING_LF_RS_REASON

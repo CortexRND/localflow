@@ -1,21 +1,17 @@
-"""``recall`` suite: local recall search speed, memory and cross-runtime citation parity.
+"""``recall`` suite: local recall search speed, memory and citation parity.
 
 Stdlib only; never imports ``localflow`` (``docs/plans/PLAN-perf-evals.md`` §5.4).
 For every corpus size of the tier a deterministic corpus is generated (or
 reused) by :mod:`evals.perf.fixtures.make_recall_corpus`, then benched in a
-subprocess: Python ``benches/py_recall.py`` or Rust ``lf-ask`` ``bench_search
---queries`` (same flags, same JSON). One case per size, ``<runtime>/<size>``
-(e.g. ``recall`` / ``python/1k``), reports:
+subprocess via Rust ``lf-ask`` ``bench_search --queries``. One case per size,
+``rust/<size>`` (e.g. ``recall`` / ``rust/1k``), reports:
 
 * ``search_ms`` - every timed search over all queries and iterations;
 * ``peak_rss_bytes`` - bench process peak RSS (omitted when unavailable);
 * ``citation_parity`` - share of queries whose normalized citation lists
-  equal the reference's (an exact gate: must be 1.0). The reference is
-  ``options["reference_citations"]`` (a ``{query: [citation]}`` map, a bench
-  report holding ``citations_by_query``, or a path to either), otherwise a
-  one-iteration run of the *other* runtime's bench on the same corpus. With
-  no reference available (or parity disabled) the metric is omitted and
-  ``evidence.parity`` says why.
+  equal ``options["reference_citations"]`` when supplied (an exact gate: must
+  be 1.0). When no reference is supplied the metric is omitted and
+  ``evidence.parity`` records why.
 
 ``evidence`` keeps ``citations_by_query`` plus a ``citations_sha256``
 fingerprint so results can be gated against each other later.
@@ -23,10 +19,10 @@ fingerprint so results can be gated against each other later.
 ``RunContext.options`` (all optional): ``sizes`` (list or comma string of
 entry counts, ``1k``/``10k`` labels allowed), ``seed``, ``cache_dir``
 (corpus cache; default ``$LF_PERF_CACHE_DIR/recall`` or a temp dir),
-``recall_bin`` (Rust ``bench_search``; env ``LF_PERF_RECALL_BIN``), ``python``
-(env ``LF_PERF_PYTHON``), ``iterations``, ``warmup``, ``now``, ``timeout_s``,
-``reference_citations``, ``parity`` (``False``/``"off"`` disables the
-cross-runtime reference run; env ``LF_PERF_RECALL_PARITY=0``).
+``recall_bin`` (Rust ``bench_search``; env ``LF_PERF_RECALL_BIN``),
+``iterations``, ``warmup``, ``now``, ``timeout_s``, ``reference_citations``,
+``parity`` (``False``/``"off"`` disables citation parity; env
+``LF_PERF_RECALL_PARITY=0``).
 """
 
 from __future__ import annotations
@@ -50,16 +46,14 @@ TIER_SIZES = {"smoke": SMOKE_SIZES, "nightly": NIGHTLY_SIZES, "deep": NIGHTLY_SI
 DEFAULT_ITERATIONS = 5
 DEFAULT_WARMUP = 1
 DEFAULT_TIMEOUT_S = 1800
-EXIT_UNAVAILABLE = 3  # py_recall.py: localflow could not be imported
 ERROR_TAIL = 800
 CITATION_FIELDS = ("source", "title", "app", "when", "snippet", "ref")
+PYTHON_RETIRED_REASON = "Python runtime has been retired"
 BUILD_HINT = "cargo build --release -p lf-ask --example bench_search"
 MISSING_BIN_REASON = (
     f"Rust bench_search binary not found; build it with `{BUILD_HINT}` "
     "(in rust/) or set LF_PERF_RECALL_BIN"
 )
-
-PY_BENCH = Path(__file__).resolve().parents[1] / "benches" / "py_recall.py"
 
 
 class BenchUnavailable(Exception):
@@ -204,8 +198,7 @@ def bench_command(ctx: RunContext, runtime: str, corpus: dict, *, iterations: in
             raise BenchUnavailable(MISSING_BIN_REASON)
         cmd = [str(binary), corpus["db_path"], corpus["vault_path"]]
     elif runtime == "python":
-        python = ctx.options.get("python") or os.environ.get("LF_PERF_PYTHON") or sys.executable
-        cmd = [str(python), str(PY_BENCH), "--db", corpus["db_path"], "--vault", corpus["vault_path"]]
+        raise BenchUnavailable(PYTHON_RETIRED_REASON)
     else:
         raise ValueError(f"unknown runtime {runtime!r}")
     return cmd + [
@@ -217,11 +210,7 @@ def bench_command(ctx: RunContext, runtime: str, corpus: dict, *, iterations: in
 
 
 def _bench_env(ctx: RunContext, runtime: str) -> dict:
-    env = dict(os.environ)
-    if runtime == "python":  # let the bench import localflow from this checkout
-        root = str(ctx.repo_root)
-        env["PYTHONPATH"] = os.pathsep.join(p for p in (root, env.get("PYTHONPATH")) if p)
-    return env
+    return dict(os.environ)
 
 
 def _tail(text: str | bytes | None) -> str:
@@ -282,8 +271,6 @@ def run_bench(ctx: RunContext, runtime: str, corpus: dict, *, iterations: int, w
         raise BenchFailed(f"bench timed out after {timeout:g} s: {_tail(exc.stderr)}".strip()) from None
     except OSError as exc:
         raise BenchFailed(f"could not start bench: {exc}") from None
-    if proc.returncode == EXIT_UNAVAILABLE and runtime == "python":
-        raise BenchUnavailable(_tail(proc.stderr) or "localflow not importable")
     if proc.returncode != 0:
         raise BenchFailed(f"bench exited {proc.returncode}: {_tail(proc.stderr) or '(no stderr)'}")
     try:
@@ -312,12 +299,7 @@ def reference_for(ctx: RunContext, corpus: dict, now: str) -> tuple[dict | None,
             return None, {"reference": "options", "status": "unavailable", "reason": f"bad reference: {exc}"}
     if not _parity_enabled(opts):
         return None, {"status": "disabled"}
-    other = "rust" if ctx.runtime == "python" else "python"
-    try:
-        report = run_bench(ctx, other, corpus, iterations=1, warmup=0, now=now)
-    except (BenchUnavailable, BenchFailed) as exc:
-        return None, {"reference": other, "status": "unavailable", "reason": str(exc)}
-    return report["citations_by_query"], {"reference": other}
+    return None, {"reference": "none", "status": "unavailable", "reason": "no reference_citations supplied"}
 
 
 def case_from_report(ctx: RunContext, entries: int, corpus: dict, report: dict,
@@ -357,12 +339,14 @@ def case_from_report(ctx: RunContext, entries: int, corpus: dict, report: dict,
 
 
 def run_size(ctx: RunContext, entries: int, cache_root: Path) -> dict:
+    if ctx.runtime != "rust":
+        return _non_ok(ctx.runtime, entries, "not_exercised", PYTHON_RETIRED_REASON)
     opts = ctx.options
     seed = int(opts.get("seed", DEFAULT_SEED))
     iterations = int(opts.get("iterations", DEFAULT_ITERATIONS))
     warmup = int(opts.get("warmup", DEFAULT_WARMUP))
     now = str(opts.get("now") or REFERENCE_NOW)
-    if ctx.runtime == "rust" and find_recall_bench(ctx.repo_root, opts.get("recall_bin")) is None:
+    if find_recall_bench(ctx.repo_root, opts.get("recall_bin")) is None:
         return _non_ok(ctx.runtime, entries, "not_exercised", MISSING_BIN_REASON)
     try:
         corpus = ensure_corpus(cache_root / f"n{entries}-s{seed}", entries=entries, seed=seed)

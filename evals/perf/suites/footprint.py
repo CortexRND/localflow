@@ -4,17 +4,16 @@ Stdlib only; never imports ``localflow`` (``docs/plans/PLAN-perf-evals.md``
 §5.5). Three probe groups, each reporting ``ok`` / ``failed`` /
 ``not_exercised`` rather than going missing:
 
-* ``idle``: ``idle/<runtime>``. Rust runs ``rust/lf-runtime/examples/idle``
+* ``idle``: ``idle/rust``. Runs ``rust/lf-runtime/examples/idle``
   (Linux only; it reads ``/proc``) and parses its one line
-  ``idle Ns: VmRSS X kB | VmHWM Y kB | threads T | cpu ticks C``; Python runs
-  ``benches/py_idle.py``. Metrics: ``rss_bytes``, ``hwm_bytes``, ``threads``,
-  ``cpu_seconds`` over an idle window of 10 s (smoke) or 30 s (nightly/deep).
-* ``startup``: ``startup/<runtime>``. Spawns ``lf serve`` (Python, port set in
-  a temp ``LOCALFLOW_CONFIG``: the Python command has no ``--port``) or
-  ``lf-rs serve --host 127.0.0.1 --port P`` with an isolated temp
-  HOME/XDG/config, polls ``GET /healthz`` until ``{"ok": true}`` and records
-  ``startup_ms`` samples (3 runs in smoke, 5 otherwise, after one discarded
-  warm-up). The server is always terminated in ``finally``.
+  ``idle Ns: VmRSS X kB | VmHWM Y kB | threads T | cpu ticks C``.
+  Metrics: ``rss_bytes``, ``hwm_bytes``, ``threads``, ``cpu_seconds`` over an
+  idle window of 10 s (smoke) or 30 s (nightly/deep).
+* ``startup``: ``startup/rust``. Spawns ``lf-rs serve --host 127.0.0.1 --port P``
+  with an isolated temp HOME/XDG/config, polls ``GET /healthz`` until
+  ``{"ok": true}`` and records ``startup_ms`` samples (3 runs in smoke, 5
+  otherwise, after one discarded warm-up). The server is always terminated in
+  ``finally``.
 * ``artifacts``: footprint adapters over CI helper outputs, each enabled by an
   option or env var (``speech_helper_json`` / ``LF_PERF_SPEECH_HELPER_JSON``,
   ``parakeet_memory_json`` / ``LF_PERF_PARAKEET_MEMORY_JSON``,
@@ -24,8 +23,8 @@ Stdlib only; never imports ``localflow`` (``docs/plans/PLAN-perf-evals.md``
 
 ``RunContext.options`` (all optional): ``os``, ``probes`` (comma list or list
 of ``idle``, ``startup``, ``artifacts``), ``idle_seconds``, ``idle_bin``,
-``lf_rs_bin``, ``python``, ``startup_runs``, ``startup_warmup``,
-``startup_timeout_s``, ``expect_artifacts``, plus the artifact paths above.
+``lf_rs_bin``, ``startup_runs``, ``startup_warmup``, ``startup_timeout_s``,
+``expect_artifacts``, plus the artifact paths above.
 """
 
 from __future__ import annotations
@@ -53,8 +52,7 @@ from ..schema import make_case, make_metric, normalize_os
 
 SUITE = "footprint"
 PROBES = ("idle", "startup", "artifacts")
-PY_IDLE = Path(__file__).resolve().parents[1] / "benches" / "py_idle.py"
-EXIT_UNAVAILABLE = 3  # py_idle.py: localflow not importable
+PYTHON_RETIRED_REASON = "Python runtime has been retired"
 ERROR_TAIL = 800
 DEFAULT_CLK_TCK = 100
 DEFAULT_STARTUP_TIMEOUT_S = 60.0
@@ -140,27 +138,8 @@ def isolated_env(root: Path, *, repo_root: Path | None = None, config: Path | No
     env["NO_PROXY"] = env["no_proxy"] = ",".join(filter(None, (HOST, "localhost", env.get("NO_PROXY"))))
     env["PYTHONIOENCODING"] = "utf-8"
     env["PYTHONUTF8"] = "1"
-    if repo_root is not None:  # Python children import localflow from this checkout
+    if repo_root is not None:
         py_entries = [str(repo_root)]
-        if config is not None:
-            # On Windows, platformdirs.user_config_dir uses SHGetFolderPathW and ignores
-            # APPDATA/LOCALAPPDATA, so a child `lf serve` would overwrite the live api-token.
-            # Only inject sitecustomize.py when an isolated config is requested (not idle_bare).
-            iso_py = root / "py_isolate"
-            iso_py.mkdir(parents=True, exist_ok=True)
-            (iso_py / "sitecustomize.py").write_text(
-                "import os, pathlib\n"
-                "_cfg = os.environ.get('LOCALFLOW_CONFIG')\n"
-                "if _cfg:\n"
-                "    _dir = str(pathlib.Path(_cfg).parent)\n"
-                "    try:\n"
-                "        import platformdirs\n"
-                "        platformdirs.user_config_dir = lambda *a, **kw: _dir\n"
-                "    except Exception:\n"
-                "        pass\n",
-                encoding="utf-8",
-            )
-            py_entries.append(str(iso_py))
         if os.environ.get("PYTHONPATH"):
             py_entries.append(os.environ["PYTHONPATH"])
         env["PYTHONPATH"] = os.pathsep.join(py_entries)
@@ -245,47 +224,26 @@ def _run_child(cmd: list[str], *, cwd: Path, env: dict, timeout: float) -> subpr
 
 
 def run_idle(ctx: RunContext, os_name: str, seconds: int) -> dict:
+    if ctx.runtime != "rust":
+        return _idle_non_ok(ctx.runtime, "not_exercised", PYTHON_RETIRED_REASON)
     timeout = seconds + 120.0
     with tempfile.TemporaryDirectory(prefix="lf-perf-idle-") as tmp:
         root = Path(tmp)
-        if ctx.runtime == "rust":
-            if os_name != "linux":
-                return _idle_non_ok("rust", "not_exercised", NON_LINUX_IDLE_REASON)
-            binary = find_idle_bin(ctx.repo_root, ctx.options.get("idle_bin"))
-            if binary is None:
-                return _idle_non_ok("rust", "not_exercised", MISSING_IDLE_REASON)
-            proc = _run_child([str(binary), str(seconds)], cwd=root, env=isolated_env(root), timeout=timeout)
-            if isinstance(proc, str):
-                return _idle_non_ok("rust", "failed", f"idle {proc}")
-            if proc.returncode != 0:
-                return _idle_non_ok("rust", "failed", f"idle exited {proc.returncode}: {_tail(proc.stderr) or '(no stderr)'}")
-            try:
-                data = parse_idle_output(proc.stdout)
-            except ValueError as exc:
-                return _idle_non_ok("rust", "failed", f"{exc}: {_tail(proc.stdout)}")
-            return idle_case("rust", data, {"source": "idle.rs", "cpu_ticks": data["cpu_ticks"], "clk_tck": data["clk_tck"]})
-
-        python = ctx.options.get("python") or os.environ.get("LF_PERF_PYTHON") or sys.executable
-        out = root / "idle.json"
-        cmd = [str(python), str(PY_IDLE), "--seconds", str(seconds), "--json", str(out)]
-        if _truthy(ctx.options.get("idle_bare", False)):
-            cmd.append("--bare")
-        env = isolated_env(root, repo_root=ctx.repo_root)
-        proc = _run_child(cmd, cwd=ctx.repo_root, env=env, timeout=timeout)
+        if os_name != "linux":
+            return _idle_non_ok("rust", "not_exercised", NON_LINUX_IDLE_REASON)
+        binary = find_idle_bin(ctx.repo_root, ctx.options.get("idle_bin"))
+        if binary is None:
+            return _idle_non_ok("rust", "not_exercised", MISSING_IDLE_REASON)
+        proc = _run_child([str(binary), str(seconds)], cwd=root, env=isolated_env(root), timeout=timeout)
         if isinstance(proc, str):
-            return _idle_non_ok("python", "failed", f"py_idle {proc}")
-        if proc.returncode == EXIT_UNAVAILABLE:
-            return _idle_non_ok("python", "not_exercised", _tail(proc.stderr) or "localflow not importable")
+            return _idle_non_ok("rust", "failed", f"idle {proc}")
         if proc.returncode != 0:
-            return _idle_non_ok("python", "failed", f"py_idle exited {proc.returncode}: {_tail(proc.stderr) or '(no stderr)'}")
+            return _idle_non_ok("rust", "failed", f"idle exited {proc.returncode}: {_tail(proc.stderr) or '(no stderr)'}")
         try:
-            data = json.loads(out.read_text(encoding="utf-8"))
-            missing = [k for k in ("rss_bytes", "hwm_bytes", "threads", "cpu_seconds") if data.get(k) is None]
-            if missing:
-                return _idle_non_ok("python", "failed", f"py_idle could not measure {', '.join(missing)}")
-            return idle_case("python", data, {"source": f"py_idle/{data.get('source')}", "mode": data.get("mode")})
-        except (OSError, ValueError, TypeError, KeyError) as exc:
-            return _idle_non_ok("python", "failed", f"could not read py_idle JSON: {exc}")
+            data = parse_idle_output(proc.stdout)
+        except ValueError as exc:
+            return _idle_non_ok("rust", "failed", f"{exc}: {_tail(proc.stdout)}")
+        return idle_case("rust", data, {"source": "idle.rs", "cpu_ticks": data["cpu_ticks"], "clk_tck": data["clk_tck"]})
 
 
 # --------------------------------------------------------------------------
@@ -364,14 +322,12 @@ def _config_text(port: int) -> str:
 
 def startup_command(ctx: RunContext, port: int) -> list[str] | str:
     """The server argv for ``port``, or a ``not_exercised`` reason."""
-    if ctx.runtime == "rust":
-        binary = find_lf_rs(ctx.repo_root, ctx.options.get("lf_rs_bin"))
-        if binary is None:
-            return MISSING_LF_RS_REASON
-        return [str(binary), "serve", "--host", HOST, "--port", str(port)]
-    python = ctx.options.get("python") or os.environ.get("LF_PERF_PYTHON") or sys.executable
-    # `lf serve` takes host/port from the config file (no --host/--port flags).
-    return [str(python), "-m", "localflow.cli", "serve"]
+    if ctx.runtime != "rust":
+        return PYTHON_RETIRED_REASON
+    binary = find_lf_rs(ctx.repo_root, ctx.options.get("lf_rs_bin"))
+    if binary is None:
+        return MISSING_LF_RS_REASON
+    return [str(binary), "serve", "--host", HOST, "--port", str(port)]
 
 
 def measure_startup(
@@ -417,6 +373,8 @@ def run_startup(ctx: RunContext, runs: int) -> dict:
     runtime = ctx.runtime
     dims = {"probe": "startup", "runtime": runtime}
     name = f"startup/{runtime}"
+    if runtime != "rust":
+        return make_case(suite=SUITE, case=name, dims=dims, status="not_exercised", error=PYTHON_RETIRED_REASON)
     warmup = int(ctx.options.get("startup_warmup", 1))
     timeout = float(ctx.options.get("startup_timeout_s", DEFAULT_STARTUP_TIMEOUT_S))
     try:
@@ -425,23 +383,18 @@ def run_startup(ctx: RunContext, runs: int) -> dict:
             runs=runs,
             warmup=warmup,
             timeout=timeout,
-            repo_root=ctx.repo_root if runtime == "python" else None,
             cwd=ctx.repo_root,
         )
     except StartupError as exc:
-        msg = str(exc)
-        if runtime == "python" and "ModuleNotFoundError:" in msg:
-            return make_case(suite=SUITE, case=name, dims=dims, status="not_exercised", error=msg)
-        return make_case(suite=SUITE, case=name, dims=dims, status="failed", error=msg)
+        return make_case(suite=SUITE, case=name, dims=dims, status="failed", error=str(exc))
     if isinstance(result, str):
         return make_case(suite=SUITE, case=name, dims=dims, status="not_exercised", error=result)
-    server = "lf-rs serve" if runtime == "rust" else "lf serve"
     return make_case(
         suite=SUITE,
         case=name,
         dims=dims,
         metrics={"startup_ms": make_metric(unit="ms", better="lower", samples=result)},
-        evidence={"server": server, "warmup": warmup, "health": "/healthz"},
+        evidence={"server": "lf-rs serve", "warmup": warmup, "health": "/healthz"},
     )
 
 

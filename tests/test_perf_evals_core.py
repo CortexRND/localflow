@@ -11,8 +11,12 @@ import subprocess
 import sys
 from pathlib import Path
 
-import pytest
-
+import sys as _sys
+from pathlib import Path as _Path
+for _p in (str(_Path(__file__).resolve().parent), str(_Path(__file__).resolve().parents[1])):
+    if _p not in _sys.path:
+        _sys.path.insert(0, _p)
+import _unit
 from evals.perf import (
     SCHEMA_VERSION,
     compare_results,
@@ -46,7 +50,7 @@ PERF_DIR = REPO_ROOT / "evals" / "perf"
 RUNNER = {"label": "test", "cpu": "test-cpu", "cores": 4, "ram_gb": 16}
 
 
-@pytest.fixture(scope="module")
+@_unit.fixture(scope="module")
 def policy() -> dict:
     return load_policy(DEFAULT_POLICY_PATH)
 
@@ -95,7 +99,7 @@ def _only_row(report):
 STDLIB_OK = set(sys.stdlib_module_names) | {"__future__"}
 
 
-@pytest.mark.parametrize("path", sorted(PERF_DIR.glob("*.py")), ids=lambda p: p.name)
+@_unit.mark.parametrize("path", sorted(PERF_DIR.glob("*.py")), ids=lambda p: p.name)
 def test_core_modules_import_only_stdlib(path):
     tree = ast.parse(path.read_text(encoding="utf-8"))
     for node in ast.walk(tree):
@@ -122,16 +126,16 @@ def test_compute_median():
     assert compute_median([3, 1, 2]) == 2.0
     assert compute_median([1, 2, 3, 4]) == 2.5
     assert compute_median([7]) == 7.0
-    with pytest.raises(ValueError):
+    with _unit.raises(ValueError):
         compute_median([])
 
 
 def test_compute_p95():
     assert compute_p95([5.0]) == 5.0
-    assert compute_p95([1, 2]) == pytest.approx(1.95)
-    assert compute_p95(list(range(1, 101))) == pytest.approx(95.05)
+    assert compute_p95([1, 2]) == _unit.approx(1.95)
+    assert compute_p95(list(range(1, 101))) == _unit.approx(95.05)
     assert compute_p95([10, 1, 5, 3, 7]) == compute_p95([1, 3, 5, 7, 10])
-    with pytest.raises(ValueError):
+    with _unit.raises(ValueError):
         compute_p95([])
 
 
@@ -153,7 +157,7 @@ def test_make_metric_samples_and_value():
     m = make_metric(unit="ms", better="lower", samples=[10, 30, 20])
     assert m["samples"] == [10, 30, 20]
     assert m["median"] == 20.0
-    assert m["p95"] == pytest.approx(29.0)
+    assert m["p95"] == _unit.approx(29.0)
     assert "value" not in m
 
     m = make_metric(unit="ms", better="lower", samples=[1.0], value=5)
@@ -166,7 +170,7 @@ def test_make_metric_samples_and_value():
     assert m["value"] is False
 
 
-@pytest.mark.parametrize(
+@_unit.mark.parametrize(
     "kwargs",
     [
         {"unit": "ms", "better": "sideways", "value": 1},
@@ -177,16 +181,16 @@ def test_make_metric_samples_and_value():
     ],
 )
 def test_make_metric_rejects_bad_input(kwargs):
-    with pytest.raises(ValueError):
+    with _unit.raises(ValueError):
         make_metric(**kwargs)
 
 
 def test_make_case_requires_reason_for_non_ok():
-    with pytest.raises(ValueError):
+    with _unit.raises(ValueError):
         make_case(suite="s", case="c", dims={}, status="failed")
-    with pytest.raises(ValueError):
+    with _unit.raises(ValueError):
         make_case(suite="s", case="c", dims={}, status="not_exercised", error="  ")
-    with pytest.raises(ValueError):
+    with _unit.raises(ValueError):
         make_case(suite="s", case="c", dims={}, status="bogus", error="x")
     c = make_case(suite="s", case="c", dims={"a": 1}, status="failed", error="boom")
     assert c == {
@@ -195,7 +199,7 @@ def test_make_case_requires_reason_for_non_ok():
     }
 
 
-@pytest.mark.parametrize(
+@_unit.mark.parametrize(
     ("os_name", "expected"),
     [("darwin", "macos"), ("win32", "windows"), ("linux", "linux"), ("Linux", "linux")],
 )
@@ -203,7 +207,7 @@ def test_make_run_normalizes_os(os_name, expected):
     assert _run(os_name=os_name)["os"] == expected
 
 
-@pytest.mark.parametrize(
+@_unit.mark.parametrize(
     ("arch", "expected"),
     [("amd64", "x86_64"), ("AMD64", "x86_64"), ("x86_64", "x86_64"),
      ("aarch64", "arm64"), ("arm64", "arm64")],
@@ -213,13 +217,13 @@ def test_make_run_normalizes_arch(arch, expected):
 
 
 def test_make_run_rejects_bad_values():
-    with pytest.raises(ValueError):
+    with _unit.raises(ValueError):
         _run(tier="weekly")
-    with pytest.raises(ValueError):
+    with _unit.raises(ValueError):
         _run(runtime="go")
-    with pytest.raises(ValueError):
+    with _unit.raises(ValueError):
         _run(os_name="plan9")
-    with pytest.raises(ValueError):
+    with _unit.raises(ValueError):
         _run(arch="mips")
 
 
@@ -276,7 +280,7 @@ def _mutated(fn) -> list[str]:
     return validate_result(data)
 
 
-@pytest.mark.parametrize(
+@_unit.mark.parametrize(
     ("mutate", "needle"),
     [
         (lambda d: d.update(schema="lf-perf-result/v0"), "schema"),
@@ -326,7 +330,7 @@ def test_write_and_load_roundtrip(tmp_path):
 def test_write_rejects_invalid(tmp_path):
     bad = _valid()
     bad["schema"] = "nope"
-    with pytest.raises(ValueError, match="schema"):
+    with _unit.raises(ValueError, match="schema"):
         write_result(tmp_path / "r.json", bad)
     assert not (tmp_path / "r.json").exists()
 
@@ -383,10 +387,10 @@ def test_policy_caps(policy):
 def test_load_policy_rejects_bad(tmp_path):
     bad = tmp_path / "p.toml"
     bad.write_text('[metrics.x]\nclass = "fuzzy"\n')
-    with pytest.raises(ValueError, match="class"):
+    with _unit.raises(ValueError, match="class"):
         load_policy(bad)
     bad.write_text("not = [valid")
-    with pytest.raises(ValueError, match="TOML"):
+    with _unit.raises(ValueError, match="TOML"):
         load_policy(bad)
 
 
@@ -466,7 +470,7 @@ def test_wer_improvement(policy):
     assert _only_row(_cmp(_wer(0.10), _wer(0.05), policy)).verdict == "improved"
 
 
-@pytest.mark.parametrize(
+@_unit.mark.parametrize(
     ("base", "cand", "verdict"),
     [(0.95, 0.91, "pass"), (0.95, 0.89, "regressed"), (0.85, 0.95, "improved")],
 )
@@ -480,7 +484,7 @@ def test_sim_gates_higher_is_better(policy, base, cand, verdict):
         assert row.blocking == (verdict == "regressed")
 
 
-@pytest.mark.parametrize(
+@_unit.mark.parametrize(
     ("base", "cand", "verdict"),
     [(0.02, 0.05, "pass"), (0.02, 0.08, "regressed"), (0.10, 0.02, "improved")],
 )
@@ -726,9 +730,9 @@ def test_case_order_is_preserved(policy):
 def test_compare_rejects_invalid_inputs(policy):
     bad = _result(_wer(0.1))
     bad["schema"] = "x"
-    with pytest.raises(ValueError, match="baseline"):
+    with _unit.raises(ValueError, match="baseline"):
         compare_results(bad, _result(_wer(0.1)), policy)
-    with pytest.raises(ValueError, match="candidate"):
+    with _unit.raises(ValueError, match="candidate"):
         compare_results(_result(_wer(0.1)), bad, policy)
 
 
@@ -761,7 +765,7 @@ def test_markdown_report(policy):
     json.dumps(d)  # serialisable
 
 
-@pytest.mark.parametrize(
+@_unit.mark.parametrize(
     ("value", "unit", "text"),
     [
         (None, "ms", "–"),
@@ -908,7 +912,7 @@ def test_run_suites_with_registered_suite(monkeypatch, tmp_path):
     def broken(ctx):
         raise RuntimeError("db missing")
 
-    with pytest.raises(ValueError):
+    with _unit.raises(ValueError):
         registry.register_suite("stt")(lambda ctx: [])
 
     out = tmp_path / "res.json"
@@ -933,7 +937,7 @@ def _gate(value=None, samples=None, name="citation_equal", unit="bool", better="
     return _case({name: make_metric(unit=unit, better=better, value=value, samples=samples)}, **kw)
 
 
-@pytest.mark.parametrize(
+@_unit.mark.parametrize(
     ("name", "unit", "better", "base", "cand"),
     [
         ("citation_equal", "bool", "exact", False, False),
@@ -964,7 +968,7 @@ def test_exact_gate_all_failing_samples_block(policy):
     assert row.verdict == "regressed" and row.blocking
 
 
-@pytest.mark.parametrize(
+@_unit.mark.parametrize(
     ("unit", "better", "base", "cand"),
     [("bool", "exact", False, True), ("ratio", "exact", 0.8, 1.0), ("ratio", "higher", 0.0, 1.0)],
 )
@@ -1057,7 +1061,7 @@ def _meet(gate, v, case="m1", suite="meetings"):
     return _case({gate: make_metric(unit="ratio", better=better, value=v)}, suite=suite, case=case)
 
 
-@pytest.mark.parametrize("gate", sorted(MEETING_FLOORS))
+@_unit.mark.parametrize("gate", sorted(MEETING_FLOORS))
 def test_meeting_floor_blocks_even_if_unchanged(policy, gate):
     floor = MEETING_FLOORS[gate]
     below = round(floor - 0.01, 2)
@@ -1120,7 +1124,7 @@ BAD_NUMBERS = [
 ]
 
 
-@pytest.mark.parametrize(
+@_unit.mark.parametrize(
     ("section", "key", "value"),
     [(s, k, v) for s, k, vals in BAD_NUMBERS for v in vals],
     ids=repr,
@@ -1130,7 +1134,7 @@ def test_validate_policy_rejects_bad_numbers(section, key, value):
     assert any(key in e for e in errors), errors
 
 
-@pytest.mark.parametrize(
+@_unit.mark.parametrize(
     ("section", "key", "value"),
     [
         ("defaults", "noisy_min_samples", 1),
@@ -1161,10 +1165,10 @@ def test_validate_policy_cap_bounds_order():
 def test_load_policy_rejects_toml_nan_and_bool(tmp_path):
     path = tmp_path / "p.toml"
     path.write_text('[metrics.x]\nclass = "noisy"\nrel_tol = nan\n')
-    with pytest.raises(ValueError, match="rel_tol"):
+    with _unit.raises(ValueError, match="rel_tol"):
         load_policy(path)
     path.write_text("[defaults]\nnoisy_min_samples = true\n")
-    with pytest.raises(ValueError, match="noisy_min_samples"):
+    with _unit.raises(ValueError, match="noisy_min_samples"):
         load_policy(path)
 
 
@@ -1217,3 +1221,5 @@ def test_quality_bool_unit_samples_are_flaky(policy):
 
     row = _only_row(_cmp(m6([1, 1, 1]), m6([1, 0, 1]), policy))
     assert row.verdict == "flaky" and row.blocking
+
+_unit.register(globals())

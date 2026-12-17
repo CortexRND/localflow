@@ -5,9 +5,9 @@ STT: scripted transcriber (each line encoded as 5 s of tone on the speaker's sou
   Tone coding: amplitude 0.1 + code*0.001 with code = line index; in a diarized scenario (diarization_backend "mock") code = line*64 + speaker slot
   (slot 0 = me, remote speakers 1, 2, 3 … by first appearance in line_speakers), so the mock embedder (one-hot on code % 64) hears one voice per scripted speaker.
 Audio: sd.InputStream patched to a no-op; system audio = fake source (ok) or open_system_audio raises (fail scenario).
-Driver: real FastAPI app via TestClient: /meeting/templates, /meeting/start {title,template,user_notes=notes_initial},
+Driver: Rust `meeting_sim` example (`rust/lf-meetings-backend/examples/meeting_sim`, replacing the retired Python `driver.py`): /meeting/templates, /meeting/start {title,template,user_notes=notes_initial},
   feed lines, /meeting/status mid-way, /meeting/notes {notes_final} (autosave), /meeting/stop, /meeting/chat per question,
-  then simulated restart (server._last_saved=None) + one chat => restart path.
+  then simulated restart + one chat => restart path.
 Repeats N=3 per scenario (6 scenarios, 21 chat questions). Results per repeat: ~/sim-runs/<run>/rK/results/<scenario>.json.
 Judge: Jev via cortex evals/sim/judge.ts (live). Trusted this run: answer (1.000), abstention (1.000) [calibration 2026-11-15].
   Advisory: citation (0.878), custom notes-faithfulness questions (uncalibrated).
@@ -32,7 +32,7 @@ Abstain regex: (doesn'?t|does not|did not|didn'?t|isn'?t|wasn'?t|is not|was not|
 
 ## Run log
 - run dir: ~/sim-runs/$(cat ~/sim-runs/CURRENT); smoke (design-standup-nonotes) OK; full matrix: run_matrix.sh (N=3 sequential).
-- Next after matrix: gates.py <run>; jev (cortex createJudge live: gradeAbstention on all chats with read_transcript_log text, gradeAnswer for answerable); repeatability check (re-run 1 scenario in fresh dir); findings PR on branch devin/<ts>-sim-quick-27f2bba off PR #19 branch with evals/meeting_sim/* + findings/sim/<date>-meetings/.
+- Next after matrix: gates.py <run>; jev (cortex createJudge live: gradeAbstention on all chats with read_transcript_log text, gradeAnswer for answerable); repeatability check (re-run 1 scenario in fresh dir).
 - Pending lead items: security scan form (localflow-security-1) awaiting submit -> create_scan commit_sha 27f2bba, effort deep; merge #19 then #20 once CI green + review clean (user authorized); sidekick on CI loop; Devin Review on 27f2bba/7155605 pending.
 - Jev pipeline validated on smoke: `python jev_inputs.py <run>` then in ~/repos/cortex: `TYPESAFE_API_KEY="$JEV_API_Key" JUDGE_MODE=live npx tsx --conditions=development scripts/_lf-meeting-jev.ts <run>/jev_inputs.json <run>/jev_out.json` (model jev-1.14.0; script must be copied into findings PR as evals/meeting_sim/jev.ts, then deleted from cortex checkout — do NOT commit to cortex).
 - Smoke finding: design-standup no-notes missed the "icon set later" follow-up (M6 0.667), and listed "Me: reviewing Lee's PR" under Yesterday (Jev advisory contradicts 0.69).

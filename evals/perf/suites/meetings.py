@@ -6,37 +6,25 @@ Cases come from :mod:`evals.perf.adapters.meeting_gates`: ``meetings/gate/M1``
 (``stop_to_notes_ms``, ``chat_ms``, ``llm_call_ms``, ``llm_calls_per_meeting``).
 
 * **Rust**, existing run: ``options["rust_run_dir"]`` (env
-  ``LF_PERF_MEETING_RUST_RUN_DIR``) is adapted like a Python run dir.
-* **Rust**, live: the scripted-transcript seam is the eval-only example binary
-  ``rust/lf-meetings-backend/examples/meeting_sim`` (nothing test-only ships in
-  ``lf-rs``/``lf-hub``). It takes the same flags as ``driver.py`` and writes
-  the same result JSON, so it is run through the same matrix and scored by
-  the same ``gates.py``. The binary is ``options["meeting_sim_bin"]`` (env
-  ``LF_PERF_MEETING_SIM_BIN``), else ``rust/target/{release,debug}/examples/
-  meeting_sim``; build it with ``cargo build -p lf-meetings-backend --example
-  meeting_sim``. A missing binary, Ollama/model, or an interpreter that cannot
-  import ``gates.py``'s ``localflow`` helpers makes every case ``not_exercised``.
-* **Python**, existing run: with ``options["run_dir"]`` (env
-  ``LF_PERF_MEETING_RUN_DIR``) the run directory's ``gates.json`` and
-  ``rK/results/*.json`` are adapted. A run dir without ``gates.json`` is
-  scored with ``gates.py`` first.
-* **Python**, live: needs Ollama at ``options["ollama_url"]`` (env
-  ``LF_PERF_OLLAMA_URL``, default ``http://127.0.0.1:11434``) serving
-  ``options["llm_model"]`` (env ``LF_PERF_OLLAMA_MODEL``, default
-  ``llama3.2:3b``) and an interpreter with the product dependencies. Without
-  them every case is ``not_exercised`` (CI without Ollama never fails). With
-  them ``driver.py`` runs for every scenario × repeat, then ``gates.py``.
+  ``LF_PERF_MEETING_RUST_RUN_DIR``) or ``options["run_dir"]`` (env
+  ``LF_PERF_MEETING_RUN_DIR``) adapts an existing run directory's ``gates.json``
+  and ``rK/results/*.json``. A run dir without ``gates.json`` is scored with
+  ``gates.py`` first (pure Python 3.11+ stdlib).
+* **Rust**, live: runs the eval-only example binary
+  ``rust/lf-meetings-backend/examples/meeting_sim`` (or ``options["driver_cmd"]``)
+  over the scenario matrix, then scores with ``gates.py``. The binary is
+  ``options["meeting_sim_bin"]`` (env ``LF_PERF_MEETING_SIM_BIN``), else
+  ``rust/target/{release,debug}/examples/meeting_sim``; build it with
+  ``cargo build -p lf-meetings-backend --example meeting_sim``. A missing binary
+  or unreachable Ollama/model makes every case ``not_exercised``.
 
-``RunContext.options`` (all optional): ``run_dir``, ``ollama_url``,
-``llm_model``, ``driver_cmd`` (list or shell-style string run instead of
-``python driver.py``; it gets the same ``--scenario/--out/--sut/--scenarios/
---llm-url/--llm-model/--cleanup`` flags and skips the Ollama check),
+``RunContext.options`` (all optional): ``run_dir``, ``rust_run_dir``,
+``ollama_url``, ``llm_model``, ``driver_cmd``, ``meeting_sim_bin``,
 ``python`` (env ``LF_PERF_PYTHON``), ``sut`` (env ``SIM_SUT``, default the
 repo root), ``scenarios`` (list or comma string of ids; default all),
 ``repeats`` (default 1 on smoke, 3 on nightly/deep), ``output_dir`` (env
 ``LF_PERF_MEETING_OUT``; default a new temp dir, kept for inspection),
-``timeout_s`` (per driver run, default 1800), ``ollama_timeout_s``; Rust
-only: ``rust_run_dir``, ``meeting_sim_bin``.
+``timeout_s`` (per driver run, default 1800), ``ollama_timeout_s``.
 """
 
 from __future__ import annotations
@@ -57,7 +45,6 @@ from ..registry import RunContext, register_suite
 
 SUITE = "meetings"
 SIM_DIR = Path(__file__).resolve().parents[2] / "meeting_sim"
-DRIVER = SIM_DIR / "driver.py"
 GATES = SIM_DIR / "gates.py"
 SCENARIOS = SIM_DIR / "scenarios.json"
 DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434"
@@ -71,10 +58,7 @@ RUST_BIN_ENV = "LF_PERF_MEETING_SIM_BIN"
 RUST_RUN_DIR_ENV = "LF_PERF_MEETING_RUST_RUN_DIR"
 RUST_BUILD_HINT = "cargo build --manifest-path rust/Cargo.toml -p lf-meetings-backend --example meeting_sim"
 RUST_REASON = f"Rust meeting_sim example binary not found (build it: `{RUST_BUILD_HINT}`, or set {RUST_BIN_ENV})"
-#: Imported by driver.py / gates.py (checked with find_spec, nothing is executed).
-PRODUCT_DEPS = ("numpy", "fastapi", "requests", "sounddevice", "platformdirs")
-#: What gates.py imports from the checkout under test (all a Rust run needs from Python).
-GATES_IMPORTS = ("localflow.meetings", "localflow.meeting_templates")
+PYTHON_RETIRED_REASON = "Python runtime has been retired"
 
 
 # --------------------------------------------------------------------------
@@ -107,42 +91,6 @@ def ollama_status(url: str, model: str, *, timeout: float = OLLAMA_TIMEOUT_S) ->
     if not model_available(names, model):
         return False, f"Ollama model {model!r} not available at {url} (`ollama pull {model}`)"
     return True, "ok"
-
-
-def missing_deps(python: str, sut: Path) -> list[str] | None:
-    """Product modules ``python`` cannot find or initialize (``None`` if it cannot even run)."""
-    code = (
-        "import importlib.util as u\n"
-        f"m = [n for n in {PRODUCT_DEPS!r} if u.find_spec(n) is None]\n"
-        "if 'sounddevice' not in m:\n"
-        "    try:\n"
-        "        import sounddevice  # noqa: F401\n"
-        "    except Exception:\n"
-        "        m.append('sounddevice')\n"
-        "print(','.join(m))\n"
-    )
-    try:
-        proc = subprocess.run([python, "-c", code], capture_output=True, text=True, timeout=60,
-                              cwd=str(sut), check=False)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if proc.returncode != 0:
-        return None
-    return [m for m in proc.stdout.strip().split(",") if m]
-
-
-def gates_import_error(python: str, sut: Path) -> str | None:
-    """Why ``python`` cannot import ``gates.py``'s helpers from ``sut`` (``None`` if it can)."""
-    code = f"import sys; sys.path.insert(0, {str(sut)!r})\nfor m in {GATES_IMPORTS!r}: __import__(m)\n"
-    try:
-        proc = subprocess.run([python, "-c", code], capture_output=True, text=True, timeout=60,
-                              cwd=str(sut), check=False)
-    except (OSError, subprocess.SubprocessError) as exc:
-        return f"cannot run interpreter {python} ({exc})"
-    if proc.returncode != 0:
-        lines = (proc.stderr or proc.stdout).strip().splitlines()
-        return f"{python} cannot import gates.py helpers from {sut}: {lines[-1] if lines else proc.returncode}"
-    return None
 
 
 def rust_sim_binary(ctx: RunContext) -> Path | None:
@@ -202,11 +150,12 @@ def _sut(ctx: RunContext) -> Path:
     return Path(ctx.options.get("sut") or os.environ.get("SIM_SUT") or ctx.repo_root).expanduser().resolve()
 
 
-def driver_command(ctx: RunContext) -> list[str]:
+def driver_command(ctx: RunContext) -> list[str] | None:
     custom = ctx.options.get("driver_cmd")
     if custom:
         return shlex.split(custom) if isinstance(custom, str) else [str(x) for x in custom]
-    return [_python(ctx), str(DRIVER)]
+    binary = rust_sim_binary(ctx)
+    return [str(binary)] if binary is not None else None
 
 
 def _tail(text: str | bytes | None) -> str:
@@ -232,7 +181,7 @@ def run_drivers(ctx: RunContext, run_dir: Path, scenarios_file: Path, ids: list[
     Returns the failed runs. A failed run leaves no result file, which
     ``gates.py`` counts against M1.
     """
-    base = base or driver_command(ctx)
+    base = base or driver_command(ctx) or []
     env = _env(sut, url, model)
     failures: list[dict] = []
     with (run_dir / "matrix.log").open("a", encoding="utf-8") as log:
@@ -310,49 +259,37 @@ def _llm(opts: dict) -> tuple[str, str]:
     return url, model
 
 
-def run_live(ctx: RunContext) -> list[dict]:
-    opts = ctx.options
-    runtime = ctx.runtime
-    url, model = _llm(opts)
-    sut = _sut(ctx)
-    if not opts.get("driver_cmd"):
-        ok, reason = ollama_status(url, model, timeout=float(opts.get("ollama_timeout_s", OLLAMA_TIMEOUT_S)))
-        if not ok:
-            return not_exercised_cases(runtime, reason)
-        missing = missing_deps(_python(ctx), sut)
-        if missing is None:
-            return not_exercised_cases(runtime, f"cannot run interpreter {_python(ctx)}")
-        if missing:
-            return not_exercised_cases(
-                runtime, f"{_python(ctx)} lacks meeting-sim dependencies: {', '.join(missing)}")
-    return run_matrix(ctx, driver_command(ctx), url=url, model=model, sut=sut)
-
-
 def run_rust(ctx: RunContext) -> list[dict]:
-    """Rust: a recorded run dir, else the ``meeting_sim`` example binary (see module doc)."""
+    """Rust: a recorded run dir, else ``driver_cmd`` / the ``meeting_sim`` example binary."""
     opts = ctx.options
-    run_dir = opts.get("rust_run_dir") or os.environ.get(RUST_RUN_DIR_ENV)
+    run_dir = (
+        opts.get("rust_run_dir")
+        or os.environ.get(RUST_RUN_DIR_ENV)
+        or opts.get("run_dir")
+        or os.environ.get("LF_PERF_MEETING_RUN_DIR")
+    )
     if run_dir:
         return adapt_run_dir(ctx, Path(run_dir).expanduser().resolve())
+    url, model = _llm(opts)
+    sut = _sut(ctx)
+    if opts.get("driver_cmd"):
+        base = driver_command(ctx)
+        assert base is not None
+        return run_matrix(ctx, base, url=url, model=model, sut=sut)
     binary = rust_sim_binary(ctx)
     if binary is None:
         chosen = opts.get("meeting_sim_bin") or os.environ.get(RUST_BIN_ENV)
         reason = f"{RUST_BIN_ENV}={chosen} is not a file" if chosen else RUST_REASON
         return not_exercised_cases(ctx.runtime, reason)
-    url, model = _llm(opts)
-    sut = _sut(ctx)
     ok, reason = ollama_status(url, model, timeout=float(opts.get("ollama_timeout_s", OLLAMA_TIMEOUT_S)))
     if not ok:
         return not_exercised_cases(ctx.runtime, reason)
-    error = gates_import_error(_python(ctx), sut)
-    if error:
-        return not_exercised_cases(ctx.runtime, error)
     return run_matrix(ctx, [str(binary)], url=url, model=model, sut=sut, evidence={"meeting_sim_bin": str(binary)})
 
 
 def run_matrix(ctx: RunContext, base: list[str], *, url: str, model: str, sut: Path,
                evidence: dict | None = None) -> list[dict]:
-    """Run ``base`` (driver.py or the Rust ``meeting_sim``) over the matrix, then score it."""
+    """Run ``base`` (the Rust ``meeting_sim`` binary or custom driver) over the matrix, then score it."""
     opts = ctx.options
     runtime = ctx.runtime
     scenarios = plan_scenarios(load_scenarios(), opts.get("scenarios"))
@@ -387,4 +324,4 @@ def run_meetings(ctx: RunContext) -> list[dict]:
     run_dir = ctx.options.get("run_dir") or os.environ.get("LF_PERF_MEETING_RUN_DIR")
     if run_dir:
         return adapt_run_dir(ctx, Path(run_dir).expanduser().resolve())
-    return run_live(ctx)
+    return not_exercised_cases(ctx.runtime, PYTHON_RETIRED_REASON)

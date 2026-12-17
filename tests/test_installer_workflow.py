@@ -1,3 +1,9 @@
+import sys as _sys
+from pathlib import Path as _Path
+for _p in (str(_Path(__file__).resolve().parent), str(_Path(__file__).resolve().parents[1])):
+    if _p not in _sys.path:
+        _sys.path.insert(0, _p)
+import _unit
 import struct
 from pathlib import Path
 
@@ -58,15 +64,14 @@ def test_installer_workflow_retires_legacy_rust_macos_job() -> None:
     assert "build_rust_app.sh" not in workflow
 
 
-def test_installer_runtime_defaults_by_platform_and_rejects_unknown_values() -> None:
+def test_installer_runtime_defaults_to_rust_and_rejects_python_and_unknown_values() -> None:
     script = (ROOT / "install.sh").read_text(encoding="utf-8")
-    assert 'RUNTIME="${LOCALFLOW_RUNTIME-python}"' in script
-    assert 'if [[ "${LOCALFLOW_RUNTIME+x}" != x && "$OS" == Darwin ]]; then RUNTIME=rust; fi' in script
+    assert 'RUNTIME="${LOCALFLOW_RUNTIME-rust}"' in script
     assert "Invalid LOCALFLOW_RUNTIME" in script
-    assert "python|rust)" in script
-    assert 'if [[ "$RUNTIME" == python ]]; then' in script
+    assert "Python runtime has been retired" in script
     assert "build_rust_app.sh" not in script
-    assert "rust (macOS default)" in script
     assert 'UI="${LOCALFLOW_UI-gpui}"' in script
     assert "gpui) ;;" in script
     assert "Invalid LOCALFLOW_UI: $UI (expected gpui; the legacy AppKit app has been retired)." in script
+
+_unit.register(globals())

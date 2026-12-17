@@ -3,10 +3,13 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
-import pytest
-
-
-@pytest.fixture
+import sys as _sys
+from pathlib import Path as _Path
+for _p in (str(_Path(__file__).resolve().parent), str(_Path(__file__).resolve().parents[1])):
+    if _p not in _sys.path:
+        _sys.path.insert(0, _p)
+import _unit
+@_unit.fixture
 def safety(monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
     return importlib.import_module("gpui_data_safety")
@@ -16,7 +19,7 @@ def snapshot(safety, stores):
     return {name: safety.fingerprint(path, b"key") for name, path in stores.items()}
 
 
-@pytest.fixture
+@_unit.fixture
 def real_home(tmp_path):
     home = tmp_path / "home"
     config_dir = home / ".config" / "localflow"
@@ -36,7 +39,7 @@ def test_whole_config_dir_is_monitored(safety, real_home):
     assert moved["config_dir"] == custom / "localflow"
 
 
-@pytest.mark.parametrize(
+@_unit.mark.parametrize(
     "change",
     [
         lambda d: (d / "api-token").write_text("rotated-token\n"),
@@ -92,3 +95,5 @@ def test_sandbox_writes_that_did_not_happen_fail_the_gate(safety, tmp_path):
     assert missing[:4] == ["settings", "models", "hot phrases", "history"]
     assert len(missing) == 7
     assert safety.missing_writes(REPORT, before, after)[0].startswith("settings (")
+
+_unit.register(globals())

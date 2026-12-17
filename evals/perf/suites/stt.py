@@ -1,19 +1,17 @@
-"""``stt`` suite: speech-to-text speed, memory and WER for both runtimes.
+"""``stt`` suite: speech-to-text speed, memory and WER for the Rust runtime.
 
-Stdlib only; never imports ``localflow``. The suite runs a bench in a
-subprocess (Rust ``stt_bench --manifest`` or Python ``benches/py_stt.py
---manifest``, which share flags and JSON), then scores every transcript here
-with :func:`evals.perf.wer.compute_wer` so both runtimes are judged by the
-same code (``docs/plans/PLAN-perf-evals.md`` §5.1).
+Stdlib only; never imports ``localflow``. The suite runs the Rust
+``stt_bench --manifest`` binary in a subprocess, then scores every transcript
+here with :func:`evals.perf.wer.compute_wer`
+(``docs/plans/PLAN-perf-evals.md`` §5.1).
 
 Every planned (engine, model, provider) × clip appears as a case: ``ok``,
-``failed`` (bench crashed) or ``not_exercised`` (no binary, dependency not
-installed, or a path the runtime does not have, e.g. Rust CUDA).
+``failed`` (bench crashed) or ``not_exercised`` (no binary, or a path the
+runtime does not have, e.g. Rust CUDA).
 
 ``RunContext.options`` (all optional): ``os`` (override detected OS),
 ``cache_dir`` (corpus cache), ``manifest`` (corpus manifest path),
-``bench_bin`` (Rust binary), ``python`` (interpreter for the Python bench),
-``timeout_s`` (per bench subprocess).
+``bench_bin`` (Rust binary), ``timeout_s`` (per bench subprocess).
 """
 
 from __future__ import annotations
@@ -39,21 +37,16 @@ SUITE = "stt"
 SMOKE_MODELS = ("tiny.en",)
 NIGHTLY_MODELS = ("tiny.en", "base.en", "small")
 DEEP_EXTRA_MODELS = ("medium", "large-v3")
-#: MLX Whisper builds exist only for multilingual sizes (no ``.en``); asking
-#: Transcriber for ``tiny.en`` on MLX silently falls back to faster-whisper.
-MLX_NIGHTLY_MODELS = ("tiny", "base", "small")
 PARAKEET_MODEL = "base"
 RUST_CUDA_REASON = "Rust has no CUDA STT path"
+PYTHON_RETIRED_REASON = "Python runtime has been retired"
 BUILD_HINT = "cargo build --release -p lf-stt --example stt_bench"
 MISSING_BIN_REASON = (
     f"Rust stt_bench binary not found; build it with `{BUILD_HINT}` "
     "(in rust/) or set LF_PERF_STT_BENCH_BIN"
 )
-EXIT_UNAVAILABLE = 3  # py_stt.py: an engine dependency is not installed
 DEFAULT_TIMEOUT_S = 3600
 ERROR_TAIL = 800
-
-PY_BENCH = Path(__file__).resolve().parents[1] / "benches" / "py_stt.py"
 
 
 # --------------------------------------------------------------------------
@@ -84,28 +77,24 @@ def plan_stt_matrix(tier: str, runtime: str, os_name: str) -> list[dict]:
     if tier not in ("smoke", "nightly", "deep"):
         raise ValueError(f"unknown tier {tier!r}")
     os_name = normalize_os(os_name)
-    whisper = "faster-whisper" if runtime == "python" else "whisper-cpp"
+    if runtime == "python":
+        return [_entry("whisper-cpp", m, "cpu", runs=3, warmup=1, smoke_only=True, not_exercised=PYTHON_RETIRED_REASON)
+                for m in SMOKE_MODELS]
+    whisper = "whisper-cpp"
     if tier == "smoke":
         return [_entry(whisper, m, "cpu", runs=3, warmup=1, smoke_only=True) for m in SMOKE_MODELS]
 
     deep = tier == "deep"
     models = NIGHTLY_MODELS + (DEEP_EXTRA_MODELS if deep else ())
-    mlx_models = MLX_NIGHTLY_MODELS + (DEEP_EXTRA_MODELS if deep else ())
     kw = {"runs": 5, "warmup": 1, "smoke_only": False}
     plan = [_entry(whisper, m, "cpu", **kw) for m in models]
-    if runtime == "rust" and os_name != "windows":
+    if os_name != "windows":
         plan.append(_entry("parakeet-onnx", PARAKEET_MODEL, "cpu", **kw))
     if os_name == "macos":
-        if runtime == "rust":
-            plan += [_entry("whisper-cpp", m, "metal", **kw) for m in models]
-            plan.append(_entry("parakeet-onnx", PARAKEET_MODEL, "coreml", **kw))
-        else:
-            plan += [_entry("mlx-whisper", m, "mlx", **kw) for m in mlx_models]
+        plan += [_entry("whisper-cpp", m, "metal", **kw) for m in models]
+        plan.append(_entry("parakeet-onnx", PARAKEET_MODEL, "coreml", **kw))
     if deep and os_name != "macos":
-        if runtime == "python":
-            plan += [_entry("faster-whisper", m, "cuda", **kw) for m in models]
-        else:
-            plan += [_entry("whisper-cpp", m, "cuda", **kw, not_exercised=RUST_CUDA_REASON) for m in models]
+        plan += [_entry("whisper-cpp", m, "cuda", **kw, not_exercised=RUST_CUDA_REASON) for m in models]
     return plan
 
 
@@ -145,15 +134,13 @@ def find_rust_bench(repo_root: Path, override: str | None = None) -> Path | None
 
 def bench_command(ctx: RunContext, entry: dict, manifest: Path, out: Path) -> list[str] | str:
     """The bench argv, or a ``not_exercised`` reason string."""
-    if ctx.runtime == "rust":
-        binary = find_rust_bench(ctx.repo_root, ctx.options.get("bench_bin"))
-        if binary is None:
-            return MISSING_BIN_REASON
-        cmd = [str(binary)]
-    else:
-        python = ctx.options.get("python") or os.environ.get("LF_PERF_PYTHON") or sys.executable
-        cmd = [str(python), str(PY_BENCH)]
-    return cmd + [
+    if ctx.runtime != "rust":
+        return PYTHON_RETIRED_REASON
+    binary = find_rust_bench(ctx.repo_root, ctx.options.get("bench_bin"))
+    if binary is None:
+        return MISSING_BIN_REASON
+    return [
+        str(binary),
         "--manifest", str(manifest),
         "--engines", entry["engine"],
         "--model", entry["model"],
@@ -165,11 +152,7 @@ def bench_command(ctx: RunContext, entry: dict, manifest: Path, out: Path) -> li
 
 
 def _bench_env(ctx: RunContext) -> dict:
-    env = dict(os.environ)
-    if ctx.runtime == "python":  # let the bench import localflow from this checkout
-        root = str(ctx.repo_root)
-        env["PYTHONPATH"] = os.pathsep.join(p for p in (root, env.get("PYTHONPATH")) if p)
-    return env
+    return dict(os.environ)
 
 
 def _tail(text: str | bytes | None) -> str:
@@ -270,8 +253,6 @@ def run_entry(ctx: RunContext, entry: dict, clips: list[dict], work: Path) -> li
         return _non_ok(entry, clip_ids, "failed", f"bench timed out after {timeout:g} s: {_tail(exc.stderr)}".strip())
     except OSError as exc:
         return _non_ok(entry, clip_ids, "failed", f"could not start bench: {exc}")
-    if proc.returncode == EXIT_UNAVAILABLE and ctx.runtime == "python":
-        return _non_ok(entry, clip_ids, "not_exercised", _tail(proc.stderr) or "engine not installed")
     if proc.returncode != 0:
         reason = f"bench exited {proc.returncode}: {_tail(proc.stderr) or '(no stderr)'}"
         return _non_ok(entry, clip_ids, "failed", reason)
