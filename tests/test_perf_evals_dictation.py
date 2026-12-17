@@ -15,8 +15,12 @@ import sys
 import wave
 from pathlib import Path
 
-import pytest
-
+import sys as _sys
+from pathlib import Path as _Path
+for _p in (str(_Path(__file__).resolve().parent), str(_Path(__file__).resolve().parents[1])):
+    if _p not in _sys.path:
+        _sys.path.insert(0, _p)
+import _unit
 from evals.perf import (
     compare_results,
     load_policy,
@@ -25,7 +29,6 @@ from evals.perf import (
     registry,
     validate_result,
 )
-from evals.perf.benches import py_dictation_text
 from evals.perf.registry import RunContext
 from evals.perf.suites import dictation
 
@@ -33,12 +36,12 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 PERF_DIR = REPO_ROOT / "evals" / "perf"
 CORPUS = REPO_ROOT / "tests" / "fixtures" / "dictation_corpus.jsonl"
 STDLIB_OK = set(sys.stdlib_module_names) | {"__future__"}
-POSIX_ONLY = pytest.mark.skipif(sys.platform == "win32", reason="uses shebang stub executables")
+POSIX_ONLY = _unit.mark.skipif(sys.platform == "win32", reason="uses shebang stub executables")
 
 CORPUS_CASES = dictation.load_dictation_corpus(CORPUS)
 
 
-def _valid(cases: list[dict], runtime: str = "python") -> dict:
+def _valid(cases: list[dict], runtime: str = "rust") -> dict:
     run = make_run(tier="smoke", runtime=runtime, sha="abc", ref="test", os_name="linux", arch="x86_64",
                    runner={"label": "t", "cpu": "c", "cores": 1, "ram_gb": 1})
     result = make_result(run, cases)
@@ -48,7 +51,7 @@ def _valid(cases: list[dict], runtime: str = "python") -> dict:
     return result
 
 
-def _ctx(runtime: str = "python", tier: str = "smoke", **options) -> RunContext:
+def _ctx(runtime: str = "rust", tier: str = "smoke", **options) -> RunContext:
     return RunContext(tier=tier, runtime=runtime, repo_root=REPO_ROOT, options=options)
 
 
@@ -56,7 +59,7 @@ def _value(case: dict, metric: str):
     return case["metrics"][metric]["value"]
 
 
-@pytest.fixture(autouse=True)
+@_unit.fixture(autouse=True)
 def _clean_env(monkeypatch):
     for var in ("LF_PERF_PARITY_BIN", "LF_PERF_LF_RS_BIN", "LF_PERF_DICTATION_HTTP",
                 "LF_PERF_DICTATION_SKIP_HTTP", "LF_PERF_PYTHON"):
@@ -76,7 +79,7 @@ def test_dictation_suite_is_registered():
     assert registry.get_suite("dictation") is dictation.run_dictation
 
 
-@pytest.mark.parametrize("path", [PERF_DIR / "suites" / "dictation.py"])
+@_unit.mark.parametrize("path", [PERF_DIR / "suites" / "dictation.py"])
 def test_dictation_suite_imports_only_stdlib(path):
     tree = ast.parse(path.read_text(encoding="utf-8"))
     for node in ast.walk(tree):
@@ -92,19 +95,6 @@ def test_dictation_suite_imports_only_stdlib(path):
             top = mod.split(".")[0]
             assert top != "localflow", f"{path} imports localflow"
             assert top in STDLIB_OK, f"{path} imports non-stdlib {mod}"
-
-
-def test_text_bench_imports_only_stdlib_at_module_level():
-    tree = ast.parse((PERF_DIR / "benches" / "py_dictation_text.py").read_text(encoding="utf-8"))
-    for node in tree.body:
-        if isinstance(node, ast.Import):
-            mods = [a.name for a in node.names]
-        elif isinstance(node, ast.ImportFrom) and not node.level:
-            mods = [node.module or ""]
-        else:
-            continue
-        for mod in mods:
-            assert mod.split(".")[0] in STDLIB_OK, mod
 
 
 def test_policy_classifies_dictation_metrics():
@@ -135,55 +125,17 @@ def test_render_request_matches_parity_protocol():
     assert bare["style"] is None
 
 
-def test_python_bench_in_process_matches_corpus():
-    report = py_dictation_text.run(CORPUS_CASES, passes=2, warmup=1, repeat=1)
-    assert len(report["pass_ns"]) == 2
-    rate, mismatches = dictation.score_outputs(CORPUS_CASES, [c["outputs"] for c in report["cases"]])
-    assert mismatches == []
-    assert rate == 1.0
-
-
-def test_python_text_pipeline_on_real_corpus():
-    case = dictation.run_text(_ctx(text_passes=3, text_repeat=2))
-    _valid([case])
+def test_python_runtime_is_not_exercised():
+    case = dictation.run_text(_ctx("python", text_passes=1, text_repeat=1))
+    _valid([case], "python")
     assert case["case"] == "text/python"
-    assert case["status"] == "ok", case["error"]
-    assert _value(case, "exact_match_rate") == 1.0
-    assert case["metrics"]["exact_match_rate"]["unit"] == "ratio"
-    us = case["metrics"]["case_us"]
-    assert us["unit"] == "us" and us["better"] == "lower"
-    assert len(us["samples"]) == 3 and all(x > 0 for x in us["samples"])
-    assert case["metrics"]["corpus_ms"]["median"] > 0
-    assert case["evidence"]["n_cases"] == len(CORPUS_CASES) == 41
-    assert case["evidence"]["mismatches"] == 0
-
-
-def test_python_text_pipeline_detects_wrong_expected(tmp_path):
-    bad = [dict(c) for c in CORPUS_CASES[:4]]
-    bad[1]["expected"] = "definitely not the output"
-    corpus = tmp_path / "corpus.jsonl"
-    corpus.write_text("\n".join(json.dumps(c) for c in bad) + "\n", encoding="utf-8")
-    case = dictation.run_text(_ctx(corpus=str(corpus), text_passes=1, text_repeat=1))
-    _valid([case])
-    assert _value(case, "exact_match_rate") == 0.75
-    assert case["evidence"]["mismatch_examples"][0]["name"] == bad[1]["name"]
-
-
-def test_python_text_bench_unavailable_is_not_exercised(tmp_path):
-    fake = tmp_path / "python"
-    fake.write_text("#!/bin/sh\necho 'unavailable: no localflow' >&2\nexit 3\n")
-    fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
-    if sys.platform == "win32":
-        pytest.skip("shebang stub")
-    case = dictation.run_text(_ctx(python=str(fake)))
-    _valid([case])
     assert case["status"] == "not_exercised"
-    assert "no localflow" in case["error"]
+    assert case["error"] == dictation.PYTHON_RETIRED_REASON
 
 
 def test_unreadable_corpus_fails(tmp_path):
-    case = dictation.run_text(_ctx(corpus=str(tmp_path / "missing.jsonl")))
-    _valid([case])
+    case = dictation.run_text(_ctx("rust", corpus=str(tmp_path / "missing.jsonl")))
+    _valid([case], "rust")
     assert case["status"] == "failed"
 
 
@@ -217,7 +169,7 @@ print(json.dumps(out))
 """
 
 
-@pytest.fixture
+@_unit.fixture
 def parity_stub(tmp_path, monkeypatch):
     path = tmp_path / "parity"
     path.write_text(PARITY_STUB.format(python=sys.executable), encoding="utf-8")
@@ -248,7 +200,7 @@ def test_rust_text_pipeline_matching(parity_stub, monkeypatch):
 def test_rust_text_pipeline_mismatch(parity_stub, monkeypatch):
     case = _rust_text(parity_stub, monkeypatch, "mismatch")
     assert case["status"] == "ok"
-    assert _value(case, "exact_match_rate") == pytest.approx(40 / 41)
+    assert _value(case, "exact_match_rate") == _unit.approx(40 / 41)
     example = case["evidence"]["mismatch_examples"][0]
     assert example["actual"] == CORPUS_CASES[0]["expected"] + "!"
 
@@ -256,12 +208,12 @@ def test_rust_text_pipeline_mismatch(parity_stub, monkeypatch):
 @POSIX_ONLY
 def test_rust_text_pipeline_error_response_is_mismatch(parity_stub, monkeypatch):
     case = _rust_text(parity_stub, monkeypatch, "error")
-    assert _value(case, "exact_match_rate") == pytest.approx(40 / 41)
+    assert _value(case, "exact_match_rate") == _unit.approx(40 / 41)
     assert case["evidence"]["mismatch_examples"][0]["actual"] == {"error": "render failed"}
 
 
 @POSIX_ONLY
-@pytest.mark.parametrize(("mode", "needle"), [("crash", "exited 7"), ("garbage", "invalid JSON"),
+@_unit.mark.parametrize(("mode", "needle"), [("crash", "exited 7"), ("garbage", "invalid JSON"),
                                               ("short", "0 responses")])
 def test_rust_text_pipeline_broken_binary_fails(parity_stub, monkeypatch, mode, needle):
     case = _rust_text(parity_stub, monkeypatch, mode)
@@ -426,7 +378,7 @@ def _write_wav(path: Path, seconds: float = 0.1) -> None:
         w.writeframes(b"\x00\x00" * int(16000 * seconds))
 
 
-@pytest.fixture
+@_unit.fixture
 def clips(tmp_path):
     out = []
     for cid, ref in (("c1", "HELLO WORLD"), ("c2", "THE QUICK BROWN FOX")):
@@ -436,7 +388,7 @@ def clips(tmp_path):
     return out
 
 
-@pytest.fixture
+@_unit.fixture
 def server_stub(tmp_path, monkeypatch):
     path = tmp_path / "server_stub.py"
     path.write_text(SERVER_STUB, encoding="utf-8")
@@ -465,7 +417,7 @@ def test_http_case_ok(server_stub, clips, monkeypatch):
     assert m["server_ms"]["samples"] == [14.0, 15.0, 16.0]
     assert len(m["client_wall_ms"]["samples"]) == 3
     assert m["error_rate"]["value"] == 0.0
-    assert m["wer"]["value"] == pytest.approx(1 / 6)
+    assert m["wer"]["value"] == _unit.approx(1 / 6)
     assert case["evidence"]["cold_server_ms"] == 13.0
     assert case["evidence"]["transcripts"] == {"c1": "Hello, world.", "c2": "The quick fox."}
 
@@ -478,7 +430,7 @@ def test_http_case_counts_http_500(server_stub, clips, monkeypatch):
     assert "HTTP 500" in case["evidence"]["error_examples"][0]["error"]
 
 
-@pytest.mark.parametrize(("mode", "needle"), [("badjson", "invalid JSON"), ("wrongshape", "not {'text'")])
+@_unit.mark.parametrize(("mode", "needle"), [("badjson", "invalid JSON"), ("wrongshape", "not {'text'")])
 def test_http_case_bad_responses(server_stub, clips, monkeypatch, mode, needle):
     case = _http(server_stub, clips, monkeypatch, mode=mode, runs=1)
     assert case["metrics"]["error_rate"]["value"] == 1.0
@@ -524,8 +476,8 @@ def test_http_missing_rust_binary_not_exercised(tmp_path, clips):
 
 
 def test_http_smoke_default_not_exercised():
-    cases = dictation.run_http(_ctx(tier="smoke"))
-    assert [c["case"] for c in cases] == ["http/python/tiny.en"]
+    cases = dictation.run_http(_ctx("rust", tier="smoke"))
+    assert [c["case"] for c in cases] == ["http/rust/tiny.en"]
     assert cases[0]["status"] == "not_exercised"
     assert cases[0]["error"] == dictation.HTTP_SMOKE_REASON
 
@@ -534,7 +486,7 @@ def test_resolve_clips_from_file(tmp_path, clips):
     manifest = tmp_path / "clips.json"
     manifest.write_text(json.dumps({"clips": clips}), encoding="utf-8")
     assert dictation.resolve_clips(_ctx(clips=str(manifest))) == clips
-    with pytest.raises(ValueError):
+    with _unit.raises(ValueError):
         dictation.resolve_clips(_ctx(clips=[{"id": "x"}]))
 
 
@@ -552,11 +504,11 @@ def test_run_http_uses_injected_clips(server_stub, clips, monkeypatch):
 # --------------------------------------------------------------------------
 
 
-def test_run_dictation_smoke_python():
-    cases = dictation.run_dictation(_ctx(text_passes=2, text_repeat=1))
-    _valid(cases)
+def test_run_dictation_smoke_python_retired():
+    cases = dictation.run_dictation(_ctx("python", text_passes=1, text_repeat=1))
+    _valid(cases, "python")
     by = {c["case"]: c for c in cases}
-    assert by["text/python"]["status"] == "ok"
+    assert by["text/python"]["status"] == "not_exercised"
     assert by["http/python/tiny.en"]["status"] == "not_exercised"
 
 
@@ -571,5 +523,7 @@ def test_run_dictation_rust_without_binaries(tmp_path):
 
 
 def test_run_dictation_rejects_unknown_runtime():
-    with pytest.raises(ValueError):
+    with _unit.raises(ValueError):
         dictation.run_dictation(_ctx("java"))
+
+_unit.register(globals())

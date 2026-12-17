@@ -31,7 +31,13 @@ on:
       - "rust/lf-ask/**"
       # workspace.package / workspace.dependencies inherited by those crates.
       - "rust/Cargo.toml"
-      - "scripts/run_gpui.sh"
+      - "scripts/**"
+      - "tests/**"
+      - "evals/**"
+      - "install.sh"
+      - "install.ps1"
+      - "README.md"
+      - "docs/**"
       - ".github/workflows/gpui.yml"
   pull_request:
     paths:
@@ -54,7 +60,13 @@ on:
       - "rust/lf-ask/**"
       # workspace.package / workspace.dependencies inherited by those crates.
       - "rust/Cargo.toml"
-      - "scripts/run_gpui.sh"
+      - "scripts/**"
+      - "tests/**"
+      - "evals/**"
+      - "install.sh"
+      - "install.ps1"
+      - "README.md"
+      - "docs/**"
       - ".github/workflows/gpui.yml"
 
 permissions:
@@ -205,3 +217,21 @@ jobs:
         run: cargo check --manifest-path "$env:MANIFEST" -p lf-desktop --all-targets --locked
       - name: lf-desktop unit tests (default build; library only, headless)
         run: cargo test --manifest-path "$env:MANIFEST" -p lf-desktop --lib --locked
+
+  stdlib-tests:
+    name: stdlib unittest (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run repository stdlib unittest suite
+        run: |
+          python -m unittest discover -s tests -p 'test_*.py'
+          python -m unittest scripts/test_memory_analysis.py

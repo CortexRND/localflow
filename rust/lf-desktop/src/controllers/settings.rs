@@ -443,8 +443,7 @@ pub const SPECS: &[Spec] = &[
     ),
     // Speaker labels: last, so every earlier row keeps its index (and the
     // Meetings tab gains them at the end of its group). Not settings-
-    // assistant keys. Both servers read them when a meeting starts; a Python
-    // server keeps `diarize_mic` from its own startup, which the copy says.
+    // assistant keys. The server reads them when a meeting starts.
     row(
         Tab::Meetings,
         "meetings",
@@ -458,7 +457,7 @@ pub const SPECS: &[Spec] = &[
         "meetings",
         "diarize_mic",
         SPEAKER_SWITCHES[1].1,
-        "Also tell apart people sharing your microphone. Starts with your next meeting; a Python LocalFlow server needs a restart first.",
+        "Also tell apart people sharing your microphone. Starts with your next meeting.",
         Control::Switch,
     ),
 ];
@@ -750,7 +749,7 @@ mod tests {
         assert!(!labels.restart && !mic.restart, "read per meeting");
         assert_eq!(&SPECS[SPECS.len() - 2..], &[*labels, *mic]);
         assert!(specs_for(Tab::General).all(|s| !is_speaker_switch(s)));
-        assert!(mic.description.contains("restart"));
+        assert!(mic.description.contains("next meeting"));
 
         let ready = speaker_readiness(Some(&Ok(
             json!({"extra_installed": true, "models_ready": true}),

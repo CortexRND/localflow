@@ -6,7 +6,7 @@
 #   LocalFlow-Preview-<ver>-linux-x86_64.tar.gz   localflow-preview/{bin,lib,share}, MANIFEST.json
 #   LocalFlow-<ver>-macos-arm64.tar.gz            LocalFlow.app (the default macOS app, ad-hoc signed)
 #   LocalFlow-<ver>-macos-x86_64.tar.gz           LocalFlow.app (the default macOS app, ad-hoc signed)
-#   LocalFlow-Preview-<ver>-windows-x86_64.zip    LocalFlow Preview/ (lf-desktop.exe, DLLs, MANIFEST.json)
+#   LocalFlow-Preview-<ver>-windows-x86_64.zip    LocalFlow Preview/ (lf-desktop.exe, lf.exe, localflow-mcp.exe, DLLs, MANIFEST.json)
 #
 # plus <archive>.sha256. <ver> is rust/lf-desktop/Cargo.toml's version. The
 # archive is verified (scripts/verify_gpui_package.sh) after extraction into a
@@ -84,9 +84,13 @@ if [[ "$os" == windows ]] && command -v cygpath >/dev/null 2>&1; then CARGO_TARG
 release="$CARGO_TARGET_DIR/release"
 if [[ "$os" == windows ]]; then
     exe="lf-desktop.exe"
+    lf_exe="lf.exe"
+    mcp_exe="localflow-mcp.exe"
     required=("sherpa-onnx-c-api.dll" "onnxruntime.dll")
 else
     exe="lf-desktop"
+    lf_exe="lf"
+    mcp_exe="localflow-mcp"
     required=("libsherpa-onnx-c-api.$ext" "libonnxruntime.$ext")
 fi
 
@@ -111,6 +115,10 @@ for lib in "${required[@]}"; do
     fi
 done
 cargo build --manifest-path "$MANIFEST" --locked --release --features runtime --bin lf-desktop
+cargo build --manifest-path "$ROOT/rust/Cargo.toml" --locked --release -p lf --bin lf -p localflow-mcp --bin localflow-mcp
+for bin in "$exe" "$lf_exe" "$mcp_exe"; do
+    [[ -f "$release/$bin" ]] || { echo "Built binary $bin is missing from $release." >&2; exit 1; }
+done
 for lib in "${required[@]}"; do
     [[ -f "$release/$lib" ]] || { echo "Sherpa/ORT runtime library $lib is missing from $release." >&2; exit 1; }
 done
@@ -157,8 +165,10 @@ write_manifest() {
 build_linux() {
     local tree="$stage/pkg/localflow-preview" lib
     mkdir -p "$tree/bin" "$tree/lib" "$tree/share/applications" "$tree/share/icons"
-    cp "$release/lf-desktop" "$tree/bin/lf-desktop"
-    chmod 755 "$tree/bin/lf-desktop"
+    for bin in lf-desktop lf localflow-mcp; do
+        cp "$release/$bin" "$tree/bin/$bin"
+        chmod 755 "$tree/bin/$bin"
+    done
     # Every Sherpa/ORT library and alias, as regular files (no links).
     for lib in "$release"/lib*.so "$release"/lib*.so.*; do
         cp -L "$lib" "$tree/lib/"
@@ -169,19 +179,21 @@ build_linux() {
 [Desktop Entry]
 Type=Application
 Name=LocalFlow Preview
-Comment=LocalFlow native desktop app (GPUI preview)
+Comment=LocalFlow native desktop app (GPUI)
 Exec=localflow-preview
 Icon=localflow-preview
 Terminal=false
 Categories=Utility;Accessibility;
 EOF
     cat >"$tree/README.txt" <<EOF
-LocalFlow Preview $version (native GPUI desktop app, Linux x86_64)
+LocalFlow $version (native GPUI desktop app, CLI and MCP server, Linux x86_64)
 
-This is a preview beside the existing LocalFlow launchers; it does not replace
-lf, lf hub, lf setup or the Python runtime, and it starts nothing on login.
+Bundles lf-desktop, lf and localflow-mcp with their Sherpa-ONNX/ONNX Runtime
+libraries. Starts nothing on login.
 
-Install (no Rust needed), from a LocalFlow checkout:
+Install (no Rust needed):
+    bash install.sh
+  or install a local archive with:
     scripts/install_gpui_preview.sh --archive LocalFlow-Preview-$version-linux-x86_64.tar.gz \\
         --sha256 LocalFlow-Preview-$version-linux-x86_64.tar.gz.sha256
 Run:
@@ -200,27 +212,29 @@ EOF
 build_macos() {
     local bundle="$stage/pkg/LocalFlow.app"
     local macos="$bundle/Contents/MacOS" frameworks="$bundle/Contents/Frameworks" resources="$bundle/Contents/Resources"
-    local image lib load_commands rpath dependencies dependency name
+    local image lib load_commands rpath dependencies dependency name bin
     mkdir -p "$macos" "$frameworks" "$resources"
-    cp "$release/lf-desktop" "$macos/lf-desktop"
+    for bin in lf-desktop lf localflow-mcp; do
+        cp "$release/$bin" "$macos/$bin"
+        chmod +x "$macos/$bin"
+    done
     cp "$ROOT/packaging/macos/LocalFlow.icns" "$resources/LocalFlow.icns"
     # The login-agent helper, byte-identical to the checkout's script:
     # lf-desktop uses it to manage start at login, and its presence is what
     # makes the app own dictation.
     cp "$ROOT/scripts/macos_launchagent.sh" "$resources/macos_launchagent.sh"
     chmod 755 "$resources/macos_launchagent.sh"
-    chmod +x "$macos/lf-desktop"
     for lib in "$release"/*.dylib; do cp -L "$lib" "$frameworks/"; done
     [[ -f "$frameworks/libsherpa-onnx-c-api.dylib" && -f "$frameworks/libonnxruntime.dylib" ]] || { echo "Sherpa/ORT dylibs are missing." >&2; exit 1; }
 
     # Remove build-machine search paths; every non-system dependency must be
     # bundled.
-    for image in "$macos/lf-desktop" "$frameworks"/*.dylib; do
+    for image in "$macos/lf-desktop" "$macos/lf" "$macos/localflow-mcp" "$frameworks"/*.dylib; do
         load_commands="$(otool -l "$image")"
         while IFS= read -r rpath; do
             install_name_tool -delete_rpath "$rpath" "$image"
         done < <(printf '%s\n' "$load_commands" | awk '/cmd LC_RPATH/{r=1;next} r && /^[[:space:]]*path /{sub(/^[[:space:]]*path /, "");sub(/ \(offset.*$/, "");print;r=0}')
-        if [[ "$image" == "$macos/lf-desktop" ]]; then
+        if [[ "$image" == "$macos"/* ]]; then
             install_name_tool -add_rpath '@executable_path/../Frameworks' "$image"
         else
             install_name_tool -id "@rpath/$(basename "$image")" "$image"
@@ -264,25 +278,27 @@ build_macos() {
     # Signatures must not depend on extended attributes the archive drops.
     xattr -cr "$bundle"
     for lib in "$frameworks"/*.dylib; do codesign --force -s - "$lib"; done
+    for bin in "$macos/lf" "$macos/localflow-mcp"; do codesign --force -s - "$bin"; done
     codesign --force -s - --identifier "$APP_ID" "$bundle"
     codesign --verify --deep --strict --verbose=2 "$bundle"
     COPYFILE_DISABLE=1 tar -C "$stage/pkg" -czf "$stage/$asset" LocalFlow.app
 }
 
 build_windows() {
-    local tree="$stage/pkg/LocalFlow Preview" lib tar abi
+    local tree="$stage/pkg/LocalFlow Preview" lib tar abi bin
     mkdir -p "$tree"
-    cp "$release/$exe" "$tree/$exe"
+    for bin in "$exe" "$lf_exe" "$mcp_exe"; do
+        cp "$release/$bin" "$tree/$bin"
+    done
     # Every runtime DLL sherpa-onnx-sys copied next to the binary (C and C++
     # API, ONNX Runtime and its shared provider loader). Windows loads them
     # from the executable's directory, so no search path is recorded.
     for lib in "$release"/*.dll; do cp "$lib" "$tree/"; done
     cat >"$tree/README.txt" <<EOF
-LocalFlow Preview $version (native GPUI desktop app, Windows x86_64)
+LocalFlow $version (native GPUI desktop app, CLI and MCP server, Windows x86_64)
 
-This is a preview beside the existing LocalFlow launchers; it does not replace
-lf, lf hub, lf setup, install.ps1 or the Python runtime, and it starts nothing
-on login. No installer: unzip this folder anywhere you like.
+Bundles lf-desktop.exe, lf.exe and localflow-mcp.exe with their Sherpa-ONNX /
+ONNX Runtime DLLs. Install with install.ps1 or unzip this folder anywhere.
 
 Run:
     lf-desktop.exe              (front end over your LocalFlow data)

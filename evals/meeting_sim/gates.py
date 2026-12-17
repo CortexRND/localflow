@@ -2,13 +2,14 @@
 
 Usage: gates.py RUN_DIR [--sut PATH] [--scenarios FILE] [--output|--json FILE]
 
-``--sut`` (env ``SIM_SUT``, default: this repo) is the checkout whose
-``localflow`` helpers (title sanitizer, templates) are imported. Output goes to
+``--sut`` (env ``SIM_SUT``, default: this repo) is the checkout whose built-in
+meeting templates (``rust/lf-meetings/templates/*.md``) are read. Output goes to
 ``RUN_DIR/gates.json`` unless ``--output``/``--json`` names another file. Besides
 ``per_repeat`` and ``summary`` the output carries ``timings``: millisecond
 samples pooled over every result file that has the driver's ``timings`` dict.
 """
 import argparse
+from dataclasses import dataclass, field
 import json
 import math
 import os
@@ -18,7 +19,103 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SC = {}
-_safe_title = resolve_template = None  # bound by load_sut() from the checkout under test
+_BUILTIN_TEMPLATES_DIR: Path = REPO_ROOT / "rust" / "lf-meetings" / "templates"
+DEFAULT_TEMPLATE_ID = "general"
+MAX_NAME_BYTES = 200
+_MAX_TEMPLATE_BYTES = 64 * 1024
+
+
+@dataclass(frozen=True)
+class _Section:
+    header: str
+    guidance: str = ""
+
+
+@dataclass(frozen=True)
+class _MeetingTemplate:
+    id: str
+    name: str
+    description: str = ""
+    instructions: str = ""
+    sections: tuple[_Section, ...] = field(default_factory=tuple)
+
+    def section_names(self) -> list[str]:
+        return [s.header for s in self.sections]
+
+
+def _safe_title(title: str) -> str:
+    cleaned = "".join(c for c in title if c.isalnum() or c in " -_").strip()
+    cleaned = cleaned.encode("utf-8")[:MAX_NAME_BYTES].decode("utf-8", "ignore").strip()
+    return cleaned or "Meeting"
+
+
+def _parse_template(template_id: str, text: str) -> _MeetingTemplate:
+    meta: dict[str, str] = {}
+    lines = text.replace("\r\n", "\n").split("\n")
+    if lines and lines[0].strip() == "---":
+        for index in range(1, len(lines)):
+            line = lines[index]
+            if line.strip() == "---":
+                lines = lines[index + 1:]
+                break
+            key, sep, value = line.partition(":")
+            if sep:
+                meta[key.strip().lower()] = value.strip()
+        else:
+            meta = {}
+    intro: list[str] = []
+    sections: list[tuple[str, list[str]]] = []
+    for line in lines:
+        if line.startswith("## "):
+            sections.append((line[3:].strip(), []))
+        elif sections:
+            sections[-1][1].append(line)
+        else:
+            intro.append(line)
+    return _MeetingTemplate(
+        id=template_id,
+        name=meta.get("name") or template_id,
+        description=meta.get("description", ""),
+        instructions="\n".join(intro).strip(),
+        sections=tuple(
+            _Section(header, "\n".join(body).strip())
+            for header, body in sections
+            if header
+        ),
+    )
+
+
+def _read_templates_dir(directory: Path) -> dict[str, _MeetingTemplate]:
+    found: dict[str, _MeetingTemplate] = {}
+    if not directory.is_dir():
+        return found
+    try:
+        root = directory.resolve()
+    except OSError:
+        return found
+    for path in sorted(directory.glob("*.md")):
+        try:
+            if path.is_symlink() or not path.resolve().is_relative_to(root):
+                continue
+            if path.stat().st_size > _MAX_TEMPLATE_BYTES:
+                continue
+            template = _parse_template(path.stem.lower(), path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError):
+            continue
+        if template.sections:
+            found[template.id] = template
+    return found
+
+
+def resolve_template(
+    template_id: str | None, user_dir: str | Path | None = None
+) -> _MeetingTemplate:
+    templates = _read_templates_dir(_BUILTIN_TEMPLATES_DIR)
+    if user_dir:
+        templates.update(_read_templates_dir(Path(user_dir).expanduser()))
+    if template_id and template_id in templates:
+        return templates[template_id]
+    return templates.get(DEFAULT_TEMPLATE_ID) or next(iter(templates.values()))
 ABSTAIN = re.compile(r"(doesn'?t|does not|did not|didn'?t|isn'?t|wasn'?t|is not|was not|not)\s+(mention|mentioned|contain|say|said|discuss|discussed|specif|state|include|provide|cover)|no (mention|information|record|details?)|not (in|part of) the transcript|transcript (doesn'?t|does not)", re.IGNORECASE)
 WORDS = {w: i for i, w in enumerate(["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty"])}
 WORDS.update({"thirty": 30, "forty": 40, "fifty": 50, "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90, "hundred": 100, "thousand": 1000})
@@ -73,11 +170,11 @@ def repeat_gates(files):
         g[key]["n"] += 1; g[key]["k"] += int(bool(ok))
         if not ok: g[key]["fail"].append(item)
     unsupported = []
-    present = {json.loads(f.read_text())["scenario"] for f in files}
+    present = {json.loads(f.read_text(encoding="utf-8"))["scenario"] for f in files}
     for sid in sorted(set(SC) - present):
         tally("M1", False, f"{sid}:missing")
     for f in files:
-        r = json.loads(f.read_text()); s = SC[r["scenario"]]; sid = s["id"]
+        r = json.loads(f.read_text(encoding="utf-8")); s = SC[r["scenario"]]; sid = s["id"]
         stop = r["stop"][1] if isinstance(r["stop"][1], dict) else {}
         md = notes_md(r["notes_text"], s["title"]); low = md.lower(); nf = r["notes_final"].strip()
         tally("M1", all(200 <= h["status"] < 300 for h in r["http"]) and r["notes_text"] and r["log_text"]
@@ -153,10 +250,13 @@ def repeat_gates(files):
     return out
 
 def load_sut(sut):
-    global _safe_title, resolve_template
-    sys.path.insert(0, str(Path(sut).expanduser()))
-    from localflow.meeting_templates import resolve_template
-    from localflow.meetings import _safe_title
+    global _BUILTIN_TEMPLATES_DIR
+    sut_path = Path(sut).expanduser()
+    rust_templates = sut_path / "rust" / "lf-meetings" / "templates"
+    if rust_templates.is_dir():
+        _BUILTIN_TEMPLATES_DIR = rust_templates
+    else:
+        _BUILTIN_TEMPLATES_DIR = REPO_ROOT / "rust" / "lf-meetings" / "templates"
 
 
 def load_scenarios(path):
@@ -173,7 +273,7 @@ def pooled_timings(files):
     out["llm_calls_per_meeting"] = []
     used = skipped = 0
     for f in files:
-        t = json.loads(f.read_text()).get("timings")
+        t = json.loads(f.read_text(encoding="utf-8")).get("timings")
         if not isinstance(t, dict):
             skipped += 1
             continue
@@ -207,7 +307,7 @@ def main(argv=None):
     global SC
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("run", type=Path, help="run dir holding rK/results/*.json")
-    ap.add_argument("--sut", default=os.environ.get("SIM_SUT") or str(REPO_ROOT), help="LocalFlow checkout to import helpers from (env SIM_SUT)")
+    ap.add_argument("--sut", default=os.environ.get("SIM_SUT") or str(REPO_ROOT), help="LocalFlow checkout to load built-in templates from (env SIM_SUT)")
     ap.add_argument("--scenarios", default=str(Path(__file__).with_name("scenarios.json")), help="scenarios JSON file")
     ap.add_argument("--output", "--json", dest="output", type=Path, help="gates JSON path (default RUN/gates.json)")
     args = ap.parse_args(argv)
@@ -216,7 +316,7 @@ def main(argv=None):
     result = evaluate(args.run)
     out = args.output or args.run / "gates.json"
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(result, indent=1))
+    out.write_text(json.dumps(result, indent=1), encoding="utf-8")
     for k, v in result["summary"].items():
         print(k, v["status"], v["pass_count"], v["min"], v["max"], f"n={v['pooled_n']}")
     return 0

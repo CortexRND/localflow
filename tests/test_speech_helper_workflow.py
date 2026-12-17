@@ -5,8 +5,12 @@ import importlib.util
 import json
 from pathlib import Path
 
-import pytest
-
+import sys as _sys
+from pathlib import Path as _Path
+for _p in (str(_Path(__file__).resolve().parent), str(_Path(__file__).resolve().parents[1])):
+    if _p not in _sys.path:
+        _sys.path.insert(0, _p)
+import _unit
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location(
     "ci_speech_helper", ROOT / "scripts/ci_speech_helper.py"
@@ -60,11 +64,11 @@ def test_measurement_report_requires_helper_lifecycle_and_real_reference():
     text = PROBE.report({"helper": data, "inprocess": measurements("inprocess")})
     assert "dictation_off" in text and "486.9" in text and PROBE.REFERENCE in text
     for bad in ({}, {**data, "transcript": "fake"}, {**data, "rows": []}):
-        with pytest.raises((AssertionError, KeyError)):
+        with _unit.raises((AssertionError, KeyError)):
             PROBE.validate(bad, "helper")
     bad = copy.deepcopy(data)
     bad["rows"][3]["helper_pid"] = 42
-    with pytest.raises(AssertionError):
+    with _unit.raises(AssertionError):
         PROBE.validate(bad, "helper")
 
 
@@ -133,7 +137,9 @@ def test_whisper_smoke_selects_auto_tiny_and_validates_a_real_helper(
     monkeypatch.setattr(PROBE.subprocess, "Popen", Process)
     assert PROBE.run(tmp_path, tmp_path / "whisper", "whisper") == data
     for bad in ({**data, "transcript": ""}, {**data, "rows": []}):
-        with pytest.raises(AssertionError):
+        with _unit.raises(AssertionError):
             PROBE.validate(bad, "whisper")
     assert "--whisper" in (ROOT / ".github/workflows/rust.yml").read_text()
     assert data["transcript"] in PROBE.report_whisper(data)
+
+_unit.register(globals())

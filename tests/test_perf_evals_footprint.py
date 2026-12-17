@@ -21,8 +21,12 @@ import zipfile
 from pathlib import Path
 from typing import ClassVar
 
-import pytest
-
+import sys as _sys
+from pathlib import Path as _Path
+for _p in (str(_Path(__file__).resolve().parent), str(_Path(__file__).resolve().parents[1])):
+    if _p not in _sys.path:
+        _sys.path.insert(0, _p)
+import _unit
 from evals.perf import (
     adapters,
     compare_results,
@@ -33,14 +37,13 @@ from evals.perf import (
     validate_result,
 )
 from evals.perf.adapters import package_size, speech_helper
-from evals.perf.benches import py_idle
 from evals.perf.registry import RunContext
 from evals.perf.suites import footprint
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PERF_DIR = REPO_ROOT / "evals" / "perf"
 STDLIB_OK = set(sys.stdlib_module_names) | {"__future__"}
-POSIX_ONLY = pytest.mark.skipif(sys.platform == "win32", reason="uses shebang stub executables")
+POSIX_ONLY = _unit.mark.skipif(sys.platform == "win32", reason="uses shebang stub executables")
 
 MiB = 1024**2
 
@@ -70,7 +73,7 @@ def _footprint_harness_files() -> list[Path]:
     return sorted((PERF_DIR / "adapters").glob("*.py")) + [PERF_DIR / "suites" / "footprint.py"]
 
 
-@pytest.mark.parametrize("path", _footprint_harness_files(), ids=lambda p: p.name)
+@_unit.mark.parametrize("path", _footprint_harness_files(), ids=lambda p: p.name)
 def test_footprint_modules_import_only_stdlib(path):
     tree = ast.parse(path.read_text(encoding="utf-8"))
     for node in ast.walk(tree):
@@ -86,21 +89,6 @@ def test_footprint_modules_import_only_stdlib(path):
             top = mod.split(".")[0]
             assert top != "localflow", f"{path} imports localflow"
             assert top in STDLIB_OK, f"{path} imports non-stdlib {mod}"
-
-
-def test_py_idle_imports_only_stdlib_at_module_level():
-    # The bench may import localflow, but only dynamically (importlib), so it
-    # runs (``--bare``) without the product installed.
-    tree = ast.parse((PERF_DIR / "benches" / "py_idle.py").read_text(encoding="utf-8"))
-    for node in tree.body:
-        if isinstance(node, ast.Import):
-            mods = [a.name for a in node.names]
-        elif isinstance(node, ast.ImportFrom) and not node.level:
-            mods = [node.module or ""]
-        else:
-            continue
-        for mod in mods:
-            assert mod.split(".")[0] in STDLIB_OK, mod
 
 
 def test_adapters_package_exports():
@@ -481,7 +469,7 @@ def test_parse_idle_output():
         "cpu_ticks": 3,
         "clk_tck": 100,
     }
-    assert footprint.parse_idle_output(IDLE_LINE, clk_tck=250)["cpu_seconds"] == pytest.approx(0.012)
+    assert footprint.parse_idle_output(IDLE_LINE, clk_tck=250)["cpu_seconds"] == _unit.approx(0.012)
 
 
 def test_parse_idle_output_uses_sysconf_by_default():
@@ -489,9 +477,9 @@ def test_parse_idle_output_uses_sysconf_by_default():
     assert data["clk_tck"] == footprint.clock_ticks_per_second() > 0
 
 
-@pytest.mark.parametrize("text", ["", "hello", "idle 10s: VmRSS n/a | VmHWM n/a | threads n/a | cpu ticks 0"])
+@_unit.mark.parametrize("text", ["", "hello", "idle 10s: VmRSS n/a | VmHWM n/a | threads n/a | cpu ticks 0"])
 def test_parse_idle_output_rejects(text):
-    with pytest.raises(ValueError):
+    with _unit.raises(ValueError):
         footprint.parse_idle_output(text, clk_tck=100)
 
 
@@ -579,105 +567,12 @@ def test_idle_seconds_default_per_tier(tmp_path, monkeypatch):
     assert seen == [10, 30, 3]
 
 
-# --------------------------------------------------------------------------
-# py_idle bench
-# --------------------------------------------------------------------------
-
-
-def test_py_idle_sample_shape():
-    s = py_idle.sample()
-    assert set(s) == {"rss_bytes", "hwm_bytes", "threads", "source"}
-    if sys.platform.startswith("linux"):
-        assert s["source"] == "proc"
-        assert s["rss_bytes"] > 0 and s["hwm_bytes"] >= s["rss_bytes"]
-        assert s["threads"] >= 1
-
-
-def test_py_idle_bare_cli(tmp_path):
-    out = tmp_path / "idle.json"
-    proc = subprocess.run(
-        [sys.executable, str(PERF_DIR / "benches" / "py_idle.py"), "--seconds", "0.1", "--bare", "--json", str(out)],
-        capture_output=True, text=True, encoding="utf-8", timeout=60, check=False,
-    )
-    assert proc.returncode == 0, proc.stderr
-    data = json.loads(out.read_text(encoding="utf-8"))
-    assert data["mode"] == "bare" and data["imports"] == []
-    assert data["seconds"] == 0.1
-    assert data["cpu_seconds"] >= 0
-    for key in ("rss_bytes", "hwm_bytes", "threads"):
-        assert data[key] is None or data[key] >= 0
-    if sys.platform.startswith("linux"):
-        assert data["rss_bytes"] > 0
-
-
-def test_py_idle_stdout_and_bad_args(capsys):
-    assert py_idle.main(["--seconds", "0", "--bare"]) == 0
-    data = json.loads(capsys.readouterr().out)
-    assert data["seconds"] == 0.0
-    assert py_idle.main(["--seconds", "-1", "--bare"]) == 2
-
-
-def test_py_idle_unavailable_module_exits_3(tmp_path, monkeypatch):
-    monkeypatch.setenv("LOCALFLOW_CONFIG", str(tmp_path / "c.toml"))
-    assert py_idle.main(["--seconds", "0", "--imports", "lf_perf_no_such_module_xyz"]) == py_idle.EXIT_UNAVAILABLE
-
-
-def test_py_idle_headless_fallback(monkeypatch):
-    calls = []
-
-    def fake_import(name):
-        calls.append(name)
-        if name == "localflow.app":
-            raise ImportError("this platform is not supported", name="pynput")
-
-    monkeypatch.setattr(py_idle.importlib, "import_module", fake_import)
-    monkeypatch.setattr(py_idle.importlib.util, "find_spec", lambda name: object())
-    modules, mode = py_idle.import_runtime(None)
-    assert mode == "headless" and modules == list(py_idle.HEADLESS_IMPORTS)
-    assert calls[0] == "localflow.app"
-    assert py_idle.import_runtime(["a", "b"]) == (["a", "b"], "runtime")
-
-
-@POSIX_ONLY
-def test_run_idle_python_with_stub_interpreter(tmp_path):
-    # A fake interpreter stands in for `python py_idle.py ...` and writes the JSON.
-    stub = _stub_exe(tmp_path / "python", (
-        "import json, sys, os\n"
-        "args = sys.argv[1:]\n"
-        "assert args[0].endswith('py_idle.py')\n"
-        "assert os.environ['LOCALFLOW_CONFIG'].startswith(os.environ['XDG_CONFIG_HOME'])\n"
-        "out = args[args.index('--json') + 1]\n"
-        "open(out, 'w', encoding='utf-8').write(json.dumps({'seconds': float(args[args.index('--seconds') + 1]),"
-        " 'rss_bytes': 100, 'hwm_bytes': 200, 'threads': 3, 'cpu_seconds': 0.01, 'mode': 'headless',"
-        " 'source': 'proc'}))\n"
-    ))
-    (case,) = footprint.run_footprint(_ctx("python", tmp_path, probes="idle", python=str(stub), idle_seconds=2))
+def test_run_idle_python_is_not_exercised(tmp_path):
+    (case,) = footprint.run_footprint(_ctx("python", tmp_path, probes="idle", idle_seconds=1))
     _valid([case])
-    assert case["status"] == "ok", case["error"]
-    assert _value(case, "hwm_bytes") == 200
-    assert case["evidence"] == {"idle_seconds": 2.0, "source": "py_idle/proc", "mode": "headless"}
-
-    unavailable = _stub_exe(tmp_path / "python3", "import sys\nsys.stderr.write('no localflow')\nsys.exit(3)\n")
-    (case,) = footprint.run_footprint(_ctx("python", tmp_path, probes="idle", python=str(unavailable)))
-    assert case["status"] == "not_exercised" and case["error"] == "no localflow"
-
-    partial = _stub_exe(tmp_path / "python4", (
-        "import json, sys\nout = sys.argv[sys.argv.index('--json') + 1]\n"
-        "open(out, 'w', encoding='utf-8').write(json.dumps({'rss_bytes': None, 'hwm_bytes': 1,"
-        " 'threads': 1, 'cpu_seconds': 0}))\n"
-    ))
-    (case,) = footprint.run_footprint(_ctx("python", tmp_path, probes="idle", python=str(partial)))
-    assert case["status"] == "failed" and "rss_bytes" in case["error"]
-
-
-def test_run_idle_python_real_bench_bare(tmp_path):
-    ctx = RunContext(tier="smoke", runtime="python", repo_root=REPO_ROOT,
-                     options={"probes": "idle", "idle_seconds": 0, "idle_bare": True})
-    (case,) = footprint.run_footprint(ctx)
-    _valid([case])
-    if sys.platform.startswith("linux") or sys.platform == "win32":
-        assert case["status"] == "ok", case["error"]
-        assert case["evidence"]["mode"] == "bare"
+    assert case["case"] == "idle/python"
+    assert case["status"] == "not_exercised"
+    assert case["error"] == footprint.PYTHON_RETIRED_REASON
 
 
 # --------------------------------------------------------------------------
@@ -709,7 +604,7 @@ S(("127.0.0.1", port), H).serve_forever()
 """
 
 
-@pytest.fixture
+@_unit.fixture
 def stub_server(tmp_path) -> Path:
     path = tmp_path / "stub_server.py"
     path.write_text(STUB_SERVER, encoding="utf-8")
@@ -781,7 +676,7 @@ def test_measure_startup_reason_passthrough():
 
 def test_measure_startup_server_exits(stub_server, monkeypatch):
     monkeypatch.setenv("STUB_MODE", "exit")
-    with pytest.raises(footprint.StartupError) as err:
+    with _unit.raises(footprint.StartupError) as err:
         footprint.measure_startup(lambda port: [sys.executable, str(stub_server)], runs=1, warmup=0, timeout=30)
     assert "exited 5" in str(err.value) and "stub crashed" in str(err.value)
 
@@ -789,7 +684,7 @@ def test_measure_startup_server_exits(stub_server, monkeypatch):
 def test_measure_startup_never_healthy_times_out_and_kills(stub_server, monkeypatch):
     monkeypatch.setenv("STUB_MODE", "notok")
     ports = []
-    with pytest.raises(footprint.StartupError) as err:
+    with _unit.raises(footprint.StartupError) as err:
         footprint.measure_startup(
             lambda port: ports.append(port) or [sys.executable, str(stub_server), "--port", str(port)],
             runs=1, warmup=0, timeout=1.5,
@@ -815,18 +710,11 @@ def test_run_startup_rust_stub_binary(tmp_path, stub_server):
     assert case["evidence"]["server"] == "lf-rs serve"
 
 
-@POSIX_ONLY
-def test_run_startup_python_stub_interpreter(tmp_path, stub_server):
-    python = _stub_exe(tmp_path / "python", (
-        "import runpy, sys\n"
-        "assert sys.argv[1:] == ['-m', 'localflow.cli', 'serve'], sys.argv\n"
-        f"runpy.run_path({str(stub_server)!r}, run_name='__main__')\n"
-    ))
-    (case,) = footprint.run_footprint(_ctx("python", tmp_path, "nightly", probes="startup", python=str(python),
-                                           startup_warmup=0))
-    assert case["status"] == "ok", case["error"]
-    assert len(case["metrics"]["startup_ms"]["samples"]) == 5  # nightly default
-    assert case["evidence"]["warmup"] == 0
+def test_run_startup_python_is_not_exercised(tmp_path):
+    (case,) = footprint.run_footprint(_ctx("python", tmp_path, "nightly", probes="startup", startup_warmup=0))
+    _valid([case])
+    assert case["status"] == "not_exercised"
+    assert case["error"] == footprint.PYTHON_RETIRED_REASON
 
 
 def test_run_startup_rust_missing_binary(tmp_path, monkeypatch):
@@ -839,7 +727,7 @@ def test_run_startup_rust_missing_binary(tmp_path, monkeypatch):
 def test_run_startup_failure_is_failed_case(tmp_path, stub_server, monkeypatch):
     monkeypatch.setenv("STUB_MODE", "exit")
     monkeypatch.setattr(footprint, "startup_command", lambda ctx, port: [sys.executable, str(stub_server)])
-    (case,) = footprint.run_footprint(_ctx("python", tmp_path, probes="startup"))
+    (case,) = footprint.run_footprint(_ctx("rust", tmp_path, probes="startup"))
     _valid([case])
     assert case["status"] == "failed" and "exited 5" in case["error"]
 
@@ -912,7 +800,7 @@ def test_artifact_adapter_crash_is_reported(tmp_path, monkeypatch):
 
 
 def test_unknown_probe_rejected(tmp_path):
-    with pytest.raises(ValueError):
+    with _unit.raises(ValueError):
         footprint.run_footprint(_ctx("rust", tmp_path, probes="idle,bogus"))
 
 
@@ -938,3 +826,5 @@ def test_cli_run_footprint_rust_without_binaries(tmp_path, monkeypatch):
     data = json.loads(out.read_text(encoding="utf-8"))
     assert validate_result(data) == []
     assert {c["case"] for c in data["cases"]} == {"idle/rust", "startup/rust"}
+
+_unit.register(globals())

@@ -22,7 +22,7 @@ fn stalling_server() -> (String, mpsc::Receiver<bool>, std::thread::JoinHandle<(
     let thread = std::thread::spawn(move || {
         // The digest is never checked: the transfer is interrupted first.
         let metadata = format!(
-            r#"{{"sha":"{SHA}","siblings":[{{"rfilename":"model.bin","size":{SIZE},"lfs":{{"sha256":"{}"}}}}]}}"#,
+            r#"{{"sha":"{SHA}","siblings":[{{"rfilename":"ggml-base.bin","size":{SIZE},"lfs":{{"sha256":"{}"}}}}]}}"#,
             "f".repeat(64)
         );
         for stall in [false, true] {
@@ -31,6 +31,15 @@ fn stalling_server() -> (String, mpsc::Receiver<bool>, std::thread::JoinHandle<(
                 .set_read_timeout(Some(Duration::from_secs(10)))
                 .unwrap();
             let mut reader = BufReader::new(stream);
+            let mut request_line = String::new();
+            reader.read_line(&mut request_line).unwrap();
+            if !stall {
+                assert!(
+                    request_line
+                        .contains("/api/models/ggerganov/whisper.cpp/revision/main?blobs=true"),
+                    "unexpected metadata request: {request_line}"
+                );
+            }
             loop {
                 let mut line = String::new();
                 if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {

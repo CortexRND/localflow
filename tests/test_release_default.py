@@ -12,16 +12,19 @@ import tomllib
 import zipfile
 from pathlib import Path
 
-import pytest
-
-from localflow import appbundle
+import sys as _sys
+from pathlib import Path as _Path
+for _p in (str(_Path(__file__).resolve().parent), str(_Path(__file__).resolve().parents[1])):
+    if _p not in _sys.path:
+        _sys.path.insert(0, _p)
+import _unit
 
 ROOT = Path(__file__).resolve().parents[1]
 BASH = shutil.which("bash") if os.name != "nt" else None
 
 
 def test_release_versions_and_installer_hashes_are_consistent():
-    version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+    version = _release_version()
     assert version == "0.2.7"
     assert f'LOCALFLOW_RELEASE="v{version}"' in (ROOT / "install.sh").read_text(encoding="utf-8")
     assert f"$LocalflowRelease = 'v{version}'" in (ROOT / "install.ps1").read_text(encoding="utf-8")
@@ -38,26 +41,10 @@ def test_release_versions_and_installer_hashes_are_consistent():
     for filename in ("install.sh", "install.ps1"):
         assert f"/v{version}/{filename}" in readme
     assert f"pinned to release `v{version}`" in readme
-    assert f"`localflow-{version}.tar.gz`" in readme and f"`localflow-{version}.zip`" in readme
-
-
-def test_python_package_metadata_and_lock_share_the_release_version(monkeypatch: pytest.MonkeyPatch):
-    version = _release_version()
-    assert appbundle._PLIST["CFBundleShortVersionString"] == version
-
-    def missing_metadata(_name: str) -> str:
-        raise appbundle.metadata.PackageNotFoundError("localflow")
-
-    monkeypatch.setattr(appbundle.metadata, "version", missing_metadata)
-    assert appbundle._version() == version
-    lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
-    local = [p for p in lock["package"] if p["name"] == "localflow"]
-    assert len(local) == 1 and local[0]["source"] == {"editable": "."}
-    assert local[0]["version"] == version
 
 
 def test_rust_workspace_crates_share_the_release_version():
-    version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+    version = _release_version()
     workspace = tomllib.loads((ROOT / "rust/Cargo.toml").read_text(encoding="utf-8"))
     local = set()
     for member in workspace["workspace"]["members"]:
@@ -70,7 +57,7 @@ def test_rust_workspace_crates_share_the_release_version():
 
 
 def _release_version() -> str:
-    return tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+    return tomllib.loads((ROOT / "rust/Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["version"]
 
 
 def _branch_installer_sha256(filename: str) -> str:
@@ -119,13 +106,6 @@ def test_readme_installer_one_liners_pin_branch_installer_digests():
         )
         seen[filename] += 1
     assert seen == README_INSTALLER_COMMANDS
-
-
-def test_python_switch_back_example_requires_explicit_runtime():
-    readme = (ROOT / "rust/README.md").read_text(encoding="utf-8")
-    example = readme.split("To switch back:", 1)[1].split("If the active agent", 1)[0]
-    assert "LOCALFLOW_RUNTIME=python ./install.sh --no-launch" in example
-    assert "omit LOCALFLOW_RUNTIME" not in example
 
 
 def _workflow_job(job: str) -> str:
@@ -305,7 +285,7 @@ def _run_release_publisher(tmp_path: Path, fault: str | None = None):
     return result, work, calls
 
 
-@pytest.mark.skipif(BASH is None, reason="requires Bash")
+@_unit.mark.skipif(BASH is None, reason="requires Bash")
 def test_release_publisher_checksums_every_asset_under_its_upload_name(tmp_path):
     version = _release_version()
     result, work, calls = _run_release_publisher(tmp_path)
@@ -359,8 +339,8 @@ def test_release_publisher_checksums_every_asset_under_its_upload_name(tmp_path)
     assert (work / "packaging/windows/Install LocalFlow.cmd").is_file()
 
 
-@pytest.mark.skipif(BASH is None, reason="requires Bash")
-@pytest.mark.parametrize("fault", ["missing-dmg", "missing-cmd", "tampered", "unlisted", "missing-app", "tampered-app"])
+@_unit.mark.skipif(BASH is None, reason="requires Bash")
+@_unit.mark.parametrize("fault", ["missing-dmg", "missing-cmd", "tampered", "unlisted", "missing-app", "tampered-app"])
 def test_release_publisher_fails_closed_before_upload(tmp_path, fault):
     result, _, calls = _run_release_publisher(tmp_path, fault)
     assert result.returncode != 0, result.stdout
@@ -415,26 +395,30 @@ def test_standalone_desktop_lock_matches_local_manifest_versions():
     assert not off_release, f"LocalFlow path packages not at {release}: {off_release}"
 
 
-@pytest.mark.skipif(BASH is None, reason="requires Bash")
-@pytest.mark.parametrize("system,runtime,expected", [
-    ("Darwin", None, "rust"), ("Linux", None, "python"),
-    ("Darwin", "python", "python"), ("Darwin", "rust", "rust"),
+@_unit.mark.skipif(BASH is None, reason="requires Bash")
+@_unit.mark.parametrize("system,runtime,expected_rc,expected_out", [
+    ("Darwin", None, 0, "rust"),
+    ("Linux", None, 0, "rust"),
+    ("Darwin", "rust", 0, "rust"),
+    ("Linux", "rust", 0, "rust"),
+    ("Darwin", "python", 2, ""),
+    ("Linux", "python", 2, ""),
 ])
-def test_platform_runtime_selection(tmp_path, system, runtime, expected):
+def test_platform_runtime_selection(tmp_path, system, runtime, expected_rc, expected_out):
     uname = tmp_path / "uname"
     uname.write_text(f"#!/bin/sh\necho {system}\n")
     uname.chmod(0o755)
-    script = (ROOT / "install.sh").read_text(encoding="utf-8").split('\nPYTHON=""', 1)[0]
-    env = {"PATH": str(tmp_path)}
+    script = (ROOT / "install.sh").read_text(encoding="utf-8").split("\nGIT_REF_INSTALLED=0", 1)[0]
+    env = {"HOME": str(tmp_path), "PATH": str(tmp_path)}
     if runtime is not None:
         env["LOCALFLOW_RUNTIME"] = runtime
     result = subprocess.run([BASH, "-c", script + '\nprintf "%s" "$RUNTIME"'], env=env, capture_output=True, text=True, check=False)
-    assert result.returncode == 0, result.stderr
-    assert result.stdout == expected
+    assert result.returncode == expected_rc, result.stderr
+    assert result.stdout == expected_out
 
 
-@pytest.mark.skipif(BASH is None, reason="requires Bash")
-@pytest.mark.parametrize("ui", [None, "gpui"])
+@_unit.mark.skipif(BASH is None, reason="requires Bash")
+@_unit.mark.parametrize("ui", [None, "gpui"])
 def test_default_macos_prefix_provisions_no_developer_tools(tmp_path, ui):
     # The default app is prebuilt and checksum-verified, so the macOS prefix of
     # install.sh (before the source install) calls none of the Command Line
@@ -460,8 +444,8 @@ def test_default_macos_prefix_provisions_no_developer_tools(tmp_path, ui):
     assert not (tmp_path / "called").exists(), (tmp_path / "called").read_text()
 
 
-@pytest.mark.skipif(BASH is None or shutil.which("git") is None, reason="requires Bash and git")
-@pytest.mark.parametrize(
+@_unit.mark.skipif(BASH is None or shutil.which("git") is None, reason="requires Bash and git")
+@_unit.mark.parametrize(
     "ws_ver,desktop_ver,expect_err",
     [
         ("0.9.0", "0.9.0", None),
@@ -515,3 +499,5 @@ def test_release_assets_verifies_rust_cargo_versions_without_pyproject(
     else:
         assert result.returncode != 0
         assert expect_err in result.stderr
+
+_unit.register(globals())

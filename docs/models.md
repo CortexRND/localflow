@@ -3,22 +3,29 @@
 ## Choosing models
 
 The speech model controls transcription speed, accuracy, memory use, and
-download size. The wizard recommends a model for your hardware, but you can
-switch later with `lf setup`. `lf models list --kind stt` lists the catalog;
-`lf models download fw-small` downloads a model and `lf models use fw-small`
-selects it.
+download size. The native GPUI setup wizard recommends a model for your
+hardware, and you can switch later from **Models & keys** or via `lf hub --page setup`.
 
-The same catalog is available through the provider commands: `lf stt list`,
-`lf stt download fw-tiny`, and `lf stt use faster-whisper small`. For Ollama,
-`lf llm list`, `lf llm pull llama3.2:1b`, and `lf llm use ollama --model
-llama3.2:1b` manage the configured cleanup model. Non-Ollama providers are
-configured and tested with `lf llm use` and `lf llm test`; their models are
-managed by that provider rather than downloaded by LocalFlow.
+From the CLI, manage speech models and LLM providers with `lf stt` and `lf llm`:
 
-Transcript cleanup is optional. Select an Ollama model in setup or use
-`lf models list --kind llm`; cleanup models require Ollama and additional disk
-space and memory. Choose `none` to keep the raw transcript and avoid the extra
-model.
+```bash
+lf stt list
+lf stt download fw-tiny               # downloads GGML weights for whisper.cpp
+lf stt download parakeet-v2           # downloads ONNX weights for parakeet-onnx
+lf stt use whisper-cpp small          # selects Whisper small (faster-whisper / mlx-whisper aliases also work)
+lf llm list
+lf llm use ollama --model llama3.2:1b
+lf llm test
+```
+
+Non-Ollama OpenAI-compatible providers are configured and tested with `lf llm use`
+and `lf llm test` (or in **Models & keys**); their models are managed by that
+provider rather than downloaded by LocalFlow.
+
+Transcript cleanup is optional. Select an Ollama model in setup or **Models &
+keys**; cleanup models require Ollama and additional disk space and memory.
+Choose **No cleanup** (`[cleanup].level = "none"`) to keep the raw transcript
+and avoid the extra model.
 
 ### Set up a fast local model for dictation
 
@@ -73,9 +80,9 @@ offline, set `work_prompts = false` under `[meetings]`.
 
 Cleanup level controls how much the optional local language model changes a
 transcript: `light` fixes dictation errors without rewording, while `medium`
-may lightly rephrase awkward sentences. The setup wizard and
-`lf setup --cli --cleanup-level light|medium` let you choose; the default is
-`light`. Choosing No cleanup disables the LLM step.
+may lightly rephrase awkward sentences. The setup wizard and the **Style** page
+let you choose; the default is `light`. Choosing **No cleanup** disables the LLM
+step.
 
 Style is selected by the frontmost app category (work, email, personal, or
 other) and can be configured in `[cleanup]`:

@@ -5,7 +5,8 @@ on:
     paths:
       - install.sh
       - install.ps1
-      - pyproject.toml
+      - rust/Cargo.toml
+      - rust/lf-desktop/Cargo.toml
       - scripts/release-assets.sh
       - scripts/macos_launchagent.sh
       - scripts/build_gpui_package.sh
@@ -14,16 +15,19 @@ on:
       - scripts/gpui_preview_assets.sh
       - scripts/mac_app_assets.sh
       - rust/lf-ui/src/launch_agent.rs
+      - tests/test_installers.py
       - tests/test_rust_packaging.py
       - tests/test_installer_workflow.py
-      - tests/test_installer_stubs.py
+      - tests/test_mac_default_install.py
+      - tests/test_release_default.py
       - tests/test_gpui_packaging.py
       - .github/workflows/installers.yml
   pull_request:
     paths:
       - install.sh
       - install.ps1
-      - pyproject.toml
+      - rust/Cargo.toml
+      - rust/lf-desktop/Cargo.toml
       - scripts/release-assets.sh
       - scripts/macos_launchagent.sh
       - scripts/build_gpui_package.sh
@@ -32,9 +36,11 @@ on:
       - scripts/gpui_preview_assets.sh
       - scripts/mac_app_assets.sh
       - rust/lf-ui/src/launch_agent.rs
+      - tests/test_installers.py
       - tests/test_rust_packaging.py
       - tests/test_installer_workflow.py
-      - tests/test_installer_stubs.py
+      - tests/test_mac_default_install.py
+      - tests/test_release_default.py
       - tests/test_gpui_packaging.py
       - .github/workflows/installers.yml
   workflow_dispatch:
@@ -68,14 +74,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Install pytest
-        run: python -m pip install pytest
-      - name: Checksum verifier (good hash passes, tampered fails)
-        run: python -m pytest -q tests/test_installer_stubs.py
+      - name: Installer and release checks (stdlib unittest)
+        run: python -m unittest tests/test_installers.py tests/test_installer_workflow.py tests/test_release_default.py
       - name: Release assets are reproducible and pass sha256sum -c
         shell: bash
         run: |
-          version="$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' pyproject.toml | head -n 1)"
+          set -euo pipefail
+          version="$(awk '/^\[workspace\.package\]/{s=1;next} /^\[/{s=0} !f && s && /^version *=/{gsub(/^[^"]*"|".*/,""); print; f=1}' rust/Cargo.toml)"
+          test -n "$version"
           work="$RUNNER_TEMP/release-check"
           git clone -q . "$work"
           cd "$work"
@@ -108,48 +114,78 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Prepare Linux audio
+      - name: Install desktop-file-utils (Linux)
         if: runner.os == 'Linux'
         shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install -y pulseaudio
-          pulseaudio --start --exit-idle-time=-1
+          sudo apt-get install -y --no-install-recommends desktop-file-utils
       - name: Install and verify on Linux
         if: runner.os == 'Linux'
         shell: bash
         run: |
-          LOCALFLOW_NO_OLLAMA=1 ./install.sh --no-launch
-          test -f "$HOME/.local/share/applications/localflow-setup.desktop"
-          if command -v desktop-file-validate >/dev/null 2>&1; then
-            desktop-file-validate "$HOME/.local/share/applications/localflow-setup.desktop"
-          fi
+          set -euo pipefail
+          # Retired Python runtime must fail closed with exit 2.
+          rc=0
+          LOCALFLOW_RUNTIME=python LOCALFLOW_NO_OLLAMA=1 ./install.sh --no-launch || rc=$?
+          test "$rc" -eq 2
+          # Build a synthetic GPUI package archive to exercise install, rollback, and uninstall.
+          version="$(awk '/^\[workspace\.package\]/{s=1;next} /^\[/{s=0} !f && s && /^version *=/{gsub(/^[^"]*"|".*/,""); print; f=1}' rust/Cargo.toml)"
+          work="$(mktemp -d "$RUNNER_TEMP/linux-pkg.XXXXXX")"
+          pkg="$work/localflow-preview"
+          mkdir -p "$pkg/bin" "$pkg/share/icons" "$pkg/share/applications"
+          printf '#!/bin/sh\necho "lf-desktop %s"\n' "$version" > "$pkg/bin/lf-desktop"
+          printf '#!/bin/sh\necho "lf help"\n' > "$pkg/bin/lf"
+          printf '#!/bin/sh\nexit 0\n' > "$pkg/bin/localflow-mcp"
+          chmod 755 "$pkg/bin/lf-desktop" "$pkg/bin/lf" "$pkg/bin/localflow-mcp"
+          printf 'icon' > "$pkg/share/icons/localflow-preview.png"
+          desktop_hash="$(sha256sum "$pkg/bin/lf-desktop" | awk '{print $1}')"
+          lf_hash="$(sha256sum "$pkg/bin/lf" | awk '{print $1}')"
+          mcp_hash="$(sha256sum "$pkg/bin/localflow-mcp" | awk '{print $1}')"
+          icon_hash="$(sha256sum "$pkg/share/icons/localflow-preview.png" | awk '{print $1}')"
+          cat > "$pkg/MANIFEST.json" <<EOF
+          {
+            "name": "localflow-preview",
+            "app": "lf-desktop",
+            "version": "$version",
+            "os": "linux",
+            "arch": "x86_64",
+            "files": {
+              "bin/lf-desktop": "$desktop_hash",
+              "bin/lf": "$lf_hash",
+              "bin/localflow-mcp": "$mcp_hash",
+              "share/icons/localflow-preview.png": "$icon_hash"
+            }
+          }
+          EOF
+          asset="LocalFlow-Preview-$version-linux-x86_64.tar.gz"
+          tar -C "$work" -czf "$work/$asset" localflow-preview
+          (cd "$work" && sha256sum "$asset" > "$asset.sha256")
+          LOCALFLOW_APP_ARCHIVE="$work/$asset" LOCALFLOW_NO_OLLAMA=1 ./install.sh --no-launch
+          test -f "$HOME/.local/share/applications/localflow.desktop"
+          desktop-file-validate "$HOME/.local/share/applications/localflow.desktop"
+          "$HOME/.local/bin/lf-desktop" --version
           "$HOME/.local/bin/lf" --help
-          .venv/bin/lf models list
-      - name: Install and verify on macOS
+          test -x "$HOME/.local/bin/localflow-mcp"
+          LOCALFLOW_APP_ARCHIVE="$work/$asset" LOCALFLOW_NO_OLLAMA=1 ./install.sh --no-launch --no-system-deps
+          ./install.sh --rollback
+          ./install.sh --uninstall
+          test ! -e "$HOME/.local/share/localflow-preview"
+          test ! -e "$HOME/.local/bin/lf-desktop"
+          test ! -e "$HOME/.local/bin/lf"
+          test ! -e "$HOME/.local/bin/localflow-mcp"
+      - name: Verify retired runtime and legacy UI rejection on macOS
         if: runner.os == 'macOS'
         shell: bash
         run: |
-          LOCALFLOW_RUNTIME=python LOCALFLOW_NO_OLLAMA=1 ./install.sh --no-launch
-          test -f "$HOME/Applications/LocalFlow Setup.app/Contents/Info.plist"
-          .venv/bin/lf --help
-      - name: Install and verify on Windows
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          pwsh -File install.ps1 -NoLaunch
-          $startMenu = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\LocalFlow'
-          if (-not (Test-Path (Join-Path $startMenu 'LocalFlow.lnk'))) {
-            throw 'LocalFlow Start Menu shortcut is missing.'
-          }
-          if (-not (Test-Path (Join-Path $startMenu 'LocalFlow Setup.lnk'))) {
-            throw 'LocalFlow Setup Start Menu shortcut is missing.'
-          }
-          & .\.venv\Scripts\lf.exe --help
-          if ($LASTEXITCODE -ne 0) {
-            exit $LASTEXITCODE
-          }
-      - name: Checksum verifier on Windows (good hash passes, tampered fails)
+          set -euo pipefail
+          rc=0
+          LOCALFLOW_RUNTIME=python LOCALFLOW_NO_OLLAMA=1 ./install.sh --no-launch || rc=$?
+          test "$rc" -eq 2
+          rc=0
+          LOCALFLOW_UI=legacy LOCALFLOW_NO_OLLAMA=1 ./install.sh --no-launch || rc=$?
+          test "$rc" -eq 2
+      - name: Install, verify checksum, and uninstall on Windows
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -157,28 +193,34 @@ jobs:
           $release = [regex]::Match((Get-Content install.ps1 -Raw), "\`$LocalflowRelease = '(v[^']+)'").Groups[1].Value
           if (-not $release) { throw 'Could not read $LocalflowRelease from install.ps1.' }
           $version = $release.Substring(1)
-          $asset = "localflow-$version.zip"
-          $work = Join-Path $env:RUNNER_TEMP 'checksum'
+          $asset = "LocalFlow-Preview-$version-windows-x86_64.zip"
+          $work = Join-Path $env:RUNNER_TEMP 'win-install'
           $assets = Join-Path $work 'release'
-          $source = Join-Path $work "src\localflow-$version"
+          $pkg = Join-Path $work 'pkg\LocalFlow Preview'
           $runner = Join-Path $work 'runner'
-          New-Item -ItemType Directory -Force -Path $assets, $source, $runner | Out-Null
-          # Run a copy outside the checkout so install.ps1 takes the piped path.
+          New-Item -ItemType Directory -Force -Path $assets, $pkg, $runner | Out-Null
           Copy-Item install.ps1 $runner
-          @(
-            '[build-system]'
-            'requires = ["setuptools>=61"]'
-            'build-backend = "setuptools.build_meta"'
-            '[project]'
-            'name = "localflow"'
-            'version = "0.0.0"'
-            '[tool.setuptools]'
-            'packages = []'
-          ) | Set-Content (Join-Path $source 'pyproject.toml')
+          # Seed placeholder native executables and MANIFEST.json matching the packaged layout.
+          Set-Content -Path (Join-Path $pkg 'lf-desktop.exe') -Value 'stub desktop' -NoNewline
+          Set-Content -Path (Join-Path $pkg 'lf.exe') -Value 'stub lf' -NoNewline
+          Set-Content -Path (Join-Path $pkg 'localflow-mcp.exe') -Value 'stub mcp' -NoNewline
+          $filesMap = [ordered]@{}
+          foreach ($name in @('lf-desktop.exe', 'lf.exe', 'localflow-mcp.exe')) {
+            $filesMap[$name] = (Get-FileHash -Algorithm SHA256 (Join-Path $pkg $name)).Hash.ToLowerInvariant()
+          }
+          $manifest = [ordered]@{
+            name = 'localflow-preview'
+            app = 'lf-desktop'
+            version = $version
+            os = 'windows'
+            arch = 'x86_64'
+            files = $filesMap
+          }
+          $manifest | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $pkg 'MANIFEST.json') -Encoding UTF8
           $zip = Join-Path $assets $asset
-          Compress-Archive -Path $source -DestinationPath $zip
+          Compress-Archive -Path $pkg -DestinationPath $zip
           $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
-          "$hash  $asset" | Set-Content (Join-Path $assets 'SHA256SUMS')
+          "$hash  $asset" | Set-Content (Join-Path $assets 'SHA256SUMS-gpui-preview')
 
           $pwshPath = (Get-Command pwsh).Source
           $server = Start-Process python -PassThru -WindowStyle Hidden -ArgumentList @(
@@ -188,7 +230,7 @@ jobs:
             $ready = $false
             foreach ($attempt in 1..30) {
               try {
-                $null = Invoke-WebRequest -UseBasicParsing 'http://127.0.0.1:8765/SHA256SUMS'
+                $null = Invoke-WebRequest -UseBasicParsing 'http://127.0.0.1:8765/SHA256SUMS-gpui-preview'
                 $ready = $true
                 break
               } catch {
@@ -197,34 +239,38 @@ jobs:
             }
             if (-not $ready) { throw 'Local release server did not start.' }
 
-            # Hide git so the installer downloads the release zip.
-            $env:PATH = ($env:PATH -split ';' | Where-Object {
-              $_ -and -not (Test-Path (Join-Path $_ 'git.exe'))
-            }) -join ';'
-            if (Get-Command git -ErrorAction SilentlyContinue) { throw 'git is still on PATH.' }
             $env:LOCALFLOW_RELEASE_BASE_URL = 'http://127.0.0.1:8765'
-            Remove-Item Env:LOCALFLOW_REF -ErrorAction SilentlyContinue
 
             # Tampered archive: must fail closed and create nothing.
             $env:LOCALFLOW_HOME = Join-Path $work 'tampered-home'
             $original = [IO.File]::ReadAllBytes($zip)
             [IO.File]::WriteAllBytes($zip, $original + [byte[]](0x74, 0x61, 0x6d, 0x70))
-            & $pwshPath -NoProfile -File (Join-Path $runner 'install.ps1') -NoLaunch
+            & $pwshPath -NoProfile -File (Join-Path $runner 'install.ps1') -NoLaunch -NoOllama
             if ($LASTEXITCODE -eq 0) { throw 'install.ps1 accepted a tampered archive.' }
             if (Test-Path $env:LOCALFLOW_HOME) { throw 'Tampered install created LOCALFLOW_HOME.' }
 
-            # Good archive: must verify and install.
+            # Good archive: must verify, install, create Start Menu shortcut, and uninstall cleanly.
             [IO.File]::WriteAllBytes($zip, $original)
             $env:LOCALFLOW_HOME = Join-Path $work 'good-home'
-            $output = & $pwshPath -NoProfile -File (Join-Path $runner 'install.ps1') -NoLaunch *>&1 | Out-String
+            $output = & $pwshPath -NoProfile -File (Join-Path $runner 'install.ps1') -NoLaunch -NoOllama *>&1 | Out-String
             Write-Host $output
             if ($LASTEXITCODE -ne 0) { throw "install.ps1 failed on a good archive ($LASTEXITCODE)." }
             if ($output -notmatch [regex]::Escape("Verified SHA-256 of $asset.")) {
               throw 'install.ps1 did not report a verified archive.'
             }
-            if (-not (Test-Path (Join-Path $env:LOCALFLOW_HOME 'pyproject.toml'))) {
-              throw 'Good install did not populate LOCALFLOW_HOME.'
+            foreach ($f in @('lf-desktop.exe', 'lf.exe', 'localflow-mcp.exe', 'MANIFEST.json')) {
+              if (-not (Test-Path (Join-Path $env:LOCALFLOW_HOME $f))) {
+                throw "Good install is missing $f in LOCALFLOW_HOME."
+              }
             }
+            $startMenu = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\LocalFlow'
+            if (-not (Test-Path (Join-Path $startMenu 'LocalFlow.lnk'))) {
+              throw 'LocalFlow Start Menu shortcut is missing.'
+            }
+            & $pwshPath -NoProfile -File (Join-Path $runner 'install.ps1') -Uninstall
+            if ($LASTEXITCODE -ne 0) { throw "install.ps1 -Uninstall failed ($LASTEXITCODE)." }
+            if (Test-Path $env:LOCALFLOW_HOME) { throw 'Uninstall did not remove LOCALFLOW_HOME.' }
+            if (Test-Path (Join-Path $startMenu 'LocalFlow.lnk')) { throw 'Uninstall did not remove Start Menu shortcut.' }
           } finally {
             Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
           }
@@ -238,37 +284,123 @@ jobs:
           - windows-latest
     runs-on: ${{ matrix.os }}
     env:
-      LOCALFLOW_REPO_URL: ${{ github.workspace }}
-      LOCALFLOW_REF: ${{ github.sha }}
       LOCALFLOW_NO_LAUNCH: '1'
       LOCALFLOW_NO_OLLAMA: '1'
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Install Linux system dependencies
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y git python3 python3-venv python3-tk libportaudio2 ffmpeg xdotool libnotify-bin pulseaudio pulseaudio-utils
-          pulseaudio --start --exit-idle-time=-1
       - name: Install from piped shell script
         if: runner.os == 'Linux'
         shell: bash
         env:
           LOCALFLOW_HOME: ${{ runner.temp }}/lfhome
         run: |
-          cat install.sh | bash -s -- --no-system-deps
-          "$LOCALFLOW_HOME/.venv/bin/lf" --help
+          set -euo pipefail
+          version="$(awk '/^\[workspace\.package\]/{s=1;next} /^\[/{s=0} !f && s && /^version *=/{gsub(/^[^"]*"|".*/,""); print; f=1}' rust/Cargo.toml)"
+          work="$(mktemp -d "$RUNNER_TEMP/piped-linux.XXXXXX")"
+          assets="$work/release"
+          mkdir -p "$assets"
+          git -c core.autocrlf=false -c tar.umask=0022 archive --prefix="localflow-$version/" \
+            --format=tar HEAD | gzip -n -9 > "$assets/localflow-$version.tar.gz"
+          pkg="$work/localflow-preview"
+          mkdir -p "$pkg/bin" "$pkg/share/icons"
+          printf '#!/bin/sh\necho "lf-desktop %s"\n' "$version" > "$pkg/bin/lf-desktop"
+          printf '#!/bin/sh\necho "lf help"\n' > "$pkg/bin/lf"
+          printf '#!/bin/sh\nexit 0\n' > "$pkg/bin/localflow-mcp"
+          chmod 755 "$pkg/bin/lf-desktop" "$pkg/bin/lf" "$pkg/bin/localflow-mcp"
+          printf 'icon' > "$pkg/share/icons/localflow-preview.png"
+          desktop_hash="$(sha256sum "$pkg/bin/lf-desktop" | awk '{print $1}')"
+          lf_hash="$(sha256sum "$pkg/bin/lf" | awk '{print $1}')"
+          mcp_hash="$(sha256sum "$pkg/bin/localflow-mcp" | awk '{print $1}')"
+          icon_hash="$(sha256sum "$pkg/share/icons/localflow-preview.png" | awk '{print $1}')"
+          cat > "$pkg/MANIFEST.json" <<EOF
+          {
+            "name": "localflow-preview",
+            "app": "lf-desktop",
+            "version": "$version",
+            "os": "linux",
+            "arch": "x86_64",
+            "files": {
+              "bin/lf-desktop": "$desktop_hash",
+              "bin/lf": "$lf_hash",
+              "bin/localflow-mcp": "$mcp_hash",
+              "share/icons/localflow-preview.png": "$icon_hash"
+            }
+          }
+          EOF
+          asset="LocalFlow-Preview-$version-linux-x86_64.tar.gz"
+          tar -C "$work" -czf "$assets/$asset" localflow-preview
+          (cd "$assets" && sha256sum "localflow-$version.tar.gz" > SHA256SUMS && sha256sum "$asset" > SHA256SUMS-gpui-preview)
+          python3 -m http.server 8766 --bind 127.0.0.1 --directory "$assets" &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8766/SHA256SUMS >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          cat install.sh | LOCALFLOW_RELEASE_BASE_URL="http://127.0.0.1:8766" bash -s -- --no-system-deps
+          "$HOME/.local/bin/lf-desktop" --version
+          "$HOME/.local/bin/lf" --help
+          test -f "$LOCALFLOW_HOME/rust/Cargo.toml"
       - name: Install from piped PowerShell script
         if: runner.os == 'Windows'
         shell: pwsh
         env:
           LOCALFLOW_HOME: ${{ runner.temp }}/lfhome
         run: |
-          Get-Content install.ps1 -Raw | Invoke-Expression
-          & "$env:LOCALFLOW_HOME\.venv\Scripts\lf.exe" --help
-          if ($LASTEXITCODE -ne 0) {
-            exit $LASTEXITCODE
+          $ErrorActionPreference = 'Stop'
+          $release = [regex]::Match((Get-Content install.ps1 -Raw), "\`$LocalflowRelease = '(v[^']+)'").Groups[1].Value
+          if (-not $release) { throw 'Could not read $LocalflowRelease from install.ps1.' }
+          $version = $release.Substring(1)
+          $asset = "LocalFlow-Preview-$version-windows-x86_64.zip"
+          $work = Join-Path $env:RUNNER_TEMP 'piped-win'
+          $assets = Join-Path $work 'release'
+          $pkg = Join-Path $work 'pkg\LocalFlow Preview'
+          New-Item -ItemType Directory -Force -Path $assets, $pkg | Out-Null
+          Set-Content -Path (Join-Path $pkg 'lf-desktop.exe') -Value 'stub desktop' -NoNewline
+          Set-Content -Path (Join-Path $pkg 'lf.exe') -Value 'stub lf' -NoNewline
+          Set-Content -Path (Join-Path $pkg 'localflow-mcp.exe') -Value 'stub mcp' -NoNewline
+          $filesMap = [ordered]@{}
+          foreach ($name in @('lf-desktop.exe', 'lf.exe', 'localflow-mcp.exe')) {
+            $filesMap[$name] = (Get-FileHash -Algorithm SHA256 (Join-Path $pkg $name)).Hash.ToLowerInvariant()
+          }
+          $manifest = [ordered]@{
+            name = 'localflow-preview'
+            app = 'lf-desktop'
+            version = $version
+            os = 'windows'
+            arch = 'x86_64'
+            files = $filesMap
+          }
+          $manifest | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $pkg 'MANIFEST.json') -Encoding UTF8
+          $zip = Join-Path $assets $asset
+          Compress-Archive -Path $pkg -DestinationPath $zip
+          $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
+          "$hash  $asset" | Set-Content (Join-Path $assets 'SHA256SUMS-gpui-preview')
+
+          $server = Start-Process python -PassThru -WindowStyle Hidden -ArgumentList @(
+            '-m', 'http.server', '8767', '--bind', '127.0.0.1', '--directory', $assets
+          )
+          try {
+            $ready = $false
+            foreach ($attempt in 1..30) {
+              try {
+                $null = Invoke-WebRequest -UseBasicParsing 'http://127.0.0.1:8767/SHA256SUMS-gpui-preview'
+                $ready = $true
+                break
+              } catch {
+                Start-Sleep -Seconds 1
+              }
+            }
+            if (-not $ready) { throw 'Local release server did not start.' }
+            $env:LOCALFLOW_RELEASE_BASE_URL = 'http://127.0.0.1:8767'
+            Get-Content install.ps1 -Raw | Invoke-Expression
+            foreach ($f in @('lf-desktop.exe', 'lf.exe', 'localflow-mcp.exe', 'MANIFEST.json')) {
+              if (-not (Test-Path (Join-Path $env:LOCALFLOW_HOME $f))) {
+                throw "Piped install is missing $f in LOCALFLOW_HOME."
+              }
+            }
+          } finally {
+            Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
           }

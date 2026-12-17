@@ -1,7 +1,7 @@
 # lf-agent
 
-Rust port of `localflow/settings_agent.py`. Rust is the macOS installer default;
-Python remains available through `LOCALFLOW_RUNTIME=python`.
+Rust implementation of LocalFlow's local Ollama settings assistant (`lf tweak`
+and the desktop Settings assistant).
 
 `SettingsAgent<C: ChatClient>` takes explicit config, dictionary and undo paths.
 Use `OllamaClient::new()` for bounded HTTP, or implement `ChatClient` for tests.

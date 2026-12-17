@@ -30,7 +30,9 @@ pub const SANDBOX_ENV: &str = "LOCALFLOW_SANDBOX";
 pub const LINUX_ROOT: [&str; 3] = [".local", "share", "localflow-preview"];
 /// Also the `MANIFEST.json` name in the Windows folder.
 pub const LINUX_MANIFEST_NAME: &str = "localflow-preview";
-/// Under `%LOCALAPPDATA%`.
+/// Under `%LOCALAPPDATA%` (installed by `install.ps1`).
+pub const WINDOWS_MAIN_ROOT: [&str; 2] = ["Programs", "LocalFlow"];
+/// Legacy preview folder under `%LOCALAPPDATA%`.
 pub const WINDOWS_ROOT: [&str; 2] = ["Programs", "LocalFlow Preview"];
 /// The default macOS app `install.sh` installs.
 pub const MAC_APP: [&str; 2] = ["Applications", "LocalFlow.app"];
@@ -154,9 +156,17 @@ impl Launcher<'_> {
         match key {
             Platform::Linux => LINUX_ROOT.iter().fold(home.to_path_buf(), |p, s| p.join(s)),
             Platform::Macos => mac_root(home).0,
-            Platform::Windows => WINDOWS_ROOT
-                .iter()
-                .fold(self.local_appdata(home), |p, s| p.join(s)),
+            Platform::Windows => {
+                let appdata = self.local_appdata(home);
+                let main = WINDOWS_MAIN_ROOT
+                    .iter()
+                    .fold(appdata.clone(), |p, s| p.join(s));
+                if main.symlink_metadata().is_ok() {
+                    main
+                } else {
+                    WINDOWS_ROOT.iter().fold(appdata, |p, s| p.join(s))
+                }
+            }
         }
     }
 

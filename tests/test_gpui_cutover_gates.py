@@ -4,10 +4,13 @@ import os
 import types
 from pathlib import Path
 
-import pytest
-
-
-@pytest.fixture
+import sys as _sys
+from pathlib import Path as _Path
+for _p in (str(_Path(__file__).resolve().parent), str(_Path(__file__).resolve().parents[1])):
+    if _p not in _sys.path:
+        _sys.path.insert(0, _p)
+import _unit
+@_unit.fixture
 def gates(monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
     return importlib.import_module("gpui_data_safety"), importlib.import_module("gpui_screenshots")
@@ -30,7 +33,7 @@ def test_store_fingerprints_detect_creates_edits_and_deletes(gates, tmp_path):
     assert safety.fingerprint(target, b"another key") != empty
 
 
-@pytest.mark.skipif(os.name == "nt", reason="Gate 2 runs on Linux; Windows symlinks need elevation")
+@_unit.mark.skipif(os.name == "nt", reason="Gate 2 runs on Linux; Windows symlinks need elevation")
 def test_store_fingerprint_includes_symlink_target_contents(gates, tmp_path):
     safety, _ = gates
     config = tmp_path / "config.toml"
@@ -88,9 +91,9 @@ def test_capture_requires_unit_gpui_scale(gates):
     screenshots.require_unit_scale(environ)
     screenshots.require_unit_scale({"GPUI_X11_SCALE_FACTOR": "1.0"})
     for bad in ("", "2", "randr", "0.5"):
-        with pytest.raises(RuntimeError):
+        with _unit.raises(RuntimeError):
             screenshots.require_unit_scale({"GPUI_X11_SCALE_FACTOR": bad})
-    with pytest.raises(RuntimeError):
+    with _unit.raises(RuntimeError):
         screenshots.require_unit_scale({})
 
 
@@ -224,7 +227,7 @@ def test_a_speaker_scene_without_its_marker_times_out(gates, monkeypatch):
     clock = iter(range(0, 1000, 10))
     fake_time = types.SimpleNamespace(monotonic=lambda: next(clock), sleep=lambda _: None)
     monkeypatch.setattr(screenshots, "time", fake_time)
-    with pytest.raises(RuntimeError, match="scene speakers-people"):
+    with _unit.raises(RuntimeError, match="scene speakers-people"):
         screenshots.wait_for(
             lambda: screenshots.scene_ready("lf-desktop: scene ready: speakers-saved\n", "speakers-people"),
             "scene speakers-people to render its real view",
@@ -275,7 +278,7 @@ def test_record_writes_manifest_before_rejecting_identical_pixels(gates, monkeyp
     _, screenshots = gates
     names = ("home-dark-960x640.png", "ask-dark-960x640.png")
     fake_signatures(monkeypatch, screenshots, dict.fromkeys(names, "shared"))
-    with pytest.raises(RuntimeError, match=r"ask-dark-960x640\.png, home-dark-960x640\.png"):
+    with _unit.raises(RuntimeError, match=r"ask-dark-960x640\.png, home-dark-960x640\.png"):
         screenshots.record(tmp_path, [tmp_path / name for name in names])
     captures = json.loads((tmp_path / "manifest.json").read_text())["captures"]
     assert [entry["file"] for entry in captures] == sorted(names)
@@ -306,3 +309,5 @@ def test_manifest_parses_names_in_sorted_order(gates):
     ]}
     names = [entry["file"] for entry in screenshots.manifest(capture_digests(screenshots))["captures"]]
     assert names == sorted(names) and len(names) == 44
+
+_unit.register(globals())

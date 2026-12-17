@@ -1,14 +1,11 @@
-# Rust MCP server (opt-in)
+# Rust MCP server
 
-Run `cargo build --locked --manifest-path rust/Cargo.toml --bin localflow-mcp`
+`localflow-mcp` is bundled beside `lf-desktop` in every platform package, or build it from source with:
+`cargo build --locked --manifest-path rust/Cargo.toml --bin localflow-mcp`
 from the repository root, then point your MCP client's stdio command at the
 absolute path to `rust/target/debug/localflow-mcp` (add `.exe` on Windows).
-It exposes the same four read-only dictation and work-prompt tools as the
-Python server, on the same local files, without a network or model call.
-The Python `localflow-mcp` entry point, `lf mcp`, and installers are unchanged.
-
-To compare both servers on isolated fixtures after building the binary, run
-`python -m pytest -q tests/test_rust_mcp.py` from the repository root.
+It exposes four read-only dictation and work-prompt tools on LocalFlow's local
+files, without a network or model call.
 
 # Speech helper (Rust macOS app)
 
@@ -66,13 +63,12 @@ than required to match Parakeet's punctuation and spelling.
 
 # Default macOS app packaging
 
-Rust is the macOS installer default; Linux and Windows retain Python. On macOS
-`install.sh` installs the native GPUI app, `lf-desktop`
-([`lf-desktop/README.md`](lf-desktop/README.md)), **prebuilt** from the
-release's `LocalFlow-<ver>-macos-arm64.tar.gz` or `-x86_64.tar.gz`, checked
-against the release's `SHA256SUMS`. (The legacy AppKit Hub has been retired.)
-`LOCALFLOW_RUNTIME=python` still installs the Python runtime instead (below).
-From a source checkout on macOS:
+LocalFlow is pure Rust across macOS, Linux, and Windows (the Python runtime and
+legacy AppKit app have been retired). On macOS `install.sh` installs the native
+GPUI app, `lf-desktop` ([`lf-desktop/README.md`](lf-desktop/README.md)),
+**prebuilt** from the release's `LocalFlow-<ver>-macos-arm64.tar.gz` or
+`-x86_64.tar.gz`, checked against the release's `SHA256SUMS`, bundling `lf` and
+`localflow-mcp` in `Contents/MacOS/`. From a source checkout on macOS:
 
 ```sh
 ./install.sh --no-launch  # builds and installs lf-desktop
@@ -95,7 +91,7 @@ dictation: it starts the runtime by itself once LocalFlow is set up, keeps
 running in the menu bar when its window closes, and its setup wizard and
 Settings manage start at login.
 
-The Rust app does not create a Python venv or install Python dependencies.
+The installer does not create a Python venv or install Python dependencies.
 Ollama remains optional.
 
 Like Python's `lf setup install-app`, installation uses
@@ -127,54 +123,31 @@ below.
 
 ## Login-agent migration and removal
 
-Installing Rust installs/loads the shared `com.cortexrnd.localflow` LaunchAgent,
-replacing a Python agent rather than installing a second label. For
-`lf-desktop` the agent runs `…/Contents/MacOS/lf-desktop --background`
-(dictation and the menu bar item, no window). `scripts/macos_launchagent.sh`
-also recognises pre-upgrade AppKit (`lf-hub`) bundles as Rust executables when
-stopping or rolling back, and `restart-rust` stops both executables so an
-upgrade leaves no old process holding LocalFlow's locks. `lf-desktop`'s
-start-on-login control uses this same bundled helper, never a PATH Python
-runtime.
+Installing the macOS app installs/loads the `com.cortexrnd.localflow`
+LaunchAgent running `…/Contents/MacOS/lf-desktop --background` (dictation and
+the menu bar item, no window). `scripts/macos_launchagent.sh` also recognises
+pre-upgrade `lf-hub` bundles when stopping or rolling back, and `restart-rust`
+stops both executables so an upgrade leaves no old process holding LocalFlow's
+locks. `lf-desktop`'s start-on-login control uses this same bundled helper.
 Each migration unloads the old agent before replacing and loading its plist.
-Reinstalling an already loaded Rust target leaves that service running (and does
-not kill the Hub enabling its own login agent); restart the app to use a new build.
-Loading falls back from `bootstrap` to `load -w`; if both fail, installation
-reports both errors and restores the prior plist, attempting to reload it.
-
-Backups live alongside the plist in `~/Library/LaunchAgents`:
-`com.cortexrnd.localflow.plist.python.bak` and `.plist.rust.bak`. Repeated Rust
-installs do not overwrite the Python backup with a Rust plist. To switch back:
-
-```sh
-LOCALFLOW_RUNTIME=python ./install.sh --no-launch
-```
-
-If the active agent is Rust, this restores the previous Python plist (including
-custom launchd options) when its executable still exists; otherwise it generates
-one pointing at the newly installed Python venv. Rust-only bundle files and its
-old signature are removed before rebuilding the Python launcher. A normal Python
-installation with no Rust agent still leaves autostart unchanged. Any runtime
-value other than `python` or `rust` is rejected (including an explicitly empty
-value). `--no-launch` suppresses opening Setup/Hub, not restarting a migrated
-login agent. Manually started copies still obey the existing runtime lock; the
-installer does not kill them.
+Reinstalling an already loaded target leaves that service running (and does
+not kill the app enabling its own login agent); restart the app to use a new
+build. Loading falls back from `bootstrap` to `load -w`; if both fail,
+installation reports both errors and restores the prior plist, attempting to
+reload it.
 
 ```sh
 ./install.sh --uninstall
 ```
 
-This macOS-only removal works for either runtime and either Rust app: it
-removes the shared agent's plist, stops the running app's processes, removes
-the LocalFlow/LocalFlow Setup apps and `~/.localflow/app-backup/`, then
-unloads the agent. It retains the checkout/venv, settings, models, logs and
-agent backups. Python's existing bundle-removal CLI
-is unchanged; use the command above to remove autostart as well.
+This removes the agent's plist, stops the running app's processes, removes
+`LocalFlow.app` and `~/.localflow/app-backup/`, then unloads the agent. It
+retains your settings, history, models, and logs.
 
-Installer CI uses `LOCALFLOW_SKIP_LAUNCHCTL=1` **only for testing** so a headless
-runner can verify signed bundles and the Python → Rust → Python plist round-trip
-without launching TCC-protected services. Shell-helper tests separately exercise
-unload/load ordering, fallback errors and rollback with a fake `launchctl`.
+Installer CI uses `LOCALFLOW_SKIP_LAUNCHCTL=1` **only for testing** so a
+headless runner can verify signed bundles and plist updates without launching
+TCC-protected services. Shell-helper tests separately exercise unload/load
+ordering, fallback errors and rollback with a fake `launchctl`.
 
 # Rust runtime memory settings
 
@@ -237,27 +210,26 @@ shim cases rather than repeatedly crashing or claiming options were measured.
 # LocalFlow Rust workspace
 
 This directory holds the Rust implementation of LocalFlow: the libraries
-behind the macOS app, a small
-command-line client, `lf-rs`, and the supporting crates. The default macOS
-app, `lf-desktop`, is the standalone GPUI crate in
-[`lf-desktop/`](lf-desktop/README.md), built on these crates. **On macOS a
-Rust app is the shipped default; the Python package remains the shipped
-default on Linux and Windows**, where this workspace's CLI and libraries build
-but no application installer consumes them.
+behind the desktop app, the `lf` / `lf-rs` CLI, `localflow-mcp`, and the
+supporting crates. The desktop app, `lf-desktop`, is the standalone GPUI crate
+in [`lf-desktop/`](lf-desktop/README.md), built on these crates.
 
 | Crate | Contents |
 | --- | --- |
 | `lf-core` | config (v2 TOML + legacy v1 migration), API token, keyring secrets, dictionary, history (SQLite), hot phrases, spoken symbols/punctuation, styles |
 | `lf-providers` | Ollama / OpenAI-compatible LLM clients, provider presets and keys, endpoint-bound key activation |
 | `lf-agent` | local Ollama settings proposals, validation, preview/apply/undo and dictionary tools |
+| `lf-agents` | native headless agent launcher and `/api/agents/*` backend |
 | `lf-ask` | history/vault retrieval, ranking, citations and Ask prompts |
+| `lf-diarize` | optional offline speaker diarization and opt-in voiceprints (`sherpa-onnx`) |
 | `lf-meetings` | meeting capture/session abstractions, notes, titles, transcript Q&A and prompt dispatch |
 | `lf-meetings-backend` | optional composable meeting/Ask/prompt-review backend for `lf-server` |
-| `lf` | the `lf-rs` CLI (this README's focus) and the parity test driver (`lf/examples/parity.rs`) |
+| `lf` | the `lf` / `lf-rs` CLI and dictation text pipeline benchmark (`lf/examples/parity.rs`) |
+| `localflow-mcp` | read-only stdio MCP server for agents |
 | `lf-audio` | standalone microphone recorder, level meter and dictation gates; see [crate README](lf-audio/README.md) |
-| `lf-stt` | Whisper/Parakeet inference, downloads, model cache protection, Python-compatible leases and lazy engine slot; [API and gaps](lf-stt/README.md) |
+| `lf-stt` | Whisper/Parakeet inference, downloads, model cache protection, leases and lazy engine slot; [API and gaps](lf-stt/README.md) |
 | `lf-input` | global hotkeys (`KeyboardHub`, pynput-compatible key names, order-insensitive chords, macOS CGEventTap with the Input Monitoring checks, X11 XInput2 raw events, Windows low-level keyboard hook) and paste/clipboard (`Injector`) |
-| `lf-runtime` | the dictation controller state machine, worker and text pipeline, live config reload, the `dictation_enabled` switch, menu bar model + macOS NSStatusItem, single-instance lock; parity driver `lf-runtime/examples/runtime_parity.rs` |
+| `lf-runtime` | the dictation controller state machine, worker and text pipeline, live config reload, the `dictation_enabled` switch, menu bar model + macOS NSStatusItem, single-instance lock |
 | `lf-server` | axum REST API HTTP server, auth, config/provider/key APIs and runtime backend interface (see `lf-server/README.md`) |
 | `lf-ui` | portable headless page models, HTTP clients, settings/setup flows, embedded runtime and login-agent control shared with `lf-desktop` |
 
@@ -313,12 +285,11 @@ libclang are also needed on macOS/Windows (included on GitHub runners). The Secr
 client vendors libdbus, the clipboard uses pure-Rust X11, and HTTPS uses
 rustls.
 
-The native GPUI desktop app lives in `lf-desktop/`: the default macOS app,
-and an opt-in preview on Linux and Windows. It's a standalone crate outside
-this workspace, so the commands above don't build it. Build it with
+The native GPUI desktop app lives in `lf-desktop/`. It is a standalone crate
+outside this workspace, so the commands above don't build it. Build it with
 `cargo build --manifest-path rust/lf-desktop/Cargo.toml`, or run
 `scripts/run_gpui.sh --sandbox`; on macOS that needs full Xcode, not only
-Command Line Tools. See `lf-desktop/README.md` and `docs/gpui-migration.md`.
+Command Line Tools. See [`lf-desktop/README.md`](lf-desktop/README.md).
 
 ## `lf` / `lf-rs` commands
 
@@ -476,28 +447,13 @@ implementations can run against the same files, but `lf-rs` is new code.
 ```sh
 cd rust
 cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy --workspace --all-features --all-targets -- -D warnings
 cargo test --workspace
-cargo build --bin lf-rs
-cd ..
-python -m pytest -q tests/test_rust_parity.py
+cargo build --bin lf --bin lf-rs --bin localflow-mcp
 ```
 
-`tests/test_rust_parity.py` compares the Python modules with the Rust crates
-on shared fixtures (config defaults, TOML save/load, legacy migration,
-dictionary, history databases written by either side, spoken symbols and
-punctuation, styles, hot phrases, API token handling) and exercises `lf-rs`
-end to end. It skips unless `cargo` is on `PATH` **and** a prebuilt
-`target/debug/lf-rs` exists (`CARGO_TARGET_DIR` is honoured); with
-`LF_RUST_PARITY_REQUIRED=1` (set in CI) a missing build is a failure. All
-runs use temporary `HOME`/`USERPROFILE`/XDG/AppData directories and
-`LOCALFLOW_CONFIG`, and secrets are supplied via `LOCALFLOW_*` environment
-overrides, so real config, history and keychain entries are not touched.
-
 The `rust` GitHub Actions workflow (`.github/workflows/rust.yml`) runs all of
-the above on Ubuntu, macOS and Windows. The additive `lf-meetings` parity
-example also compares settings-agent prompts/validation, Ask retrieval,
-meeting formatting/writer bytes and Python/Rust prompt-queue round trips.
+the above on Ubuntu, macOS and Windows.
 
 ## Meetings / Ask / Settings agent
 

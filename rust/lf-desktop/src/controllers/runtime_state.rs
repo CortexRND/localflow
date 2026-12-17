@@ -334,7 +334,8 @@ pub(crate) fn shortcut_line(session: Session, listening: bool, state: &State) ->
             if matches!(state, State::Listening) {
                 "Shortcut: the runtime reports its listener is active.".into()
             } else {
-                "Shortcut: global shortcuts on this platform are handled by the Python app.".into()
+                "Shortcut: global shortcuts on this platform are handled by the LocalFlow runtime."
+                    .into()
             },
         ),
     }

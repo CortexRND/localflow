@@ -2,11 +2,15 @@
 
 ## Configuration
 
-Configuration is stored at `platformdirs`' user config location
-(`~/.config/localflow/config.toml` on Linux and
-`~/Library/Application Support/localflow/config.toml` on macOS). An existing
-`~/.localflow.toml` is migrated automatically on first load and left in place.
-Use `lf config` to inspect or edit it, and `lf secret` to manage API keys
+Configuration is stored at your platform's user config location:
+
+- **macOS:** `~/Library/Application Support/localflow/config.toml`
+- **Linux:** `~/.config/localflow/config.toml` (or `$XDG_CONFIG_HOME/localflow/config.toml`)
+- **Windows:** `%LOCALAPPDATA%\localflow\config.toml`
+
+Override the path with `LOCALFLOW_CONFIG`. An existing legacy `~/.localflow.toml`
+is migrated automatically on first load and left in place. Use `lf config` to
+inspect or edit it, and `lf secret` to manage API keys in your OS keyring
 without putting them in the TOML file:
 
 ```console
@@ -21,11 +25,11 @@ lf secret status
 The v2 file uses nested sections:
 
 ```toml
- config_version = 2
+config_version = 2
 
 [stt]
-provider = "auto"                  # auto | mlx-whisper | faster-whisper | parakeet
-model = "base"                     # tiny, base, small, medium, large-v3
+provider = "auto"                  # auto | whisper-cpp | faster-whisper | mlx-whisper | parakeet
+model = "base"                     # tiny, base, small, medium, large-v3, large-v3-turbo (and .en variants)
 # language = "en"                  # omit for autodetect (parakeet is English-only)
 device = "auto"
 
@@ -94,15 +98,15 @@ speaker_recognition = false        # opt-in voiceprints; needs speaker_diarizati
 
 All keys are optional; defaults shown above apply.
 
-Open the local settings UI at
-`http://127.0.0.1:8756/settings`, or run `lf ui` to open it in your browser.
-The `lf status`, `lf stt`, and `lf llm` commands show status and manage the
-configured speech-to-text and language-model providers.
+Edit settings in the native desktop app (`lf hub --page settings`) or via the
+CLI (`lf status`, `lf config`, `lf stt`, `lf llm`, `lf tweak`).
 
-`stt.provider = "parakeet"` uses NVIDIA Parakeet TDT 0.6B v2 via
-[parakeet-mlx](https://github.com/senstella/parakeet-mlx) (Apple Silicon).
-Install with `pip install -e '.[parakeet]'`. It is a fixed checkpoint
-(`mlx-community/parakeet-tdt-0.6b-v2`), so `stt.model` is ignored, and it is
-English-only, so `stt.language` autodetect does not apply.
+`stt.provider = "parakeet"` (or `"parakeet-onnx"`) uses NVIDIA Parakeet TDT
+0.6B v2 int8 via `sherpa-onnx` across macOS, Linux, and Windows (no extra
+packages required). It is a fixed checkpoint
+(`csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8`), so `stt.model` is
+ignored, and it is English-only, so `stt.language` autodetect does not apply.
+Legacy `faster-whisper` and `mlx-whisper` provider IDs map transparently to the
+native `whisper.cpp` backend.
 
 For spoken slash-command behavior, see [Dictation](dictation.md#spoken-slash-commands). For model and cleanup choices, see [Models and transcript cleanup](models.md). For meeting keys, see [Meetings](meetings.md).

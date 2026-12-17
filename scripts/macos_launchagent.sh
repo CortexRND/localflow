@@ -38,8 +38,7 @@ bootout() {
 # bootout, then wait (bounded by launchd's default 20 s exit timeout, after
 # which it kills the job) for the process the job was running to exit:
 # `launchctl bootout` only signals it, and the app restart-rust starts next
-# must not find the dictation lock still held -- e.g. by a Python runtime
-# being replaced, which stop_rust neither signals nor waits for.
+# must not find the dictation lock still held.
 bootout_and_wait() {
     if [[ "${LOCALFLOW_SKIP_LAUNCHCTL:-0}" != 1 ]]; then
         local pid attempt
@@ -74,9 +73,8 @@ job_pid() {
 
 # stop-app: should the loaded login job be booted out before APP's processes
 # are stopped? Decided from the loaded job as well as the agent file: on
-# --uninstall (and a Python switch-back after start-at-login was turned off)
-# the file is already gone while the job is still loaded, and a TERMed app
-# would be respawned by launchd's KeepAlive.
+# --uninstall the file is already gone while the job is still loaded, and a
+# TERMed app would be respawned by launchd's KeepAlive.
 stop_app_needs_bootout() {
     if [[ -f "$AGENT" && "$(program "$AGENT")" == "$APP"/* ]]; then return 0; fi
     local info loaded
@@ -189,11 +187,6 @@ case "${1:-}" in
         echo "Disabled start on login: $AGENT"
         exit 0
         ;;
-    restore-python)
-        # A normal Python installation does not opt the user into autostart.
-        [[ -f "$AGENT" ]] && is_rust "$(program "$AGENT")" || exit 0
-        runtime=python
-        ;;
     stop-app)
         # Stop a bundle before it is replaced or removed: boot out the login
         # job when its program (per the loaded job or the agent file) is
@@ -219,7 +212,7 @@ case "${1:-}" in
         ;;
     install-rust) runtime=rust ;;
     restart-rust) runtime=rust; restart_rust=1 ;;
-    *) echo "Usage: $0 install-rust EXE [RUNNING_PID] | restart-rust EXE | restore-python EXE | stop-app APP | disable-autostart | uninstall" >&2; exit 2 ;;
+    *) echo "Usage: $0 install-rust EXE [RUNNING_PID] | restart-rust EXE | stop-app APP | disable-autostart | uninstall" >&2; exit 2 ;;
 esac
 
 EXE="${2:?runtime executable required}"
@@ -256,20 +249,9 @@ had_agent=0
 if [[ -f "$AGENT" ]]; then
     cp -p "$AGENT" "$previous"
     had_agent=1
-    if is_rust "$(program "$AGENT")"; then
-        if [[ "$runtime" == python ]]; then cp -p "$AGENT" "$AGENT.rust.bak"; fi
-    else
-        cp -p "$AGENT" "$AGENT.python.bak"
-    fi
 fi
 
-if [[ "$runtime" == python && -f "$AGENT.python.bak" ]] \
-    && [[ "$(plutil -extract Label raw -o - "$AGENT.python.bak")" == "$LABEL" ]] \
-    && ! is_rust "$(program "$AGENT.python.bak")" \
-    && [[ -x "$(program "$AGENT.python.bak")" ]]; then
-    cp -p "$AGENT.python.bak" "$pending"
-else
-    cat >"$pending" <<EOF
+cat >"$pending" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -282,7 +264,6 @@ else
 <key>StandardErrorPath</key><string>$(xml "$LOGS/agent.err.log")</string>
 </dict></plist>
 EOF
-fi
 plutil -lint "$pending"
 if [[ "$restart_rust" == 1 && "${LOCALFLOW_SKIP_LAUNCHCTL:-0}" != 1 ]]; then
     set_stop_exes "${EXE%/Contents/MacOS/*}" "$EXE"

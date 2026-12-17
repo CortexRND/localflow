@@ -1,3 +1,9 @@
+import sys as _sys
+from pathlib import Path as _Path
+for _p in (str(_Path(__file__).resolve().parent), str(_Path(__file__).resolve().parents[1])):
+    if _p not in _sys.path:
+        _sys.path.insert(0, _p)
+import _unit
 import struct
 from pathlib import Path
 
@@ -36,20 +42,15 @@ def test_piped_installer_home_is_defined_at_step_scope() -> None:
         assert "\n        env:\n          LOCALFLOW_HOME: ${{ runner.temp }}/lfhome\n" in step
 
 
-def test_linux_installer_jobs_prepare_headless_audio() -> None:
+def test_installer_workflow_uses_stdlib_unittest_and_no_python_package_install() -> None:
     workflow = (ROOT / ".github" / "workflows" / "installers.yml").read_text(
         encoding="utf-8"
     )
-    for name in ("Prepare Linux audio", "Install Linux system dependencies"):
-        step = workflow.split(f"      - name: {name}\n", 1)[1].split("\n      - ", 1)[0]
-        assert "if: runner.os == 'Linux'" in step
-        packages = next(
-            line.split("sudo apt-get install -y ", 1)[1].split()
-            for line in step.splitlines()
-            if "sudo apt-get install -y " in line
-        )
-        assert "pulseaudio" in packages
-        assert "pulseaudio --start --exit-idle-time=-1" in step
+    assert "pyproject.toml" not in workflow
+    assert "pip install" not in workflow
+    assert "pytest" not in workflow
+    assert "python -m unittest " in workflow
+    assert "rust/Cargo.toml" in workflow
 
 
 def test_installer_workflow_retires_legacy_rust_macos_job() -> None:
@@ -58,15 +59,14 @@ def test_installer_workflow_retires_legacy_rust_macos_job() -> None:
     assert "build_rust_app.sh" not in workflow
 
 
-def test_installer_runtime_defaults_by_platform_and_rejects_unknown_values() -> None:
+def test_installer_runtime_defaults_to_rust_and_rejects_python_and_unknown_values() -> None:
     script = (ROOT / "install.sh").read_text(encoding="utf-8")
-    assert 'RUNTIME="${LOCALFLOW_RUNTIME-python}"' in script
-    assert 'if [[ "${LOCALFLOW_RUNTIME+x}" != x && "$OS" == Darwin ]]; then RUNTIME=rust; fi' in script
+    assert 'RUNTIME="${LOCALFLOW_RUNTIME-rust}"' in script
     assert "Invalid LOCALFLOW_RUNTIME" in script
-    assert "python|rust)" in script
-    assert 'if [[ "$RUNTIME" == python ]]; then' in script
+    assert "Python runtime has been retired" in script
     assert "build_rust_app.sh" not in script
-    assert "rust (macOS default)" in script
     assert 'UI="${LOCALFLOW_UI-gpui}"' in script
     assert "gpui) ;;" in script
     assert "Invalid LOCALFLOW_UI: $UI (expected gpui; the legacy AppKit app has been retired)." in script
+
+_unit.register(globals())

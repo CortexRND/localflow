@@ -12,13 +12,17 @@ import sys
 import zipfile
 from pathlib import Path
 
-import pytest
-
+import sys as _sys
+from pathlib import Path as _Path
+for _p in (str(_Path(__file__).resolve().parent), str(_Path(__file__).resolve().parents[1])):
+    if _p not in _sys.path:
+        _sys.path.insert(0, _p)
+import _unit
 ROOT = Path(__file__).resolve().parents[1]
 BUILD_SH = ROOT / "scripts" / "build_mac_installer.sh"
 BASH = shutil.which("bash") if os.name != "nt" else None
 
-pytestmark = pytest.mark.skipif(
+pytestmark = _unit.mark.skipif(
     BASH is None or sys.platform == "darwin",
     reason="needs bash; macOS builds a DMG instead of the zip",
 )
@@ -105,7 +109,7 @@ def test_build_creates_zip_with_valid_bundle(tmp_path: Path) -> None:
     _assert_damaged_dmg_guidance(readme)
 
 
-@pytest.mark.parametrize("doc", ["README.md", "docs/releasing.md"])
+@_unit.mark.parametrize("doc", ["README.md", "docs/releasing.md"])
 def test_source_docs_explain_the_damaged_dmg_dialog(doc: str) -> None:
     text = (ROOT / doc).read_text(encoding="utf-8")
     prose = _prose(text)
@@ -154,14 +158,14 @@ def test_icon_is_copied_from_packaging_and_missing_icon_fails(
     assert not (missing / "dist" / "LocalFlow-Installer-mac.zip").exists()
 
 
-@pytest.mark.parametrize("in_git", [False, True])
+@_unit.mark.parametrize("in_git", [False, True])
 def test_default_build_pins_no_ref_so_the_release_is_verified(
     tmp_path: Path, in_git: bool
 ) -> None:
     if in_git:
         git = shutil.which("git")
         if git is None:
-            pytest.skip("git is not installed")
+            _unit.skip("git is not installed")
         project = tmp_path / "project"
         project.mkdir()
         subprocess.run([git, "init", "-q", str(project)], check=True)
@@ -353,7 +357,7 @@ def test_macos_build_uses_a_universal_native_launcher(tmp_path: Path) -> None:
     assert not (project / "dist" / "LocalFlow-Installer-mac.zip").exists()
 
 
-@pytest.mark.parametrize("archs", ["x86_64", "arm64", ""])
+@_unit.mark.parametrize("archs", ["x86_64", "arm64", ""])
 def test_macos_build_fails_when_launcher_is_not_universal(tmp_path: Path, archs: str) -> None:
     project, result, calls = _darwin_build(tmp_path, lipo_archs=archs)
 
@@ -502,7 +506,7 @@ def test_macos_unrelated_attached_images_are_preserved(tmp_path: Path) -> None:
     assert _dmg(project).read_text() == "dmg fixture"
 
 
-@pytest.mark.parametrize("leaked_by_create", [False, True])
+@_unit.mark.parametrize("leaked_by_create", [False, True])
 def test_macos_detach_failure_refuses_to_replace_attached_image(
     tmp_path: Path, leaked_by_create: bool
 ) -> None:
@@ -609,3 +613,5 @@ def test_launcher_generates_command_in_temp_dir_from_readonly_spaced_path(
     assert BANNER in captured
     assert BANNER_HINT in captured
     assert 'bash "$INSTALLER"' in captured
+
+_unit.register(globals())

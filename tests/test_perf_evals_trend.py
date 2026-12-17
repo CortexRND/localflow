@@ -8,8 +8,12 @@ import subprocess
 import sys
 from pathlib import Path
 
-import pytest
-import yaml
+import sys as _sys
+from pathlib import Path as _Path
+for _p in (str(_Path(__file__).resolve().parent), str(_Path(__file__).resolve().parents[1])):
+    if _p not in _sys.path:
+        _sys.path.insert(0, _p)
+import _unit
 
 from evals.perf import regression_issues as ri
 from evals.perf import trend
@@ -125,7 +129,7 @@ def test_append_run_from_path_and_rejects_invalid(tmp_path):
     path = tmp_path / "r.json"
     path.write_text(json.dumps(_result(runtime="python")), encoding="utf-8")
     assert trend.append_run(tmp_path / "store", path)["run_file"].endswith("-linux-python.json")
-    with pytest.raises(ValueError, match="lf-perf-result/v1"):
+    with _unit.raises(ValueError, match="lf-perf-result/v1"):
         trend.append_run(tmp_path / "store", {"schema": "nope"})
 
 
@@ -204,12 +208,12 @@ def test_render_trend_rust_python_ratio_table(tmp_path):
         ("recall", "1k", "search_ms"), ("footprint", "idle", "rss_bytes"),
         ("dictation", "text", "fidelity_rate"), ("stt", "whisper-tiny.en-cpu/clip-01", "latency_ms"),
     }
-    assert rows[("recall", "1k", "search_ms")]["ratio"] == pytest.approx(0.2)
+    assert rows[("recall", "1k", "search_ms")]["ratio"] == _unit.approx(0.2)
     assert rows[("recall", "1k", "search_ms")]["status"] == "faster"
     assert rows[("recall", "1k", "search_ms")]["os"] == "ubuntu-latest"
-    assert rows[("footprint", "idle", "rss_bytes")]["ratio"] == pytest.approx(0.25)
+    assert rows[("footprint", "idle", "rss_bytes")]["ratio"] == _unit.approx(0.25)
     assert rows[("footprint", "idle", "rss_bytes")]["status"] == "lighter"
-    assert rows[("dictation", "text", "fidelity_rate")]["ratio"] == pytest.approx(1.1)
+    assert rows[("dictation", "text", "fidelity_rate")]["ratio"] == _unit.approx(1.1)
     assert rows[("dictation", "text", "fidelity_rate")]["status"] == "better"  # higher is better
     assert rows[("stt", "whisper-tiny.en-cpu/clip-01", "latency_ms")]["status"] == "slower"
 
@@ -261,7 +265,7 @@ def test_two_consecutive_regressions_trigger(tmp_path):
     assert len(report["active_regressions"]) == 1
     item = report["active_regressions"][0]
     assert item["metric_key"] == KEY
-    assert item["baseline_val"] == pytest.approx(100.0)
+    assert item["baseline_val"] == _unit.approx(100.0)
     assert item["recent_vals"] == [130.0, 135.0]
     assert item["shas"] == ["05" + "a" * 38, "06" + "a" * 38]
     assert item["title"] == f"Perf regression: {KEY}"
@@ -291,7 +295,7 @@ def test_regressed_points_do_not_poison_baseline(tmp_path):
     # Slow creep in regressed points never becomes the baseline.
     index = _store_series(tmp_path, [100, 100, 130, 150, 170])
     item = trend.detect_consecutive_regressions(index)["active_regressions"][0]
-    assert item["baseline_val"] == pytest.approx(100.0)
+    assert item["baseline_val"] == _unit.approx(100.0)
 
 
 def test_higher_is_better_quality_metric(tmp_path):
@@ -425,7 +429,7 @@ def test_sync_dry_run_makes_no_calls():
 
 
 def test_github_client_rejects_bad_repo():
-    with pytest.raises(ValueError):
+    with _unit.raises(ValueError):
         ri.GitHubClient("not a repo", "t")
 
 
@@ -504,7 +508,7 @@ def test_cli_module_entry_points(tmp_path):
 # --------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("name", ["trend.py", "regression_issues.py"])
+@_unit.mark.parametrize("name", ["trend.py", "regression_issues.py"])
 def test_modules_import_only_stdlib(name):
     tree = ast.parse((REPO_ROOT / "evals" / "perf" / name).read_text(encoding="utf-8"))
     for node in ast.walk(tree):
@@ -525,9 +529,9 @@ def test_modules_import_only_stdlib(name):
 # --------------------------------------------------------------------------
 
 
-@pytest.fixture(scope="module")
+@_unit.fixture(scope="module")
 def wf() -> dict:
-    return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    return _unit.parse_yaml(WORKFLOW.read_text(encoding="utf-8"))
 
 
 def _on(wf: dict) -> dict:
@@ -571,8 +575,9 @@ def test_nightly_job_matrix(wf):
     assert "permissions" not in job
     run = _run(job)
     for build in ("-p lf-stt --example stt_bench", "-p lf --example parity", "-p lf-ask --example bench_search",
-                  "-p lf-runtime --example idle", "-p lf --bin lf-rs"):
+                  "-p lf-runtime --example idle", "-p lf --bin lf --bin lf-rs"):
         assert build in run
+    assert "pip install" not in run
     assert 'python -m evals.perf run --tier nightly --runtime "$rt" --suite "$PERF_SUITES"' in run
     assert '--runner-label "$PERF_RUNNER"' in run
     assert "GITHUB_STEP_SUMMARY" in run
@@ -630,3 +635,5 @@ def test_new_jobs_do_not_interpolate_inputs_into_scripts(wf):
         for step in wf["jobs"][name]["steps"]:
             assert "${{ inputs." not in str(step.get("run", "")), (name, step.get("name"))
             assert "${{ github.event" not in str(step.get("run", "")), (name, step.get("name"))
+
+_unit.register(globals())

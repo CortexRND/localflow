@@ -8,11 +8,15 @@ import subprocess
 import sys
 from pathlib import Path
 
-import pytest
-
+import sys as _sys
+from pathlib import Path as _Path
+for _p in (str(_Path(__file__).resolve().parent), str(_Path(__file__).resolve().parents[1])):
+    if _p not in _sys.path:
+        _sys.path.insert(0, _p)
+import _unit
 ROOT = Path(__file__).resolve().parents[1]
 BASH = shutil.which("bash") if os.name != "nt" else None
-pytestmark = pytest.mark.skipif(BASH is None, reason="requires Bash")
+pytestmark = _unit.mark.skipif(BASH is None, reason="requires Bash")
 LABEL = "com.cortexrnd.localflow"
 
 TOOLS = r"""
@@ -134,7 +138,7 @@ elif name == 'codesign' and '--verify' in a and os.environ.get('FAIL_VERIFY'):
 """
 
 
-@pytest.fixture
+@_unit.fixture
 def mac(tmp_path: Path):
     tools = tmp_path / "tools"
     tools.mkdir()
@@ -189,12 +193,12 @@ def read_agent(home):
     return plistlib.loads(agent(home).read_bytes())
 
 
-# Both native front ends are the Rust runtime: lf-desktop (GPUI, the default)
-# and lf-hub (legacy AppKit, LOCALFLOW_UI=legacy).
+# Both native front ends are recognized as Rust bundles: lf-desktop (GPUI)
+# and pre-upgrade lf-hub (retired AppKit bundle, still stopped on upgrade/rollback).
 APP_EXES = ("lf-hub", "lf-desktop")
 
 
-@pytest.fixture(params=APP_EXES)
+@_unit.fixture(params=APP_EXES)
 def app_exe(request):
     return request.param
 
@@ -208,66 +212,34 @@ def login_args(exe):
     return [str(exe), "--background"] if Path(exe).name == "lf-desktop" else [str(exe)]
 
 
-def test_python_rust_python_round_trip_idempotent_and_ordered(mac, app_exe):
+def test_install_rust_is_idempotent_and_ordered(mac, app_exe):
     home, env = mac
-    py = executable(home / "venv/bin/localflow")
     rust = rust_exe(home, app_exe)
-    assert helper(env, "restore-python", py).returncode == 0
-    assert not agent(home).exists()  # Python's default still does not enable autostart.
-    original = {
-        "Label": LABEL,
-        "ProgramArguments": [str(py)],
-        "RunAtLoad": True,
-        "EnvironmentVariables": {"USER_OPTION": "keep me"},
-    }
-    agent(home).parent.mkdir(parents=True)
-    agent(home).write_bytes(plistlib.dumps(original))
     for _ in range(2):
         result = helper(env, "install-rust", rust)
         assert result.returncode == 0, result.stderr
         assert read_agent(home)["ProgramArguments"] == login_args(rust)
         assert read_agent(home)["KeepAlive"] == {"SuccessfulExit": False}
-        assert (
-            plistlib.loads(Path(str(agent(home)) + ".python.bak").read_bytes())
-            == original
-        )
-    for _ in range(2):
-        result = helper(env, "restore-python", py)
-        assert result.returncode == 0, result.stderr
-        assert read_agent(home) == original
     calls = [json.loads(line) for line in Path(env["CALLS"]).read_text().splitlines()]
     launches = [
         call[1] for call in calls if call[0] == "launchctl" and call[1] != "print"
     ]
-    # Every load first clears a `launchctl disable` override.
-    assert launches == ["bootout", "enable", "bootstrap"] * 2
-    snapshots = [
-        json.loads(line)
-        for line in Path(env["CALLS"] + ".agents").read_text().splitlines()
-    ]
-    assert snapshots[0] == ["bootout", str(py)]
-    assert snapshots[1:3] == [["enable", str(rust)], ["bootstrap", str(rust)]]
-    assert snapshots[-3:] == [
-        ["bootout", str(rust)], ["enable", str(py)], ["bootstrap", str(py)]
-    ]
-    assert Path(str(agent(home)) + ".rust.bak").is_file()
-
-
-def test_fresh_rust_restore_without_backup_and_uninstall(mac, app_exe):
-    home, env = mac
-    rust = rust_exe(home, app_exe)
-    py = executable(home / "venv/bin/localflow")
-    assert helper(env, "install-rust", rust).returncode == 0
-    assert read_agent(home)["ProgramArguments"] == login_args(rust)
-    # restore-python recognises either native agent and replaces it.
-    assert helper(env, "restore-python", py).returncode == 0
-    assert read_agent(home)["ProgramArguments"] == [str(py)]
+    # First install boots out, clears disable override, and bootstraps; second sees it installed.
+    assert launches == ["bootout", "enable", "bootstrap"]
     for _ in range(2):
         assert helper(env, "uninstall").returncode == 0
         assert not agent(home).exists()
 
 
-@pytest.mark.parametrize("entrypoint", ["helper", "installer"])
+def test_restore_python_subcommand_is_retired(mac):
+    home, env = mac
+    py = executable(home / "venv/bin/localflow")
+    result = helper(env, "restore-python", py)
+    assert result.returncode == 2
+    assert "Usage:" in result.stderr
+
+
+@_unit.mark.parametrize("entrypoint", ["helper", "installer"])
 def test_uninstall_removes_agent_before_launchctl_can_kill_caller(mac, entrypoint):
     home, env = mac
     agent(home).parent.mkdir(parents=True)
@@ -389,7 +361,7 @@ def test_reenabling_from_running_app_keeps_its_job_and_defers_load(mac, app_exe)
     ]
 
 
-@pytest.mark.parametrize("state", ["other-runtime", "not-loaded"])
+@_unit.mark.parametrize("state", ["other-runtime", "not-loaded"])
 def test_enabling_from_running_app_stops_only_other_jobs_and_never_loads(mac, state, app_exe):
     home, env = mac
     rust = rust_exe(home, app_exe)
@@ -403,13 +375,12 @@ def test_enabling_from_running_app_stops_only_other_jobs_and_never_loads(mac, st
     result = helper(env, "install-rust", rust, 4242)
     assert result.returncode == 0, result.stderr
     assert read_agent(home)["ProgramArguments"] == login_args(rust)
-    assert Path(str(agent(home)) + ".python.bak").is_file()
     kinds = [call[0] for call in launchctl_calls(env)]
     # Loading now would start a second LocalFlow (RunAtLoad) next to the caller.
     assert kinds == ["print", "bootout", "enable"]
 
 
-@pytest.mark.parametrize("had_agent", [False, True])
+@_unit.mark.parametrize("had_agent", [False, True])
 def test_failed_enable_from_running_app_restores_without_stopping_it(mac, had_agent, app_exe):
     home, env = mac
     rust = rust_exe(home, app_exe)
@@ -428,7 +399,7 @@ def test_failed_enable_from_running_app_restores_without_stopping_it(mac, had_ag
     assert [call[0] for call in launchctl_calls(env)] == ["print", "enable"]
 
 
-@pytest.mark.parametrize("mode,pid", [("install-rust", "abc"), ("restart-rust", "4242")])
+@_unit.mark.parametrize("mode,pid", [("install-rust", "abc"), ("restart-rust", "4242")])
 def test_running_pid_is_only_accepted_numerically_for_install_rust(mac, mode, pid, app_exe):
     home, env = mac
     rust = rust_exe(home, app_exe)
@@ -439,7 +410,7 @@ def test_running_pid_is_only_accepted_numerically_for_install_rust(mac, mode, pi
     assert launchctl_calls(env) == []
 
 
-@pytest.fixture
+@_unit.fixture
 def restart_mac(mac, app_exe):
     home, env = mac
     tools = Path(env['PATH'].split(os.pathsep)[0])
@@ -464,7 +435,7 @@ def restart_mac(mac, app_exe):
     return home, env, rust, state
 
 
-@pytest.mark.parametrize('running,ignore_term', [(True, False), (False, False), (True, True)])
+@_unit.mark.parametrize('running,ignore_term', [(True, False), (False, False), (True, True)])
 def test_restart_stops_external_main_and_helper_before_launching(restart_mac, running, ignore_term):
     _, env, rust, state = restart_mac
     if not running:
@@ -531,12 +502,11 @@ def test_restart_ignores_the_copy_bootstrap_started_and_kickstart_ends(restart_m
 
 
 def test_installer_restarts_the_executable_chosen_by_ui():
-    # Contract C5: one restart line serves lf-desktop (default) and lf-hub
-    # (LOCALFLOW_UI=legacy).
+    # Contract C5: restart line targets the bundle executable.
     assert 'restart-rust "$HOME/Applications/LocalFlow.app/Contents/MacOS/$app_exe"' in (ROOT / 'install.sh').read_text(encoding='utf-8')
 
 
-@pytest.mark.parametrize('new_exe', APP_EXES)
+@_unit.mark.parametrize('new_exe', APP_EXES)
 def test_restart_switching_front_end_stops_the_sibling_executable(restart_mac, app_exe, new_exe):
     home, env, old, state = restart_mac
     new = rust_exe(home, new_exe)
@@ -570,23 +540,6 @@ def test_install_rust_rewrites_desktop_agent_missing_background(mac):
     assert [call[0] for call in launchctl_calls(env)[len(before):]] == ["print"]
 
 
-@pytest.mark.parametrize("app_exe", ["lf-desktop"])
-def test_restore_python_replaces_desktop_agent(mac, app_exe):
-    home, env = mac
-    rust = rust_exe(home, app_exe)
-    py = executable(home / "venv/bin/localflow")
-    agent(home).parent.mkdir(parents=True)
-    original = {"Label": LABEL, "ProgramArguments": [str(py)]}
-    agent(home).write_bytes(plistlib.dumps(original))
-    assert helper(env, "install-rust", rust).returncode == 0
-    # Before, restore-python exited early for an lf-desktop agent and left a
-    # job pointing at a removed app.
-    result = helper(env, "restore-python", py)
-    assert result.returncode == 0, result.stderr
-    assert read_agent(home) == original
-    assert plistlib.loads(Path(str(agent(home)) + ".rust.bak").read_bytes())["ProgramArguments"] == login_args(rust)
-
-
 def stop_calls(env):
     calls = Path(env['CALLS'])
     if not calls.exists():
@@ -594,7 +547,7 @@ def stop_calls(env):
     return [json.loads(line) for line in calls.read_text().splitlines()]
 
 
-@pytest.mark.parametrize('ignore_term', [False, True])
+@_unit.mark.parametrize('ignore_term', [False, True])
 def test_stop_app_boots_out_and_stops_both_executables(restart_mac, ignore_term):
     home, env, rust, state = restart_mac
     app = home / 'Applications/LocalFlow.app'
@@ -632,7 +585,7 @@ def test_stop_app_leaves_a_job_running_another_program(restart_mac):
     assert not {'1111', '2222'} & set(json.loads(state.read_text()))
 
 
-@pytest.mark.parametrize('job', ['app', 'unknown', 'other', 'not-loaded'])
+@_unit.mark.parametrize('job', ['app', 'unknown', 'other', 'not-loaded'])
 def test_stop_app_boots_out_a_loaded_job_whose_agent_file_is_gone(restart_mac, job):
     # --uninstall removes the agent file before stop-app; a job still loaded
     # for this app must be booted out first, or launchd's KeepAlive respawns
@@ -690,7 +643,7 @@ def test_stop_app_skip_launchctl_is_a_noop(restart_mac):
     assert not any(call[0] in ('ps', 'kill', 'launchctl') for call in stop_calls(env))
 
 
-@pytest.mark.parametrize('path', ['', 'relative/LocalFlow.app', '/Users/x/Applications', '/Users/x/LocalFlow.app/Contents'])
+@_unit.mark.parametrize('path', ['', 'relative/LocalFlow.app', '/Users/x/Applications', '/Users/x/LocalFlow.app/Contents'])
 def test_stop_app_refuses_a_non_app_path(mac, path):
     home, env = mac
     env['LOCALFLOW_SKIP_LAUNCHCTL'] = '1'
@@ -707,7 +660,7 @@ def test_usage_lists_stop_app(mac):
     assert 'stop-app APP' in result.stderr
 
 
-@pytest.mark.parametrize('mode,skip', [('install-rust', False), ('restart-rust', True)])
+@_unit.mark.parametrize('mode,skip', [('install-rust', False), ('restart-rust', True)])
 def test_restart_is_not_used_for_self_enabling_or_skip_launchctl(restart_mac, mode, skip):
     _, env, rust, state = restart_mac
     before = state.read_bytes()
@@ -721,7 +674,7 @@ def test_restart_is_not_used_for_self_enabling_or_skip_launchctl(restart_mac, mo
     assert not any(call[:2] == ['launchctl', 'kickstart'] for call in calls)
 
 
-@pytest.mark.parametrize('failure', ['FAIL_KICKSTART', 'NO_PID', 'WRONG_PID_PATH', 'IGNORE_KILL'])
+@_unit.mark.parametrize('failure', ['FAIL_KICKSTART', 'NO_PID', 'WRONG_PID_PATH', 'IGNORE_KILL'])
 def test_restart_reports_failure_instead_of_claiming_success(restart_mac, failure):
     _, env, rust, _ = restart_mac
     env[failure] = '1'
@@ -736,13 +689,16 @@ def test_restart_reports_failure_instead_of_claiming_success(restart_mac, failur
         assert 'Rust LaunchAgent did not start a new LocalFlow process: ' + str(rust) in result.stderr
 
 
-@pytest.mark.parametrize(
+@_unit.mark.parametrize(
     "runtime,exe_name",
-    [("rust", "lf-hub"), ("rust", "lf-desktop"), ("python", "launcher")],
+    [("rust", "lf-hub"), ("rust", "lf-desktop")],
 )
 def test_installer_uninstalls_both_app_layouts_without_deleting_settings(mac, runtime, exe_name):
     home, env = mac
     exe = executable(home / "Applications/LocalFlow.app/Contents/MacOS" / exe_name)
+    (home / "Applications/LocalFlow.app/Contents/Info.plist").write_bytes(
+        plistlib.dumps({"CFBundleIdentifier": "com.cortexrnd.localflow.app"})
+    )
     agent(home).parent.mkdir(parents=True)
     agent(home).write_bytes(
         plistlib.dumps({"Label": LABEL, "ProgramArguments": [str(exe)]})
@@ -768,6 +724,9 @@ def test_installer_uninstall_removes_app_backup_but_keeps_settings(mac):
     # Contract C5 / plan E: --uninstall also removes ~/.localflow/app-backup/.
     home, env = mac
     exe = executable(home / "Applications/LocalFlow.app/Contents/MacOS/lf-desktop")
+    (home / "Applications/LocalFlow.app/Contents/Info.plist").write_bytes(
+        plistlib.dumps({"CFBundleIdentifier": "com.cortexrnd.localflow.app"})
+    )
     backup = home / ".localflow/app-backup"
     executable(backup / "LocalFlow.app/Contents/MacOS/lf-hub")
     (backup / f"{LABEL}.plist").write_bytes(
@@ -786,7 +745,7 @@ def test_installer_uninstall_removes_app_backup_but_keeps_settings(mac):
     assert config.read_text() == "user settings"
 
 
-@pytest.mark.parametrize("value", ["typo", "", "RUST"])
+@_unit.mark.parametrize("value", ["python", "typo", "", "RUST"])
 def test_invalid_runtime_rejected_before_any_install(mac, value):
     _home, env = mac
     env["LOCALFLOW_RUNTIME"] = value
@@ -798,7 +757,7 @@ def test_invalid_runtime_rejected_before_any_install(mac, value):
     assert not Path(env["CALLS"]).exists()
 
 
-@pytest.mark.parametrize("value", ["legacy", "typo", "", "GPUI", "hub"])
+@_unit.mark.parametrize("value", ["legacy", "typo", "", "GPUI", "hub"])
 def test_invalid_ui_rejected_before_any_install(mac, value):
     # Contract C5: validated on Darwin with the Rust runtime, exit 2, nothing
     # installed (no tool, download or launchctl call).
@@ -818,3 +777,5 @@ def test_invalid_ui_rejected_before_any_install(mac, value):
     )
     assert not (home / "Applications").exists()
     assert not (home / ".localflow").exists()
+
+_unit.register(globals())
