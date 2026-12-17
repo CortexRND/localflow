@@ -363,8 +363,10 @@ def register(module_globals: dict[str, Any], class_name: str | None = None) -> t
             return explicit[name]
         if name in local_cache:
             return local_cache[name]
-        if name in mod_cache:
-            return mod_cache[name]
+        pkey = f"__fixparam__{name}"
+        mod_key = f"{name}::{explicit[pkey]!r}" if pkey in explicit else name
+        if mod_key in mod_cache:
+            return mod_cache[mod_key]
         if name == "tmp_path":
             d = Path(tempfile.mkdtemp(prefix="lf-unit-")).resolve()
             local_teardowns.append(lambda p=d: shutil.rmtree(p, ignore_errors=True))
@@ -408,7 +410,7 @@ def register(module_globals: dict[str, Any], class_name: str | None = None) -> t
             else:
                 val = f(**f_kwargs)
             if scope == "module":
-                mod_cache[name] = val
+                mod_cache[mod_key] = val
             else:
                 local_cache[name] = val
             return val
@@ -492,10 +494,7 @@ def _strip_yaml_comment(line: str) -> str:
                 continue
             in_single = not in_single
         elif ch == '"' and not in_single:
-            if in_double and ch == '"' and (i == 0 or line[i - 1] != "\\"):
-                in_double = False
-            elif not in_double:
-                in_double = True
+            in_double = not in_double
         elif ch == "\\" and in_double:
             i += 2
             continue
@@ -742,9 +741,19 @@ def parse_yaml(text: str) -> Any:
                     mapping[key] = val
                 elif v_raw == "":
                     nxt = _next_meaningful(idx + 1)
-                    if nxt < n and _indent_of(_strip_yaml_comment(raw_lines[nxt])) > item_indent:
-                        val, idx = _parse_node(nxt, item_indent + 1)
-                        mapping[key] = val
+                    if nxt < n:
+                        nxt_line = _strip_yaml_comment(raw_lines[nxt])
+                        nxt_ind = _indent_of(nxt_line)
+                        nxt_content = nxt_line[nxt_ind:]
+                        if nxt_ind > item_indent or (
+                            nxt_ind == item_indent
+                            and (nxt_content == "-" or nxt_content.startswith("- "))
+                        ):
+                            val, idx = _parse_node(nxt, nxt_ind)
+                            mapping[key] = val
+                        else:
+                            mapping[key] = None
+                            idx += 1
                     else:
                         mapping[key] = None
                         idx += 1

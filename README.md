@@ -53,21 +53,21 @@ LocalFlow's native GPUI setup wizard checks your machine, helps select and downl
 | Platform | Dictation, paste, autostart, notifications | Meetings |
 | --- | --- | --- |
 | macOS | Full support (`LocalFlow.app`) | Supported |
-| Linux | Best-effort support (X11 global shortcuts; Wayland paste via `wtype`) | Disabled |
-| Windows | Best-effort support (`lf-desktop.exe`) | Disabled |
+| Linux | Front-end launcher by default (pass `--engine` and click **Start here** for local dictation; X11 global shortcuts, Wayland paste via `wtype`) | Disabled |
+| Windows | Front-end launcher by default (pass `--engine` and click **Start here** for local dictation; `lf-desktop.exe`) | Disabled |
 
 ### macOS and Linux
 
 Download the installer for the pinned release, check its SHA-256, then run it:
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/CortexRND/localflow/v0.2.7/install.sh && echo "619cbb3b5bf9afcc56dcebe5d71e98f08e3422421ad882eaa0ca40dbb9dd3a68  install.sh" | sh -c 'if command -v sha256sum >/dev/null 2>&1; then sha256sum -c -; else shasum -a 256 -c -; fi' && bash install.sh
+curl -fsSLO https://raw.githubusercontent.com/CortexRND/localflow/v0.2.7/install.sh && echo "4d2282c365abbf411eae1e99e7dcc2c8fdd9dd347aa66c093afc6dcb1ced71b2  install.sh" | sh -c 'if command -v sha256sum >/dev/null 2>&1; then sha256sum -c -; else shasum -a 256 -c -; fi' && bash install.sh
 ```
 
 To skip the optional Ollama cleanup-model install, use the `--no-ollama` variant:
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/CortexRND/localflow/v0.2.7/install.sh && echo "619cbb3b5bf9afcc56dcebe5d71e98f08e3422421ad882eaa0ca40dbb9dd3a68  install.sh" | sh -c 'if command -v sha256sum >/dev/null 2>&1; then sha256sum -c -; else shasum -a 256 -c -; fi' && bash install.sh --no-ollama
+curl -fsSLO https://raw.githubusercontent.com/CortexRND/localflow/v0.2.7/install.sh && echo "4d2282c365abbf411eae1e99e7dcc2c8fdd9dd347aa66c093afc6dcb1ced71b2  install.sh" | sh -c 'if command -v sha256sum >/dev/null 2>&1; then sha256sum -c -; else shasum -a 256 -c -; fi' && bash install.sh --no-ollama
 ```
 
 The installer is pinned to release `v0.2.7`. It verifies the release archives against the release's `SHA256SUMS` / `SHA256SUMS-gpui-preview` before unpacking, and bundles `lf-desktop`, `lf`, and `localflow-mcp`. See the [installation guide](docs/installation.md#macos-and-linux) for the full verification, checkout, rollback, and override behavior.
@@ -77,7 +77,7 @@ The installer is pinned to release `v0.2.7`. It verifies the release archives ag
 Download the installer for the pinned release, check its SHA-256, then run it:
 
 ```powershell
-Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/CortexRND/localflow/v0.2.7/install.ps1 -OutFile install.ps1; if ((Get-FileHash install.ps1 -Algorithm SHA256).Hash -eq '35ADE103BEBF3C04DBB30550A9C88081036305E39F543D7A623EC21576680D01') { powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 } else { Write-Error 'install.ps1 checksum mismatch; not running it' }
+Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/CortexRND/localflow/v0.2.7/install.ps1 -OutFile install.ps1; if ((Get-FileHash install.ps1 -Algorithm SHA256).Hash -eq '66B7AD47DE390D16F95A06209C023F6D12BBA0DEF02C688E8F8A23F39B94F85A') { powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 } else { Write-Error 'install.ps1 checksum mismatch; not running it' }
 ```
 
 The installer downloads `LocalFlow-Preview-0.2.7-windows-x86_64.zip` from the `v0.2.7` release, verifies it against `SHA256SUMS-gpui-preview` and its `MANIFEST.json`, installs `lf-desktop.exe`, `lf.exe`, and `localflow-mcp.exe` into `%LOCALAPPDATA%\Programs\LocalFlow`, adds it to your user `PATH`, and creates the Start Menu shortcut. See the [installation guide](docs/installation.md#windows) for Ollama, offline archive, and uninstall details.

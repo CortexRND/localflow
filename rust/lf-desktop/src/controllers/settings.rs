@@ -749,7 +749,7 @@ mod tests {
         assert!(!labels.restart && !mic.restart, "read per meeting");
         assert_eq!(&SPECS[SPECS.len() - 2..], &[*labels, *mic]);
         assert!(specs_for(Tab::General).all(|s| !is_speaker_switch(s)));
-        assert!(mic.description.contains("restart"));
+        assert!(mic.description.contains("next meeting"));
 
         let ready = speaker_readiness(Some(&Ok(
             json!({"extra_installed": true, "models_ready": true}),

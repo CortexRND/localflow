@@ -696,6 +696,9 @@ def test_restart_reports_failure_instead_of_claiming_success(restart_mac, failur
 def test_installer_uninstalls_both_app_layouts_without_deleting_settings(mac, runtime, exe_name):
     home, env = mac
     exe = executable(home / "Applications/LocalFlow.app/Contents/MacOS" / exe_name)
+    (home / "Applications/LocalFlow.app/Contents/Info.plist").write_bytes(
+        plistlib.dumps({"CFBundleIdentifier": "com.cortexrnd.localflow.app"})
+    )
     agent(home).parent.mkdir(parents=True)
     agent(home).write_bytes(
         plistlib.dumps({"Label": LABEL, "ProgramArguments": [str(exe)]})
@@ -721,6 +724,9 @@ def test_installer_uninstall_removes_app_backup_but_keeps_settings(mac):
     # Contract C5 / plan E: --uninstall also removes ~/.localflow/app-backup/.
     home, env = mac
     exe = executable(home / "Applications/LocalFlow.app/Contents/MacOS/lf-desktop")
+    (home / "Applications/LocalFlow.app/Contents/Info.plist").write_bytes(
+        plistlib.dumps({"CFBundleIdentifier": "com.cortexrnd.localflow.app"})
+    )
     backup = home / ".localflow/app-backup"
     executable(backup / "LocalFlow.app/Contents/MacOS/lf-hub")
     (backup / f"{LABEL}.plist").write_bytes(

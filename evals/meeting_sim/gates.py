@@ -170,11 +170,11 @@ def repeat_gates(files):
         g[key]["n"] += 1; g[key]["k"] += int(bool(ok))
         if not ok: g[key]["fail"].append(item)
     unsupported = []
-    present = {json.loads(f.read_text())["scenario"] for f in files}
+    present = {json.loads(f.read_text(encoding="utf-8"))["scenario"] for f in files}
     for sid in sorted(set(SC) - present):
         tally("M1", False, f"{sid}:missing")
     for f in files:
-        r = json.loads(f.read_text()); s = SC[r["scenario"]]; sid = s["id"]
+        r = json.loads(f.read_text(encoding="utf-8")); s = SC[r["scenario"]]; sid = s["id"]
         stop = r["stop"][1] if isinstance(r["stop"][1], dict) else {}
         md = notes_md(r["notes_text"], s["title"]); low = md.lower(); nf = r["notes_final"].strip()
         tally("M1", all(200 <= h["status"] < 300 for h in r["http"]) and r["notes_text"] and r["log_text"]
@@ -273,7 +273,7 @@ def pooled_timings(files):
     out["llm_calls_per_meeting"] = []
     used = skipped = 0
     for f in files:
-        t = json.loads(f.read_text()).get("timings")
+        t = json.loads(f.read_text(encoding="utf-8")).get("timings")
         if not isinstance(t, dict):
             skipped += 1
             continue
@@ -316,7 +316,7 @@ def main(argv=None):
     result = evaluate(args.run)
     out = args.output or args.run / "gates.json"
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(result, indent=1))
+    out.write_text(json.dumps(result, indent=1), encoding="utf-8")
     for k, v in result["summary"].items():
         print(k, v["status"], v["pass_count"], v["min"], v["max"], f"n={v['pooled_n']}")
     return 0

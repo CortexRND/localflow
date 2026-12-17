@@ -11,6 +11,10 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+} catch {
+}
 
 # The release a default install downloads and verifies. Keep synchronized
 # with package metadata and the other release launchers.
@@ -78,6 +82,13 @@ if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
     throw "LocalFlow's Windows installer supports Windows only."
 }
 
+if ($env:LOCALFLOW_RUNTIME -eq 'python') {
+    throw 'LOCALFLOW_RUNTIME=python has been retired; LocalFlow now ships as a pure-Rust application only.'
+}
+if ($env:LOCALFLOW_UI -eq 'legacy') {
+    throw 'LOCALFLOW_UI=legacy has been retired; LocalFlow now ships the GPUI desktop app (lf-desktop) only.'
+}
+
 $useOllama = $false
 if ($env:LOCALFLOW_WITH_OLLAMA -eq '1') { $useOllama = $true }
 if ($env:LOCALFLOW_NO_OLLAMA -eq '1') { $useOllama = $false }
@@ -114,6 +125,10 @@ function Test-OwnedLocalFlowDir {
 
     if (-not (Test-Path -LiteralPath $Path)) {
         return $true
+    }
+    $item = Get-Item -LiteralPath $Path -Force
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        return $false
     }
     if (-not (Test-Path -LiteralPath $Path -PathType Container)) {
         return $false
@@ -178,12 +193,33 @@ function Update-UserPath {
     }
 }
 
+function Stop-InstalledDesktop {
+    param([Parameter(Mandatory = $true)][string]$Directory)
+
+    if (-not (Test-Path -LiteralPath $Directory -PathType Container)) {
+        return
+    }
+    $prefix = ([IO.Path]::GetFullPath($Directory)).TrimEnd('\') + '\'
+    foreach ($proc in @(Get-Process -Name 'lf-desktop' -ErrorAction SilentlyContinue)) {
+        try {
+            if ($proc.Path -and $proc.Path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
+                Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+            }
+        } catch {
+        }
+    }
+}
+
 if ($Uninstall) {
     Assert-OwnedInstallDir -Path $installDir
+    Stop-InstalledDesktop -Directory $installDir
     $removed = $false
     if (Test-Path -LiteralPath $startMenuDir) {
-        Remove-Item -LiteralPath $startMenuDir -Recurse -Force
-        $removed = $true
+        $smItem = Get-Item -LiteralPath $startMenuDir -Force
+        if (-not ($smItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            Remove-Item -LiteralPath $startMenuDir -Recurse -Force
+            $removed = $true
+        }
     }
     Update-UserPath -Directory $installDir -Action Remove
     if (Test-Path -LiteralPath $installDir) {
@@ -396,26 +432,36 @@ try {
     }
     Assert-PackageManifest -Tree $stagedTree -ExpectedVersion $packageVersion
 
-    # Transactional swap into $installDir.
+    # Same-volume transactional swap into $installDir (sibling backup avoids
+    # cross-volume Move-Item failures when LOCALFLOW_HOME is not on %TEMP%'s drive).
     $parentDir = Split-Path -Parent $installDir
     if (-not [string]::IsNullOrWhiteSpace($parentDir) -and -not (Test-Path -LiteralPath $parentDir)) {
         New-Item -ItemType Directory -Path $parentDir -Force | Out-Null
     }
     $backupDir = $null
-    if (Test-Path -LiteralPath $installDir) {
-        $backupDir = Join-Path $temporaryRoot 'previous'
-        Move-Item -LiteralPath $installDir -Destination $backupDir
-    }
     try {
-        Copy-Item -LiteralPath $stagedTree -Destination $installDir -Recurse -Force
-    } catch {
+        Stop-InstalledDesktop -Directory $installDir
         if (Test-Path -LiteralPath $installDir) {
-            Remove-Item -LiteralPath $installDir -Recurse -Force -ErrorAction SilentlyContinue
+            $backupBase = if ([string]::IsNullOrWhiteSpace($parentDir)) { $temporaryRoot } else { $parentDir }
+            $backupDir = Join-Path $backupBase ('.localflow-backup-' + [Guid]::NewGuid().ToString('N'))
+            Move-Item -LiteralPath $installDir -Destination $backupDir
         }
+        try {
+            Copy-Item -LiteralPath $stagedTree -Destination $installDir -Recurse -Force
+        } catch {
+            if (Test-Path -LiteralPath $installDir) {
+                Remove-Item -LiteralPath $installDir -Recurse -Force -ErrorAction SilentlyContinue
+            }
+            if ($backupDir -and (Test-Path -LiteralPath $backupDir)) {
+                Move-Item -LiteralPath $backupDir -Destination $installDir -ErrorAction SilentlyContinue
+                $backupDir = $null
+            }
+            throw "Could not install LocalFlow into ${installDir}; the previous state was restored. $($_.Exception.Message)"
+        }
+    } finally {
         if ($backupDir -and (Test-Path -LiteralPath $backupDir)) {
-            Move-Item -LiteralPath $backupDir -Destination $installDir -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction SilentlyContinue
         }
-        throw "Could not install LocalFlow into ${installDir}; the previous state was restored. $($_.Exception.Message)"
     }
 } finally {
     Remove-Item -LiteralPath $temporaryRoot -Recurse -Force -ErrorAction SilentlyContinue

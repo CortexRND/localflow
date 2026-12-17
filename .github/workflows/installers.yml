@@ -80,7 +80,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          version="$(awk '/^\[workspace\.package\]/{s=1;next} /^\[/{s=0} s && /^version *=/{gsub(/^[^"]*"|".*/,""); print; exit}' rust/Cargo.toml)"
+          version="$(awk '/^\[workspace\.package\]/{s=1;next} /^\[/{s=0} !f && s && /^version *=/{gsub(/^[^"]*"|".*/,""); print; f=1}' rust/Cargo.toml)"
           test -n "$version"
           work="$RUNNER_TEMP/release-check"
           git clone -q . "$work"
@@ -130,7 +130,7 @@ jobs:
           LOCALFLOW_RUNTIME=python LOCALFLOW_NO_OLLAMA=1 ./install.sh --no-launch || rc=$?
           test "$rc" -eq 2
           # Build a synthetic GPUI package archive to exercise install, rollback, and uninstall.
-          version="$(awk '/^\[workspace\.package\]/{s=1;next} /^\[/{s=0} s && /^version *=/{gsub(/^[^"]*"|".*/,""); print; exit}' rust/Cargo.toml)"
+          version="$(awk '/^\[workspace\.package\]/{s=1;next} /^\[/{s=0} !f && s && /^version *=/{gsub(/^[^"]*"|".*/,""); print; f=1}' rust/Cargo.toml)"
           work="$(mktemp -d "$RUNNER_TEMP/linux-pkg.XXXXXX")"
           pkg="$work/localflow-preview"
           mkdir -p "$pkg/bin" "$pkg/share/icons" "$pkg/share/applications"
@@ -146,8 +146,10 @@ jobs:
           cat > "$pkg/MANIFEST.json" <<EOF
           {
             "name": "localflow-preview",
+            "app": "lf-desktop",
             "version": "$version",
-            "platform": "linux-x86_64",
+            "os": "linux",
+            "arch": "x86_64",
             "files": {
               "bin/lf-desktop": "$desktop_hash",
               "bin/lf": "$lf_hash",
@@ -165,7 +167,7 @@ jobs:
           "$HOME/.local/bin/lf-desktop" --version
           "$HOME/.local/bin/lf" --help
           test -x "$HOME/.local/bin/localflow-mcp"
-          LOCALFLOW_APP_ARCHIVE="$work/$asset" LOCALFLOW_NO_OLLAMA=1 ./install.sh --no-launch
+          LOCALFLOW_APP_ARCHIVE="$work/$asset" LOCALFLOW_NO_OLLAMA=1 ./install.sh --no-launch --no-system-deps
           ./install.sh --rollback
           ./install.sh --uninstall
           test ! -e "$HOME/.local/share/localflow-preview"
@@ -208,8 +210,10 @@ jobs:
           }
           $manifest = [ordered]@{
             name = 'localflow-preview'
+            app = 'lf-desktop'
             version = $version
-            platform = 'windows-x86_64'
+            os = 'windows'
+            arch = 'x86_64'
             files = $filesMap
           }
           $manifest | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $pkg 'MANIFEST.json') -Encoding UTF8
@@ -293,7 +297,7 @@ jobs:
           LOCALFLOW_HOME: ${{ runner.temp }}/lfhome
         run: |
           set -euo pipefail
-          version="$(awk '/^\[workspace\.package\]/{s=1;next} /^\[/{s=0} s && /^version *=/{gsub(/^[^"]*"|".*/,""); print; exit}' rust/Cargo.toml)"
+          version="$(awk '/^\[workspace\.package\]/{s=1;next} /^\[/{s=0} !f && s && /^version *=/{gsub(/^[^"]*"|".*/,""); print; f=1}' rust/Cargo.toml)"
           work="$(mktemp -d "$RUNNER_TEMP/piped-linux.XXXXXX")"
           assets="$work/release"
           mkdir -p "$assets"
@@ -313,8 +317,10 @@ jobs:
           cat > "$pkg/MANIFEST.json" <<EOF
           {
             "name": "localflow-preview",
+            "app": "lf-desktop",
             "version": "$version",
-            "platform": "linux-x86_64",
+            "os": "linux",
+            "arch": "x86_64",
             "files": {
               "bin/lf-desktop": "$desktop_hash",
               "bin/lf": "$lf_hash",
@@ -361,8 +367,10 @@ jobs:
           }
           $manifest = [ordered]@{
             name = 'localflow-preview'
+            app = 'lf-desktop'
             version = $version
-            platform = 'windows-x86_64'
+            os = 'windows'
+            arch = 'x86_64'
             files = $filesMap
           }
           $manifest | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $pkg 'MANIFEST.json') -Encoding UTF8

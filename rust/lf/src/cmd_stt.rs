@@ -144,6 +144,11 @@ fn download(model_id: &str, io: &mut Io<'_>) -> Result<()> {
         setup_downloads::native_model("parakeet-onnx", "parakeet").map_err(CliError::Failed)?
     } else if let Some(size) = model_id.strip_prefix("fw-") {
         if model_storage::whisper_cpp_file(size).is_none() {
+            if model_storage::python_catalog_repo(model_id).is_some() {
+                return fail(format!(
+                    "{model_id} has no native whisper.cpp model; choose tiny, base, small, medium, large-v3, or large-v3-turbo."
+                ));
+            }
             return fail(format!("unknown speech model: {model_id}"));
         }
         if !factory::backend_available("whisper-cpp") {

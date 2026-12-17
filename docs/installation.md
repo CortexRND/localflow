@@ -127,8 +127,10 @@ or hash is missing or does not match.
   `lf-desktop --version`, installs into `~/.local/share/localflow-preview`,
   symlinks `lf-desktop`, `lf`, `localflow-mcp`, and `localflow-preview` into
   `~/.local/bin/`, and writes `~/.local/share/applications/localflow.desktop`.
-  Previous installs are backed up to `~/.localflow/app-backup/` so `--rollback`
-  and `--uninstall` work on Linux too.
+  Previous installs are backed up to `~/.localflow/linux-backup` so `--rollback`
+  and `--uninstall` work on Linux too. Note: on Linux (and Windows), `lf-desktop`
+  opens as a front end by default; launch with `--engine` and click **Start here**
+  for local dictation.
 
 If anything fails, including a missing download when offline, your current app
 and login agent stay as they were. A destination that is not a LocalFlow install

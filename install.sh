@@ -682,13 +682,17 @@ uninstall_linux_app() {
 
 if [[ "$UNINSTALL" == 1 ]]; then
     if [[ "$OS" == Darwin ]]; then
+        refuse_foreign_app
         rm -f "$HOME/Library/LaunchAgents/com.cortexrnd.localflow.plist"
         uninstall_helper="$(newest_helper)" || uninstall_helper=""
         if [[ -d "$APP" && -n "$uninstall_helper" ]]; then
             bash "$uninstall_helper" stop-app "$APP" \
                 || echo "Warning: could not stop the running LocalFlow app; quit it if it is still open." >&2
         fi
-        rm -rf "$HOME/Applications/LocalFlow.app" "$HOME/Applications/LocalFlow Setup.app"
+        rm -rf "$HOME/Applications/LocalFlow.app"
+        if [[ -d "$HOME/Applications/LocalFlow Setup.app" && ! -L "$HOME/Applications/LocalFlow Setup.app" ]]; then
+            rm -rf "$HOME/Applications/LocalFlow Setup.app"
+        fi
         if [[ -d "$PREVIEW_APP" && ! -L "$PREVIEW_APP" \
             && "$(plist_value "$PREVIEW_APP/Contents/Info.plist" CFBundleIdentifier)" == "$PREVIEW_ID" ]]; then
             if [[ -n "${uninstall_helper:-}" ]]; then
@@ -697,7 +701,7 @@ if [[ "$UNINSTALL" == 1 ]]; then
             rm -rf "$PREVIEW_APP"
         fi
         rm -rf "$APP_BACKUP"
-        echo "Removed LocalFlow app bundles, the app backup and autostart; settings, models and agent backups retained."
+        echo "Removed LocalFlow app bundles, the app backup and autostart; settings and models retained."
         if [[ "${LOCALFLOW_SKIP_LAUNCHCTL:-0}" != 1 ]]; then
             launchctl bootout "gui/$(id -u)/com.cortexrnd.localflow" >/dev/null 2>&1 || true
         fi
@@ -745,10 +749,14 @@ install_linux_system_deps() {
     fi
 
     if command -v apt-get >/dev/null 2>&1; then
-        packages=(libasound2 libxcb1 libxkbcommon0 libxkbcommon-x11-0 libfontconfig1
-            ffmpeg xdotool libnotify-bin pulseaudio-utils desktop-file-utils "${wayland_packages[@]}")
+        local alsa_pkg=libasound2
         echo "Running: sudo apt-get update"
         sudo apt-get update
+        if apt-cache show libasound2t64 >/dev/null 2>&1; then
+            alsa_pkg=libasound2t64
+        fi
+        packages=("$alsa_pkg" libxcb1 libxkbcommon0 libxkbcommon-x11-0 libfontconfig1
+            ffmpeg xdotool libnotify-bin pulseaudio-utils desktop-file-utils "${wayland_packages[@]}")
         printf 'Running: sudo apt-get install -y %s\n' "${packages[*]}"
         sudo apt-get install -y "${packages[@]}"
     elif command -v dnf >/dev/null 2>&1; then
@@ -928,7 +936,7 @@ publish_staged_source() {
 # pinned release asset verified against SHA256SUMS; a custom LOCALFLOW_REF uses
 # GitHub's unverified codeload.
 install_tarball() {
-    local parent tmp url asset=""
+    local parent tmp url asset="" names verbose member line odd
     parent="$(dirname "$REPO")"
     mkdir -p "$parent"
     tmp="$(mktemp -d "$parent/.localflow-download.XXXXXX")"
@@ -958,10 +966,41 @@ install_tarball() {
             exit 1
         fi
     fi
-    if ! tar -xzf "$tmp/source.tar.gz" -C "$tmp/src" --strip-components=1 \
+    names="$(tar -tzf "$tmp/source.tar.gz")" || { rm -rf "$tmp"; echo "Could not download LocalFlow from $url" >&2; exit 1; }
+    verbose="$(tar -tvzf "$tmp/source.tar.gz")" || { rm -rf "$tmp"; echo "Could not download LocalFlow from $url" >&2; exit 1; }
+    if [[ -z "$names" || "$(printf '%s\n' "$names" | wc -l)" -ne "$(printf '%s\n' "$verbose" | wc -l)" ]]; then
+        rm -rf "$tmp"
+        echo "Refusing to install: source archive from $url has invalid members." >&2
+        exit 1
+    fi
+    while IFS= read -r member; do
+        member="${member%/}"
+        if [[ "$member" == /* || "/$member/" == */../* || "/$member/" == */./* || "$member" == *//* || "$member" =~ [[:cntrl:]] || "$member" == *\\* ]]; then
+            rm -rf "$tmp"
+            echo "Refusing to install: source archive from $url has an unsafe member path: $member" >&2
+            exit 1
+        fi
+    done <<<"$names"
+    while IFS= read -r line; do
+        case "${line:0:1}" in
+            -|d|g|x) ;;
+            *)
+                rm -rf "$tmp"
+                echo "Refusing to install: source archive from $url contains a non-regular entry: $line" >&2
+                exit 1
+                ;;
+        esac
+    done <<<"$verbose"
+    if ! tar -xzf "$tmp/source.tar.gz" -C "$tmp/src" --strip-components=1 --no-same-owner \
         || ! is_localflow_source_tree "$tmp/src"; then
         rm -rf "$tmp"
         echo "Could not download LocalFlow from $url" >&2
+        exit 1
+    fi
+    odd="$(find "$tmp/src" \( ! -type f ! -type d \) -print -o \( -type f -links +1 \) -print)"
+    if [[ -n "$odd" ]]; then
+        rm -rf "$tmp"
+        echo "Refusing to install: source archive from $url unpacked links or special files." >&2
         exit 1
     fi
     : >"$tmp/src/.localflow-tarball"
@@ -1372,7 +1411,7 @@ install_linux_app() {
     link_linux_bins_and_desktop
     if [[ "$had_app" == 1 ]]; then
         mkdir -p "$LINUX_BACKUP"
-        rm -rf "$LINUX_BACKUP/$LINUX_ROOT"
+        rm -rf "${LINUX_BACKUP:?}/${LINUX_ROOT:?}"
         mv "$work/previous" "$LINUX_BACKUP/$LINUX_ROOT"
         echo "The previous app is in $LINUX_BACKUP; undo with: $(rollback_command)"
     fi
